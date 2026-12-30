@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none';">
   <title>砚舟小说工作台 · 自动更新</title>
   <style>
     * { box-sizing: border-box; }
@@ -242,13 +243,19 @@
         keyInput.focus();
         return;
       }
-      await api.saveSettings({ updateKey: key });
       installBtn.disabled = true;
       checkBtn.disabled = true;
       progressWrap.style.display = "block";
       barFill.style.width = "0%";
-      progressText.textContent = "正在申请下载通道...";
+      progressText.textContent = "正在验证更新口令...";
       try {
+        const checkKey = await api.verifyKey(key);
+        if (!checkKey?.valid) {
+          setHint(keyStatus, checkKey?.message || "口令无效或已停用。", "err");
+          setHint(updateStatus, checkKey?.message || "请先填写有效的更新口令。", "err");
+          return;
+        }
+        progressText.textContent = "正在申请下载通道...";
         const res = await api.downloadAndInstall();
         if (res.action === "portable-ready") {
           setHint(updateStatus, `新版便携程序已保存到 ${res.destPath} 并校验通过，请关闭本窗口后运行新文件。`, "ok");

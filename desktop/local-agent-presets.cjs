@@ -1,7 +1,7 @@
 "use strict";
 
 /**
- * 砚舟小说工作台 1.2.0 本机 Agent 内核预设。
+ * 砚舟小说工作台 1.3.1 本机 Agent 内核预设。
  *
  * 只负责：定位本机已安装/已登录的 Agent 内核、描述其能力、生成调用参数与
  * 需要落盘的配置（DSH 的 --patch 覆盖文件）。进程启动、超时、输出解析都在
@@ -13,7 +13,8 @@
  *    安装包的 CLI 入口为 resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js，
  *    需用 ELECTRON_RUN_AS_NODE=1 通过 DeepSeek Harness.exe 运行。
  *  - OpenCode 2.7.0：opencode acp；opencode run --format json --standalone [--model p/m]（stdin）。
- *  - Codex 0.179.0：codex exec ... --json -（stdin，-m/--model）。
+ *  - Codex 0.179.0：codex app-server --listen stdio://（长连接 JSON-RPC，推荐）；
+ *    codex exec ... --json -（stdin，-m/--model，兼容回退）。
  *  - Antigravity agy 1.6.1：agy acp --sandbox --disable-telemetry；
  *    agy --sandbox --mode plan --no-server --output-format json --print=<prompt>（提示词必须贴在 --print= 上）。
  *  - Claude Code：claude -p --output-format json [--model]（stdin，官方 headless 文档）。
@@ -40,7 +41,7 @@ const LABELS = {
 const MODES = {
   dsh: ["acp", "cli"],
   opencode: ["acp", "cli"],
-  codex: ["cli"],
+  codex: ["app-server", "cli"],
   antigravity: ["acp", "cli"],
   claude: ["cli"],
   gemini: ["cli"],
@@ -50,7 +51,7 @@ const MODES = {
 const RECOMMENDED_MODE = {
   dsh: "acp",
   opencode: "acp",
-  codex: "cli",
+  codex: "app-server",
   antigravity: "acp",
   claude: "cli",
   gemini: "cli",
@@ -75,7 +76,7 @@ const MODELS = {
 const NOTES = {
   dsh: "复用 DSH 桌面端已登录的 DeepSeek 账号；ACP 会话内可选模型，大提示词走 JSON-RPC。",
   opencode: "复用 OpenCode 已登录账号；模型在 ACP 会话中动态发现。",
-  codex: "复用 Codex 已登录账号（ChatGPT）；只读沙箱，提示词走 stdin。",
+  codex: "复用 Codex 已登录账号（ChatGPT）；默认走 app-server 长连接（流式增量、思考强度、额度查询），兼容只读 CLI 回退。",
   antigravity: "复用 Antigravity（agy）登录；ACP 或 --print 模式。",
   claude: "复用 Claude Code 本机登录；-p 打印模式，提示词走 stdin。",
   gemini: "复用 Gemini CLI 本机登录；无界面模式，提示词走 stdin。",
@@ -272,6 +273,134 @@ function dshOverlays(model) {
   return { acp, headless };
 }
 
+function staticCapabilities(id, mode) {
+  const effectiveMode = mode && MODES[id]?.includes(mode) ? mode : RECOMMENDED_MODE[id];
+  if (id === "codex" && effectiveMode === "app-server") {
+    return {
+      supportsStreaming: true,
+      supportsUsage: true,
+      supportsQuota: true,
+      supportsReasoningEffort: true,
+      supportsSessionReuse: true,
+      supportsCancellation: true,
+      supportsModelSelection: true,
+      supportsContextUsage: true,
+      streamingMode: "delta",
+      sessionReuseMode: "process",
+      source: "static",
+    };
+  }
+  if (id === "codex" && effectiveMode === "cli") {
+    return {
+      supportsStreaming: false,
+      supportsUsage: true,
+      supportsQuota: false,
+      supportsReasoningEffort: false,
+      supportsSessionReuse: false,
+      supportsCancellation: true,
+      supportsModelSelection: true,
+      supportsContextUsage: false,
+      streamingMode: "message",
+      sessionReuseMode: "none",
+      source: "static",
+    };
+  }
+  if (effectiveMode === "acp") {
+    return {
+      supportsStreaming: true,
+      supportsUsage: true,
+      supportsQuota: false,
+      supportsReasoningEffort: false,
+      supportsSessionReuse: true,
+      supportsCancellation: true,
+      supportsModelSelection: id !== "custom",
+      supportsContextUsage: false,
+      streamingMode: "delta",
+      sessionReuseMode: "process",
+      source: "static",
+    };
+  }
+  if (id === "opencode" && effectiveMode === "cli") {
+    return {
+      supportsStreaming: true,
+      supportsUsage: true,
+      supportsQuota: false,
+      supportsReasoningEffort: false,
+      supportsSessionReuse: false,
+      supportsCancellation: true,
+      supportsModelSelection: true,
+      supportsContextUsage: false,
+      streamingMode: "delta",
+      sessionReuseMode: "none",
+      source: "static",
+    };
+  }
+  if (id === "dsh" && effectiveMode === "cli") {
+    return {
+      supportsStreaming: false,
+      supportsUsage: true,
+      supportsQuota: false,
+      supportsReasoningEffort: false,
+      supportsSessionReuse: false,
+      supportsCancellation: true,
+      supportsModelSelection: true,
+      supportsContextUsage: false,
+      streamingMode: "final",
+      sessionReuseMode: "none",
+      source: "static",
+    };
+  }
+  if (id === "claude") {
+    return {
+      supportsStreaming: false,
+      supportsUsage: true,
+      supportsQuota: false,
+      supportsReasoningEffort: false,
+      supportsSessionReuse: false,
+      supportsCancellation: true,
+      supportsModelSelection: true,
+      supportsContextUsage: false,
+      streamingMode: "final",
+      sessionReuseMode: "none",
+      source: "static",
+    };
+  }
+  return {
+    supportsStreaming: false,
+    supportsUsage: false,
+    supportsQuota: false,
+    supportsReasoningEffort: false,
+    supportsSessionReuse: false,
+    supportsCancellation: true,
+    supportsModelSelection: id !== "custom",
+    supportsContextUsage: false,
+    streamingMode: "final",
+    sessionReuseMode: "none",
+    source: "static",
+  };
+}
+
+function legacyCapabilityFields(id, mode) {
+  const effectiveMode = mode && MODES[id]?.includes(mode) ? mode : RECOMMENDED_MODE[id];
+  const capabilities = staticCapabilities(id, effectiveMode);
+  const note = id === "codex" && effectiveMode === "app-server"
+    ? "由 Codex app-server model/list 声明的 supportedReasoningEfforts 决定"
+    : effectiveMode === "acp"
+      ? "由内核在 ACP 会话中声明的 reasoning_effort 选项决定"
+      : "内核未提供";
+  return {
+    streaming: capabilities.streamingMode,
+    reasoningEffort: {
+      supported: capabilities.supportsReasoningEffort,
+      options: [],
+      note,
+    },
+    usage: capabilities.supportsUsage ? "kernel" : "unknown",
+    quota: capabilities.supportsQuota ? "kernel" : "not_provided",
+    capabilities,
+  };
+}
+
 function unavailableKernel(id, note) {
   return {
     id,
@@ -280,23 +409,9 @@ function unavailableKernel(id, note) {
     modes: MODES[id],
     recommendedMode: RECOMMENDED_MODE[id],
     supportsModel: true,
-    ...staticCapabilities(id),
+    ...legacyCapabilityFields(id, RECOMMENDED_MODE[id]),
     ...(MODELS[id] ? { models: MODELS[id] } : {}),
     note: note || UNAVAILABLE_NOTES[id],
-  };
-}
-
-function staticCapabilities(id) {
-  const supportsAcp = Array.isArray(MODES[id]) && MODES[id].includes("acp");
-  return {
-    streaming: supportsAcp ? "delta" : id === "codex" ? "message" : "final",
-    reasoningEffort: {
-      supported: false,
-      options: [],
-      note: supportsAcp ? "由内核在 ACP 会话中声明的 reasoning_effort 选项决定" : "内核未提供",
-    },
-    usage: supportsAcp ? "kernel" : "unknown",
-    quota: "not_provided",
   };
 }
 
@@ -309,7 +424,7 @@ function availableKernel(id, command, extra) {
     modes: MODES[id],
     recommendedMode: RECOMMENDED_MODE[id],
     supportsModel: true,
-    ...staticCapabilities(id),
+    ...legacyCapabilityFields(id, RECOMMENDED_MODE[id]),
     ...(MODELS[id] ? { models: MODELS[id] } : {}),
     note: NOTES[id],
     ...(extra || {}),
@@ -324,7 +439,7 @@ function customKernel() {
     modes: MODES.custom,
     recommendedMode: RECOMMENDED_MODE.custom,
     supportsModel: false,
-    ...staticCapabilities("custom"),
+    ...legacyCapabilityFields("custom", RECOMMENDED_MODE.custom),
     note: NOTES.custom,
   };
 }
@@ -568,21 +683,24 @@ async function buildPresetConfig(preset, options = {}) {
           : ["run", "--format", "json", "--standalone", ...modelArgs];
       break;
     case "codex":
-      argv = [
-        "exec",
-        "--sandbox",
-        "read-only",
-        "--skip-git-repo-check",
-        "--ephemeral",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "--no-subagents",
-        "--color",
-        "never",
-        ...modelArgs,
-        "--json",
-        "-",
-      ];
+      argv =
+        mode === "app-server"
+          ? ["app-server", "--listen", "stdio://"]
+          : [
+              "exec",
+              "--sandbox",
+              "read-only",
+              "--skip-git-repo-check",
+              "--ephemeral",
+              "--ignore-user-config",
+              "--ignore-rules",
+              "--no-subagents",
+              "--color",
+              "never",
+              ...modelArgs,
+              "--json",
+              "-",
+            ];
       break;
     case "antigravity":
       argv =
@@ -637,6 +755,8 @@ module.exports = {
   parseProviderModel,
   dshModelSpec,
   dshOverlays,
+  staticCapabilities,
+  legacyCapabilityFields,
   locateKernel,
   discoverKernels,
   buildPresetConfig,

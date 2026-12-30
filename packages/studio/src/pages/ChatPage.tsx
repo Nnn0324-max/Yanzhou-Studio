@@ -1,4 +1,4 @@
-import { useRef, useEffect, useMemo, useState } from "react";
+import { useCallback, useRef, useEffect, useMemo, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import type { SSEMessage } from "../hooks/use-sse";
@@ -44,8 +44,9 @@ import {
   Plus,
 } from "lucide-react";
 import { Shimmer } from "../components/ai-elements/shimmer";
-import { ModelStatusBar } from "../components/ModelStatusBar";
+import { ModelStatusBar, formatKernelDisplay, type ModelStatusPayload } from "../components/ModelStatusBar";
 import { useReasoningEffortStore } from "../hooks/use-reasoning-effort";
+import { notify } from "../store/ui-feedback";
 import {
   Message,
   MessageContent,
@@ -146,6 +147,7 @@ interface CoverConfigResponse {
 
 const MAX_CHAT_ATTACHMENTS = 8;
 const MAX_CHAT_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const MAX_CHAT_TOTAL_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const CHAT_ATTACHMENT_ACCEPT = [
   "image/*",
   "text/plain",
@@ -173,9 +175,16 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
+function newAttachmentId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
 async function serializeChatAttachments(files: ReadonlyArray<File>): Promise<ChatAttachmentPayload[]> {
   return Promise.all(files.map(async (file) => ({
-    id: `${file.name}-${file.size}-${file.lastModified}`,
+    id: newAttachmentId(),
     filename: file.name,
     mediaType: file.type || "application/octet-stream",
     size: file.size,
@@ -332,17 +341,20 @@ function SkillPickerPanel({
 
 export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse, active = true }: ChatPageProps) {
   // -- Store selectors --
-  const messages = useChatStore(chatSelectors.activeMessages);
+  const rawMessages = useChatStore(chatSelectors.activeMessages);
+  const frozenMessagesRef = useRef(rawMessages);
+  if (active) frozenMessagesRef.current = rawMessages;
+  const messages = active ? rawMessages : frozenMessagesRef.current;
   const activeSession = useChatStore(chatSelectors.activeSession);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const input = useChatStore((s) => s.input);
+  const storeInput = useChatStore((s) => s.input);
   const loading = useChatStore(chatSelectors.isActiveSessionStreaming);
   const chatStreaming = useChatStore(chatSelectors.isActiveSessionChatStreaming);
   const lastFailedSend = useChatStore(chatSelectors.activeSessionLastFailedSend);
   const selectedModel = useChatStore((s) => s.selectedModel);
   const selectedService = useChatStore((s) => s.selectedService);
   // -- Store actions --
-  const setInput = useChatStore((s) => s.setInput);
+  const setStoreInput = useChatStore((s) => s.setInput);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const retryLastSend = useChatStore((s) => s.retryLastSend);
   const abortSession = useChatStore((s) => s.abortSession);
@@ -350,18 +362,37 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const loadSessionList = useChatStore((s) => s.loadSessionList);
   const createSession = useChatStore((s) => s.createSession);
   const markProposalResolved = useChatStore((s) => s.markProposalResolved);
+  const clearProposalResolution = useChatStore((s) => s.clearProposalResolution);
   const loadSessionDetail = useChatStore((s) => s.loadSessionDetail);
-  const activateSession = useChatStore((s) => s.activateSession);
   const focusSession = useChatStore((s) => s.focusSession);
   const setSessionPlayMode = useChatStore((s) => s.setSessionPlayMode);
   const reasoningEffort = useReasoningEffortStore((s) => s.value);
   const requestReasoningEffort = reasoningEffort && reasoningEffort !== "auto" ? reasoningEffort : undefined;
+
+  // CP-01: 按会话/页面键隔离草稿输入，避免切换书籍时未发送文本串到另一本书。
+  const draftKey = activeSessionId ?? (activeBookId ? `book:${activeBookId}` : mode);
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, string>>({});
+  const input = draftsByKey[draftKey] ?? "";
+  const setInput = useCallback((value: string) => {
+    setDraftsByKey((prev) => (prev[draftKey] === value ? prev : { ...prev, [draftKey]: value }));
+    setStoreInput(value);
+  }, [draftKey, setStoreInput]);
+
+  // 同步外部清空 store input（例如 sendMessage 触发清空）时清理当前会话草稿。
+  const prevStoreInputRef = useRef(storeInput);
+  useEffect(() => {
+    if (prevStoreInputRef.current !== storeInput && storeInput === "" && active) {
+      setDraftsByKey((prev) => (prev[draftKey] ? { ...prev, [draftKey]: "" } : prev));
+    }
+    prevStoreInputRef.current = storeInput;
+  }, [storeInput, draftKey, active]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<ScrollFrameId | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const autoScrollPinnedRef = useRef(true);
+  const serializingRef = useRef(false);
 
   const isZh = t("nav.connected") === "\u5DF2\u8FDE\u63A5";
   const hasBook = Boolean(activeBookId);
@@ -428,36 +459,21 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const fetchServices = useServiceStore((s) => s.fetchServices);
   const fetchBankModels = useServiceStore((s) => s.fetchBankModels);
   const fetchCustomModels = useServiceStore((s) => s.fetchCustomModels);
-  const [configuredModelSelection, setConfiguredModelSelection] = useState<ChatPageModelPreference | null>(null);
-  const [serviceConfigLoaded, setServiceConfigLoaded] = useState(false);
+  const { data: serviceConfigData, error: serviceConfigError, loading: serviceConfigLoading } = useApi<ServiceConfigPayload>("/services/config");
+  const serviceConfigLoaded = !serviceConfigLoading || Boolean(serviceConfigData) || Boolean(serviceConfigError);
+  const configuredModelSelection = useMemo<ChatPageModelPreference | null>(() => {
+    if (!serviceConfigData) return null;
+    return {
+      service: serviceConfigData.service ?? null,
+      model: serviceConfigData.defaultModel ?? null,
+    };
+  }, [serviceConfigData]);
 
   useEffect(() => { void fetchServices(); }, [fetchServices]);
   useEffect(() => {
     void fetchBankModels();
     void fetchCustomModels();
   }, [fetchBankModels, fetchCustomModels]);
-  useEffect(() => {
-    let cancelled = false;
-
-    void fetchJson<ServiceConfigPayload>("/services/config")
-      .then((payload) => {
-        if (cancelled) return;
-        setConfiguredModelSelection({
-          service: payload.service ?? null,
-          model: payload.defaultModel ?? null,
-        });
-      })
-      .catch(() => {
-        if (!cancelled) setConfiguredModelSelection(null);
-      })
-      .finally(() => {
-        if (!cancelled) setServiceConfigLoaded(true);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   const modelPickerStatus = useMemo(() => {
     if (servicesLoading || services.length === 0) return "loading" as const;
@@ -477,13 +493,29 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       .map((s) => ({ service: s.service, label: s.label, models: modelsByService[s.service]! }));
   }, [services, modelsByService]);
 
+  const { data: localAgentModelStatus } = useApi<ModelStatusPayload>(
+    selectedService === "local-agent"
+      ? `/model-status?service=local-agent${selectedModel && selectedModel !== "auto" ? `&model=${encodeURIComponent(selectedModel)}` : ""}`
+      : "",
+  );
+
   const selectedModelLabel = useMemo(() => {
     if (!selectedModel) return isZh ? "选择模型" : "Select model";
+    if (selectedService === "local-agent") {
+      const kLabel = formatKernelDisplay(
+        localAgentModelStatus?.kernel?.id,
+        localAgentModelStatus?.kernel?.label,
+        localAgentModelStatus?.activeMode ?? localAgentModelStatus?.kernel?.mode,
+        "local-agent",
+      );
+      if (selectedModel === "auto") return kLabel;
+      return `${kLabel} · ${selectedModel}`;
+    }
     const group = groupedModels.find((item) => item.service === selectedService);
     const model = group?.models.find((item) => item.id === selectedModel);
     const modelLabel = model?.name ?? selectedModel;
     return group ? `${group.label} · ${modelLabel}` : modelLabel;
-  }, [groupedModels, selectedModel, selectedService, isZh]);
+  }, [groupedModels, selectedModel, selectedService, localAgentModelStatus, isZh]);
 
   // Auto-select from saved service config first, then fall back to the first available model.
   useEffect(() => {
@@ -507,9 +539,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [input]);
 
-  // Auto-scroll only while the reader is already near the bottom. Streaming
+  // Auto-scroll only while active and the reader is already near the bottom. Streaming
   // updates use instant scroll to avoid piling up smooth-scroll animations.
   useEffect(() => {
+    if (!active) return undefined;
     const el = scrollRef.current;
     if (!el) return undefined;
     if (!autoScrollPinnedRef.current) return undefined;
@@ -532,7 +565,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         scrollFrameRef.current = null;
       }
     };
-  }, [messages, loading, isStreaming]);
+  }, [active, messages, loading, isStreaming]);
 
   useEffect(() => {
     autoScrollPinnedRef.current = true;
@@ -565,8 +598,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         }
         const ids = state.sessionIdsByBook[activeBookId] ?? [];
         if (ids.length > 0) {
-          focusSession(ids[0]);
-          await loadSessionDetail(ids[0]);
+          const remembered = state.lastSessionIdByBook?.[activeBookId];
+          const targetId = remembered && ids.includes(remembered) ? remembered : ids[0]!;
+          focusSession(targetId);
+          await loadSessionDetail(targetId);
           return;
         }
 
@@ -620,47 +655,85 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const addAttachedFiles = (files: FileList | File[]) => {
     const incoming = Array.from(files);
     const accepted: File[] = [];
-    const rejected: string[] = [];
+    const errors: string[] = [];
+    let totalBytes = attachedFiles.reduce((sum, f) => sum + f.size, 0);
+    let count = attachedFiles.length;
     for (const file of incoming) {
+      if (count >= MAX_CHAT_ATTACHMENTS) {
+        errors.push(isZh ? `最多只能添加 ${MAX_CHAT_ATTACHMENTS} 个附件` : `Maximum ${MAX_CHAT_ATTACHMENTS} attachments`);
+        break;
+      }
       if (file.size > MAX_CHAT_ATTACHMENT_BYTES) {
-        rejected.push(`${file.name} > ${formatFileSize(MAX_CHAT_ATTACHMENT_BYTES)}`);
+        errors.push(`${file.name} > ${formatFileSize(MAX_CHAT_ATTACHMENT_BYTES)}`);
         continue;
       }
+      if (totalBytes + file.size > MAX_CHAT_TOTAL_ATTACHMENT_BYTES) {
+        errors.push(isZh
+          ? `附件总大小超过 ${formatFileSize(MAX_CHAT_TOTAL_ATTACHMENT_BYTES)}`
+          : `Total attachment size exceeds ${formatFileSize(MAX_CHAT_TOTAL_ATTACHMENT_BYTES)}`);
+        continue;
+      }
+      totalBytes += file.size;
+      count += 1;
       accepted.push(file);
     }
-    setAttachedFiles((prev) => [...prev, ...accepted].slice(0, MAX_CHAT_ATTACHMENTS));
-    setAttachmentError(rejected.length > 0
-      ? (isZh ? `以下文件过大，未添加：${rejected.join("、")}` : `Some files were too large: ${rejected.join(", ")}`)
+    if (accepted.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...accepted].slice(0, MAX_CHAT_ATTACHMENTS));
+    }
+    setAttachmentError(errors.length > 0
+      ? (isZh ? `部分文件未添加：${errors.join("、")}` : `Some files were skipped: ${errors.join(", ")}`)
       : null);
   };
 
   const onSend = async (text: string) => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || serializingRef.current) return;
     const hasPendingMessage = Boolean(text.trim()) || attachedFiles.length > 0;
     if (!hasPendingMessage) {
-      if (chatStreaming || loading) await abortSession(activeSessionId);
+      if (chatStreaming) await abortSession(activeSessionId, "chat");
+      else if (loading) await abortSession(activeSessionId, "all");
       return;
     }
-    const requestedSkills = selectedSkillIdsForSend(selectedSkillIds);
+    const filesSnapshot = attachedFiles;
+    const skillsSnapshot = selectedSkillIds;
+    const requestedSkills = selectedSkillIdsForSend(skillsSnapshot);
+    const draftSnapshot = text;
     autoScrollPinnedRef.current = true;
-    const attachments = await serializeChatAttachments(attachedFiles);
-    if (chatStreaming) {
-      // Steering by a new user message cancels the current serial workflow.
-      await abortSession(activeSessionId);
+    serializingRef.current = true;
+    let attachments: ChatAttachmentPayload[];
+    try {
+      attachments = await serializeChatAttachments(filesSnapshot);
+    } catch (error) {
+      serializingRef.current = false;
+      setAttachmentError(error instanceof Error ? error.message : String(error));
+      return;
     }
-    await sendMessage(activeSessionId, text, {
-      activeBookId,
-      sessionKind: currentSessionKind,
-      actionSource: "free-text",
-      requestedSkills,
-      attachments,
-      ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
-    });
+    serializingRef.current = false;
+    // 在发送被接受时立即清空附件与 Skill，避免重复附带到下一条消息。
     setAttachedFiles([]);
     setAttachmentError(null);
     if (requestedSkills?.length) {
       setSelectedSkillIds([]);
       setSkillPanelOpen(false);
+    }
+    setDraftsByKey((prev) => ({ ...prev, [draftKey]: "" }));
+    try {
+      if (chatStreaming) {
+        await abortSession(activeSessionId, "chat");
+      }
+      await sendMessage(activeSessionId, draftSnapshot, {
+        activeBookId,
+        sessionKind: currentSessionKind,
+        actionSource: "free-text",
+        requestedSkills,
+        attachments,
+        ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
+      });
+    } catch (error) {
+      // 发送前失败时恢复附件与 Skill，避免丢失用户准备的内容。
+      setAttachedFiles(filesSnapshot);
+      if (requestedSkills?.length) setSelectedSkillIds(skillsSnapshot);
+      setDraftsByKey((prev) => ({ ...prev, [draftKey]: draftSnapshot }));
+      setAttachmentError(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -691,32 +764,34 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
     });
   };
 
-  const handleProposedAction = async (details: ProposedActionDetails) => {
-    // 发送前置条件不满足时不锁定确认卡：先让 sendMessage 给出错误提示，卡片保持可重试。
+  const handleProposedAction = useCallback(async (details: ProposedActionDetails) => {
     if (!selectedModel) {
-      await sendMessage(activeSessionId ?? "", details.instruction ?? "", {
-        activeBookId,
-        sessionKind: details.targetSessionKind,
-        actionSource: "button",
-        requestedIntent: details.action,
-        actionPayload: details.actionPayload,
-      });
+      if (activeSessionId) {
+        await sendMessage(activeSessionId, details.instruction ?? "", {
+          activeBookId,
+          sessionKind: details.targetSessionKind,
+          actionSource: "button",
+          requestedIntent: details.action,
+          actionPayload: details.actionPayload,
+        });
+      } else {
+        notify({ kind: "error", title: isZh ? "请先选择一个模型" : "Select a model first" });
+      }
       return;
     }
     // Lock the proposal card so the production action can't be re-fired.
     markProposalResolved(details.execId, "confirmed");
-    // 同意创作后立即进入“创作现场”，用户可自由切回其他页面；任务在后台继续。
-    if (details.action !== "play_start") {
-      if (nav.toCreation) nav.toCreation();
-      else window.location.hash = "#/creation";
-    }
     const targetPlayMode = details.targetSessionKind === "play"
       ? details.actionPayload?.playStart?.mode ?? activeSession?.playMode ?? (details.action === "play_start" ? "open" : undefined)
       : undefined;
-    if (details.sameSession && activeSessionId) {
+    try {
+      let targetSessionId = activeSessionId;
+      if (!details.sameSession || !targetSessionId) {
+        targetSessionId = await createSession(null, details.targetSessionKind, targetPlayMode);
+      }
       autoScrollPinnedRef.current = true;
-      await sendMessage(activeSessionId, details.instruction ?? "", {
-        activeBookId,
+      const sendPromise = sendMessage(targetSessionId, details.instruction ?? "", {
+        ...(details.sameSession && activeBookId ? { activeBookId } : {}),
         sessionKind: details.targetSessionKind,
         playMode: targetPlayMode,
         actionSource: "button",
@@ -725,22 +800,48 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         requestedSkills: details.requestedSkills,
         ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
       });
-    } else {
-      const targetSessionId = await createSession(null, details.targetSessionKind, targetPlayMode);
-      autoScrollPinnedRef.current = true;
-      await sendMessage(targetSessionId, details.instruction ?? "", {
-        sessionKind: details.targetSessionKind,
-        playMode: targetPlayMode,
-        actionSource: "button",
-        requestedIntent: details.action,
-        actionPayload: details.actionPayload,
-        requestedSkills: details.requestedSkills,
-        ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
+      void sendPromise.then(() => {
+        const failed = useChatStore.getState().sessions[targetSessionId!]?.lastError;
+        if (failed && details.action !== "play_start") {
+          clearProposalResolution(details.execId);
+          notify({ kind: "error", title: isZh ? "任务启动失败" : "Task failed to start", detail: failed });
+        }
+      }).catch((error: unknown) => {
+        clearProposalResolution(details.execId);
+        notify({
+          kind: "error",
+          title: isZh ? "任务启动失败" : "Task failed to start",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      });
+      // 会话已就绪并已发起生产请求后，再跳转到创作现场；避免失败时把用户晾在空页面。
+      if (details.action !== "play_start") {
+        if (nav.toCreation) nav.toCreation();
+        else window.location.hash = "#/creation";
+      }
+    } catch (error) {
+      clearProposalResolution(details.execId);
+      notify({
+        kind: "error",
+        title: isZh ? "无法启动任务" : "Unable to start task",
+        detail: error instanceof Error ? error.message : String(error),
       });
     }
-  };
+  }, [
+    activeBookId,
+    activeSession?.playMode,
+    activeSessionId,
+    clearProposalResolution,
+    createSession,
+    isZh,
+    markProposalResolved,
+    nav,
+    requestReasoningEffort,
+    selectedModel,
+    sendMessage,
+  ]);
 
-  const handleRejectProposedAction = async (details: ProposedActionDetails) => {
+  const handleRejectProposedAction = useCallback(async (details: ProposedActionDetails) => {
     markProposalResolved(details.execId, "rejected");
     if (!activeSessionId) return;
     autoScrollPinnedRef.current = true;
@@ -752,9 +853,9 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       sessionKind: currentSessionKind,
       actionSource: "button",
     });
-  };
+  }, [activeBookId, activeSessionId, currentSessionKind, isZh, markProposalResolved, sendMessage]);
 
-  const handleSelectNarrativeBranch = async (forecastId: string, branchId: string) => {
+  const handleSelectNarrativeBranch = useCallback(async (forecastId: string, branchId: string) => {
     if (!activeSessionId || !activeBookId) return;
     autoScrollPinnedRef.current = true;
     await sendMessage(
@@ -766,9 +867,9 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         actionSource: "button",
       },
     );
-  };
+  }, [activeBookId, activeSessionId, isZh, sendMessage]);
 
-  const handleRecheckNarrativeForecast = async (forecastId: string) => {
+  const handleRecheckNarrativeForecast = useCallback(async (forecastId: string) => {
     if (!activeSessionId || !activeBookId) return;
     autoScrollPinnedRef.current = true;
     await sendMessage(
@@ -780,7 +881,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         actionSource: "button",
       },
     );
-  };
+  }, [activeBookId, activeSessionId, isZh, sendMessage]);
 
   useEffect(() => { setPlayImageError(null); }, [activeSessionId]);
 
@@ -1231,7 +1332,13 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   onClick={() => void onSend(input)}
                   disabled={(!input.trim() && attachedFiles.length === 0 && !loading) || !activeSessionId}
                   className="w-8 h-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-all disabled:opacity-20 disabled:scale-100 shadow-sm shadow-primary/20"
-                  title={loading && !input.trim() && attachedFiles.length === 0 ? (isZh ? "停止当前回复" : "Stop") : undefined}
+                  title={
+                    loading && !input.trim() && attachedFiles.length === 0
+                      ? chatStreaming
+                        ? (isZh ? "停止当前回复" : "Stop current reply")
+                        : (isZh ? "停止后台任务" : "Stop background task")
+                      : undefined
+                  }
                 >
                   {loading && !input.trim() && attachedFiles.length === 0
                     ? <Square size={13} fill="currentColor" />
@@ -1243,11 +1350,11 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   <span className="text-[15px] text-muted-foreground/40 animate-pulse">{isZh ? "加载模型..." : "Loading models..."}</span>
                 ) : modelPickerStatus === "ready" ? (
                   <DropdownMenu>
-                    <DropdownMenuTrigger className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-muted text-[16px] transition-colors cursor-pointer">
-                      <span className="font-medium truncate max-w-[260px]">
+                    <DropdownMenuTrigger className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[15px] transition-colors hover:bg-muted cursor-pointer">
+                      <span className="truncate max-w-[280px] font-medium" title={selectedModelLabel}>
                         {selectedModelLabel}
                       </span>
-                      <ChevronDown size={17} className="text-muted-foreground" />
+                      <ChevronDown size={16} className="shrink-0 text-muted-foreground" />
                     </DropdownMenuTrigger>
                     <ModelPickerContent
                       groupedModels={groupedModels}

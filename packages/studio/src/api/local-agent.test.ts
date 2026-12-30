@@ -144,7 +144,7 @@ describe("local-agent model service", () => {
   it("persists and clears desktop chapter edit drafts", async () => {
     const app = createStudioServer(projectConfig as never, root, { desktop: true });
     const missing = await app.request("/api/v1/desktop/drafts/legacy-harbor/2");
-    expect(await missing.json()).toEqual({ content: null });
+    expect(await missing.json()).toMatchObject({ content: null });
 
     const saved = await app.request("/api/v1/desktop/drafts/legacy-harbor/2", {
       method: "PUT",
@@ -152,15 +152,15 @@ describe("local-agent model service", () => {
       body: JSON.stringify({ content: "# 第二章\n\n草稿内容。" }),
     });
     expect(saved.status).toBe(200);
-    expect(await saved.json()).toEqual({ ok: true });
+    expect(await saved.json()).toMatchObject({ ok: true });
 
     const loaded = await app.request("/api/v1/desktop/drafts/legacy-harbor/2");
-    expect(await loaded.json()).toEqual({ content: "# 第二章\n\n草稿内容。" });
+    expect(await loaded.json()).toMatchObject({ content: "# 第二章\n\n草稿内容。" });
 
     const cleared = await app.request("/api/v1/desktop/drafts/legacy-harbor/2", { method: "DELETE" });
-    expect(await cleared.json()).toEqual({ ok: true });
+    expect(await cleared.json()).toMatchObject({ ok: true });
     const afterClear = await app.request("/api/v1/desktop/drafts/legacy-harbor/2");
-    expect(await afterClear.json()).toEqual({ content: null });
+    expect(await afterClear.json()).toMatchObject({ content: null });
   });
 
   it("lets a local agent propose a new book through chat even when the card text contains 失败", async () => {

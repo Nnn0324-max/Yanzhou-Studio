@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownToLine,
@@ -27,6 +27,7 @@ import {
   HISTORY_LIMIT,
   LOG_LEVELS,
   MAX_HISTORY_ENTRIES,
+  MAX_INITIAL_VISIBLE_ROWS,
   MAX_RENDERED_ENTRIES,
   QUERY_DEBOUNCE_MS,
   buildExportFilename,
@@ -111,7 +112,13 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
 }
 
 /** 固定宽度时间显示 + 紧凑结构化行；所有字段来自真实 LogEntry。 */
-function LogRow({ entry }: { entry: LogEntry }) {
+const LogRow = memo(function LogRow({
+  entry,
+  onCopyTaskId,
+}: {
+  readonly entry: LogEntry;
+  readonly onCopyTaskId?: (taskId: string) => void;
+}) {
   const fullTime = formatFullLogTime(entry.timestamp);
   return (
     <div
@@ -167,8 +174,21 @@ function LogRow({ entry }: { entry: LogEntry }) {
               </span>
             )}
             {entry.taskId && (
-              <span className="max-w-[260px] truncate" title={`taskId: ${entry.taskId}`}>
-                <span className="text-muted-foreground/60">task</span> {shortLogRef(entry.taskId)}
+              <span className="inline-flex max-w-[300px] items-center gap-1" title={`taskId: ${entry.taskId}`}>
+                <span className="truncate">
+                  <span className="text-muted-foreground/60">task</span> {shortLogRef(entry.taskId)}
+                </span>
+                {onCopyTaskId && (
+                  <button
+                    type="button"
+                    onClick={() => onCopyTaskId(entry.taskId!)}
+                    aria-label={tr("复制 taskId", "Copy taskId")}
+                    title={tr(`复制完整 taskId：${entry.taskId}`, `Copy full taskId: ${entry.taskId}`)}
+                    className="shrink-0 rounded p-0.5 text-muted-foreground/60 hover:bg-muted hover:text-foreground"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                  </button>
+                )}
               </span>
             )}
             {entry.sessionId && (
@@ -187,7 +207,7 @@ function LogRow({ entry }: { entry: LogEntry }) {
       </span>
     </div>
   );
-}
+});
 
 function LogListSkeleton() {
   return (
@@ -206,13 +226,16 @@ function LogListSkeleton() {
   );
 }
 
-export function LogViewer({ nav, theme, t, sse }: {
+export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
   nav: Nav;
   theme: Theme;
   t: TFunction;
+  taskId?: string;
+  active?: boolean;
   sse?: {
     messages: ReadonlyArray<SSEMessage>;
     connected?: boolean;
+    reconnectCount?: number;
   };
 }) {
   const c = useColors(theme);
@@ -223,10 +246,20 @@ export function LogViewer({ nav, theme, t, sse }: {
   const [qInput, setQInput] = useState("");
   const [levelSel, setLevelSel] = useState<ReadonlyArray<LogLevel>>([]);
   const [moduleSel, setModuleSel] = useState("");
-  const [taskInput, setTaskInput] = useState("");
+  const [taskInput, setTaskInput] = useState(taskId ?? "");
   const [sinceInput, setSinceInput] = useState("");
   const [untilInput, setUntilInput] = useState("");
   const [timePreset, setTimePreset] = useState<TimePresetState>("all");
+  const [visibleRowLimit, setVisibleRowLimit] = useState(MAX_INITIAL_VISIBLE_ROWS);
+
+  // 从创作现场跳转（#/logs?taskId=...）时同步预填任务筛选。
+  const prevTaskIdPropRef = useRef(taskId);
+  useEffect(() => {
+    if (taskId && taskId !== prevTaskIdPropRef.current) {
+      setTaskInput(taskId);
+    }
+    prevTaskIdPropRef.current = taskId;
+  }, [taskId]);
 
   const rawSince = useMemo(() => parseLocalDateTimeInput(sinceInput), [sinceInput]);
   const rawUntil = useMemo(() => parseLocalDateTimeInput(untilInput), [untilInput]);
@@ -275,9 +308,16 @@ export function LogViewer({ nav, theme, t, sse }: {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const loadEarlierAbortRef = useRef<AbortController | null>(null);
   const dataEpochRef = useRef(0);
   const capRef = useRef(MAX_RENDERED_ENTRIES);
   const cursorRef = useRef<number | null>(null);
+  const serverInstanceIdRef = useRef<string | undefined>(undefined);
+  const pendingLogsRef = useRef<LogEntry[]>([]);
+  const flushLogsTimerRef = useRef<number | null>(null);
+  const prevConnectedRef = useRef<boolean | undefined>(sse?.connected);
+  const prevReconnectCountRef = useRef<number>(sse?.reconnectCount ?? 0);
+  const dirtyWhileHiddenRef = useRef(false);
   const atBottomRef = useRef(true);
   const autoScrollRef = useRef(autoScroll);
   const appliedFiltersRef = useRef<LogFilters>(filters);
@@ -300,19 +340,43 @@ export function LogViewer({ nav, theme, t, sse }: {
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (flushLogsTimerRef.current !== null) window.clearTimeout(flushLogsTimerRef.current);
+      loadEarlierAbortRef.current?.abort();
     };
   }, []);
 
+  const handleCopyTaskId = useCallback((id: string) => {
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      showNotice("error", tr("剪贴板不可用，无法复制 taskId", "Clipboard unavailable"));
+      return;
+    }
+    void navigator.clipboard.writeText(id)
+      .then(() => showNotice("success", tr(`已复制 taskId：${id}`, `Copied taskId: ${id}`)))
+      .catch(() => showNotice("error", tr("复制 taskId 失败", "Failed to copy taskId")));
+  }, [showNotice]);
+
   // ── 历史加载：筛选变化 / 手动刷新时 GET /logs?… ──────────────────────────────
   useEffect(() => {
+    if (invalidRange) {
+      abortRef.current?.abort();
+      loadEarlierAbortRef.current?.abort();
+      setLoading(false);
+      return undefined;
+    }
+    if (!active) {
+      dirtyWhileHiddenRef.current = true;
+      return undefined;
+    }
     let cancelled = false;
     const requestId = ++requestIdRef.current;
     dataEpochRef.current += 1;
     abortRef.current?.abort();
+    loadEarlierAbortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
 
     capRef.current = MAX_RENDERED_ENTRIES;
+    setVisibleRowLimit(MAX_INITIAL_VISIBLE_ROWS);
     atBottomRef.current = true;
     setAtBottom(true);
     setUnread(0);
@@ -324,11 +388,25 @@ export function LogViewer({ nav, theme, t, sse }: {
       .then((raw) => {
         if (cancelled || requestId !== requestIdRef.current) return;
         const response = parseLogsResponse(raw);
-        setEntries((prev) => {
-          // 快照之后才通过 SSE 到达的日志要保留；与快照重叠的按 seq 去重。
-          const newer = prev.filter((entry) => entry.seq > response.nextSeq);
-          return mergeLogEntries(response.entries, newer, MAX_RENDERED_ENTRIES);
-        });
+        const instanceChanged = Boolean(
+          response.instanceId
+          && serverInstanceIdRef.current
+          && response.instanceId !== serverInstanceIdRef.current,
+        );
+        if (response.instanceId) serverInstanceIdRef.current = response.instanceId;
+        if (instanceChanged) {
+          cursorRef.current = response.nextSeq;
+          setEntries(response.entries.slice(-MAX_RENDERED_ENTRIES));
+        } else {
+          if (cursorRef.current === null || response.nextSeq > cursorRef.current) {
+            cursorRef.current = response.nextSeq;
+          }
+          setEntries((prev) => {
+            // 快照之后才通过 SSE 到达的日志要保留；与快照重叠的按 seq 去重。
+            const newer = prev.filter((entry) => entry.seq > response.nextSeq);
+            return mergeLogEntries(response.entries, newer, MAX_RENDERED_ENTRIES);
+          });
+        }
         setTotal(response.total);
         setHasEarlier(response.truncated);
         setServerStats(response.stats ?? null);
@@ -336,10 +414,10 @@ export function LogViewer({ nav, theme, t, sse }: {
         setHasLoaded(true);
         setLoading(false);
         setErrorMessage(null);
+        dirtyWhileHiddenRef.current = false;
       })
       .catch((error: unknown) => {
         if (cancelled || controller.signal.aborted || requestId !== requestIdRef.current) return;
-        // 读取失败绝不能显示成空列表：保留明确错误，由错误态界面的重试按钮恢复。
         setLoading(false);
         setErrorMessage(error instanceof Error ? error.message : String(error));
       });
@@ -348,9 +426,78 @@ export function LogViewer({ nav, theme, t, sse }: {
       cancelled = true;
       controller.abort();
     };
-  }, [queryString, reloadToken]);
+  }, [queryString, reloadToken, invalidRange, active]);
 
-  // ── SSE 实时日志：首次挂载把游标设在当前缓冲最后一条 log 的 seq，只追加更大 seq ─
+  // ── 页面从隐藏切回可见时做一次增量补齐 ────────────────────────────────────────
+  useEffect(() => {
+    if (!active) return;
+    if (dirtyWhileHiddenRef.current) {
+      dirtyWhileHiddenRef.current = false;
+      setReloadToken((token) => token + 1);
+    }
+  }, [active]);
+
+  // ── SSE 断开重连后增量补抓缺失日志（afterSeq）─────────────────────────────────
+  const sseConnected = sse?.connected;
+  const sseReconnectCount = sse?.reconnectCount ?? 0;
+  useEffect(() => {
+    const flippedOnline = prevConnectedRef.current === false && sseConnected === true;
+    const bumpedReconnect = sseReconnectCount > prevReconnectCountRef.current;
+    prevConnectedRef.current = sseConnected;
+    prevReconnectCountRef.current = sseReconnectCount;
+    if (!flippedOnline && !bumpedReconnect) return;
+    if (!active || invalidRange) {
+      dirtyWhileHiddenRef.current = true;
+      return;
+    }
+    const afterSeq = cursorRef.current;
+    if (afterSeq === null || afterSeq <= 0) {
+      setReloadToken((token) => token + 1);
+      return;
+    }
+    const startedEpoch = dataEpochRef.current;
+    const qs = buildLogsQuery(appliedFiltersRef.current, { limit: HISTORY_LIMIT, afterSeq });
+    void fetchJson<unknown>(`/logs?${qs}`)
+      .then((raw) => {
+        if (dataEpochRef.current !== startedEpoch) return;
+        const response = parseLogsResponse(raw);
+        if (
+          response.instanceId
+          && serverInstanceIdRef.current
+          && response.instanceId !== serverInstanceIdRef.current
+        ) {
+          serverInstanceIdRef.current = response.instanceId;
+          cursorRef.current = 0;
+          setReloadToken((token) => token + 1);
+          return;
+        }
+        if (response.instanceId) serverInstanceIdRef.current = response.instanceId;
+        if (response.entries.length > 0) {
+          const cap = capRef.current;
+          setEntries((prev) => mergeLogEntries(prev, response.entries, cap));
+          const maxSeq = response.entries[response.entries.length - 1]!.seq;
+          if (cursorRef.current === null || maxSeq > cursorRef.current) cursorRef.current = maxSeq;
+        }
+      })
+      .catch(() => {
+        // 补抓失败不破坏现有列表；用户可手动刷新。
+      });
+  }, [sseConnected, sseReconnectCount, active, invalidRange]);
+
+  // ── SSE 实时日志：100ms 批量追加 + 服务重启序号回退重置游标 ───────────────────
+  const flushPendingLogs = useCallback(() => {
+    flushLogsTimerRef.current = null;
+    if (pendingLogsRef.current.length === 0) return;
+    const batch = pendingLogsRef.current;
+    pendingLogsRef.current = [];
+    const cap = capRef.current;
+    setEntries((prev) => mergeLogEntries(prev, batch, cap));
+    if (!(autoScrollRef.current && atBottomRef.current)) {
+      const matching = filterLogEntries(batch, appliedFiltersRef.current).length;
+      if (matching > 0) setUnread((count) => count + matching);
+    }
+  }, []);
+
   const sseMessages = sse?.messages;
   useEffect(() => {
     const messages = sseMessages ?? [];
@@ -359,17 +506,30 @@ export function LogViewer({ nav, theme, t, sse }: {
       return;
     }
     if (messages.length === 0) return;
+    if (!active) {
+      dirtyWhileHiddenRef.current = true;
+      return;
+    }
+    // 服务重启后新日志 seq 从 1 开始（明显低于已有 cursorRef）：自动重置游标并刷新历史。
+    const latestInBuffer = latestLogSeq(messages);
+    if (latestInBuffer > 0 && latestInBuffer < cursorRef.current && messages.length > 0) {
+      const firstNewLog = messages.find((m) => m.event === "log");
+      if (firstNewLog && latestInBuffer < Math.max(1, cursorRef.current - 5)) {
+        cursorRef.current = 0;
+        pendingLogsRef.current = [];
+        setReloadToken((token) => token + 1);
+        return;
+      }
+    }
     const { entries: fresh, nextCursor } = extractNewLogs(messages, cursorRef.current);
     if (nextCursor > cursorRef.current) cursorRef.current = nextCursor;
     if (fresh.length === 0) return;
 
-    const cap = capRef.current;
-    setEntries((prev) => mergeLogEntries(prev, fresh, cap));
-    if (!(autoScrollRef.current && atBottomRef.current)) {
-      const matching = filterLogEntries(fresh, appliedFiltersRef.current).length;
-      if (matching > 0) setUnread((count) => count + matching);
+    pendingLogsRef.current.push(...fresh);
+    if (flushLogsTimerRef.current === null) {
+      flushLogsTimerRef.current = window.setTimeout(flushPendingLogs, 100);
     }
-  }, [sseMessages]);
+  }, [sseMessages, active, flushPendingLogs]);
 
   // 当前加载窗口里出现过的模块 / 任务 ID 累积成下拉选项，避免筛选后选项消失。
   useEffect(() => {
@@ -396,6 +556,11 @@ export function LogViewer({ nav, theme, t, sse }: {
 
   // ── 派生数据 ────────────────────────────────────────────────────────────────
   const visibleEntries = useMemo(() => filterLogEntries(entries, filters), [entries, filters]);
+  const hiddenRowCount = Math.max(0, visibleEntries.length - visibleRowLimit);
+  const renderedEntries = useMemo(
+    () => (hiddenRowCount > 0 ? visibleEntries.slice(hiddenRowCount) : visibleEntries),
+    [visibleEntries, hiddenRowCount],
+  );
   const levelCounts = useMemo(() => countLogLevels(entries), [entries]);
   const moduleOptions = useMemo(() => {
     const current = moduleSel.trim();
@@ -484,11 +649,11 @@ export function LogViewer({ nav, theme, t, sse }: {
   };
 
   useEffect(() => {
-    if (!autoScroll || !atBottomRef.current) return;
+    if (!active || !autoScroll || !atBottomRef.current) return;
     const node = scrollRef.current;
     if (!node) return;
     node.scrollTop = node.scrollHeight;
-  }, [visibleEntries, autoScroll, stateKind]);
+  }, [active, renderedEntries, autoScroll, stateKind]);
 
   // ── 筛选手势 ────────────────────────────────────────────────────────────────
   const applyTimePreset = (preset: TimePreset) => {
@@ -583,6 +748,13 @@ export function LogViewer({ nav, theme, t, sse }: {
       dataEpochRef.current += 1;
       requestIdRef.current += 1;
       abortRef.current?.abort();
+      loadEarlierAbortRef.current?.abort();
+      pendingLogsRef.current = [];
+      if (flushLogsTimerRef.current !== null) {
+        window.clearTimeout(flushLogsTimerRef.current);
+        flushLogsTimerRef.current = null;
+      }
+      cursorRef.current = 0;
       setLoading(false);
       setLoadingEarlier(false);
       setEntries([]);
@@ -625,13 +797,17 @@ export function LogViewer({ nav, theme, t, sse }: {
 
     setLoadingEarlier(true);
     setLoadEarlierError(null);
+    loadEarlierAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadEarlierAbortRef.current = controller;
     try {
       const qs = buildLogsQuery(startedFilters, { limit: HISTORY_LIMIT, beforeSeq });
-      const raw = await fetchJson<unknown>(`/logs?${qs}`);
-      if (dataEpochRef.current !== startedEpoch || queryStringRef.current !== startedQuery) return;
+      const raw = await fetchJson<unknown>(`/logs?${qs}`, { signal: controller.signal });
+      if (controller.signal.aborted || dataEpochRef.current !== startedEpoch || queryStringRef.current !== startedQuery) return;
       const response = parseLogsResponse(raw);
       capRef.current = MAX_HISTORY_ENTRIES;
       setEntries((prev) => mergeLogEntries(prev, response.entries, MAX_HISTORY_ENTRIES));
+      setVisibleRowLimit((prev) => Math.max(prev, Math.min(MAX_HISTORY_ENTRIES, prev + response.entries.length)));
       setHasEarlier(response.entries.length > 0 && response.truncated);
       setServerStats((prev) => response.stats ?? prev);
       setPersisted(response.persisted);
@@ -644,9 +820,10 @@ export function LogViewer({ nav, theme, t, sse }: {
         });
       }
     } catch (error) {
-      if (dataEpochRef.current !== startedEpoch || queryStringRef.current !== startedQuery) return;
+      if (controller.signal.aborted || dataEpochRef.current !== startedEpoch || queryStringRef.current !== startedQuery) return;
       setLoadEarlierError(error instanceof Error ? error.message : String(error));
     } finally {
+      if (loadEarlierAbortRef.current === controller) loadEarlierAbortRef.current = null;
       setLoadingEarlier(false);
     }
   };
@@ -905,6 +1082,7 @@ export function LogViewer({ nav, theme, t, sse }: {
               onChange={(event) => handleSinceChange(event.target.value)}
               aria-label={tr("开始时间（本地时间）", "From (local time)")}
               title={tr("开始时间（本地时间）", "From (local time)")}
+              style={{ colorScheme: theme === "dark" ? "dark" : "light" }}
               className={`${inputClass} w-[184px]`}
             />
             <span className="text-xs text-muted-foreground">→</span>
@@ -915,6 +1093,7 @@ export function LogViewer({ nav, theme, t, sse }: {
               onChange={(event) => handleUntilChange(event.target.value)}
               aria-label={tr("结束时间（本地时间）", "To (local time)")}
               title={tr("结束时间（本地时间）", "To (local time)")}
+              style={{ colorScheme: theme === "dark" ? "dark" : "light" }}
               className={`${inputClass} w-[184px]`}
             />
           </div>
@@ -1074,8 +1253,22 @@ export function LogViewer({ nav, theme, t, sse }: {
 
             {stateKind === "list" && (
               <div className="divide-y divide-border/40">
-                {visibleEntries.map((entry) => (
-                  <LogRow key={entry.seq} entry={entry} />
+                {hiddenRowCount > 0 && (
+                  <div className="flex items-center justify-center bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleRowLimit((prev) => prev + 300)}
+                      className="rounded-md border border-border/70 bg-background px-2.5 py-1 text-foreground/80 hover:bg-muted/60"
+                    >
+                      {tr(
+                        `显示更早 300 条（当前渲染最新 ${renderedEntries.length} / ${visibleEntries.length} 条）`,
+                        `Show 300 more rows (showing latest ${renderedEntries.length} / ${visibleEntries.length})`,
+                      )}
+                    </button>
+                  </div>
+                )}
+                {renderedEntries.map((entry) => (
+                  <LogRow key={entry.seq} entry={entry} onCopyTaskId={handleCopyTaskId} />
                 ))}
               </div>
             )}

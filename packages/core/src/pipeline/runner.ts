@@ -270,6 +270,7 @@ export interface TokenUsageSummary {
   readonly promptTokens: number;
   readonly completionTokens: number;
   readonly totalTokens: number;
+  readonly source?: "actual" | "estimated";
 }
 
 export interface ChapterContextTraceSummary {
@@ -315,6 +316,10 @@ export interface DraftResult {
   readonly lengthWarnings?: ReadonlyArray<string>;
   readonly lengthTelemetry?: LengthTelemetry;
   readonly tokenUsage?: TokenUsageSummary;
+  readonly usage?: TokenUsageSummary;
+  readonly truncated?: boolean;
+  readonly stopReason?: string;
+  readonly reasoningEffort?: string;
 }
 
 export interface PlanChapterResult {
@@ -366,6 +371,11 @@ export interface ReviseResult {
   };
   readonly lengthWarnings?: ReadonlyArray<string>;
   readonly lengthTelemetry?: LengthTelemetry;
+  readonly tokenUsage?: TokenUsageSummary;
+  readonly usage?: TokenUsageSummary;
+  readonly truncated?: boolean;
+  readonly stopReason?: string;
+  readonly reasoningEffort?: string;
 }
 
 export interface TruthFiles {
@@ -1149,12 +1159,21 @@ export class PipelineRunner {
         lengthSpec,
         ...(wordCount ? { wordCountOverride: wordCount } : {}),
       });
-      const writerCount = countChapterLength(output.content, lengthSpec.countingMode);
-      const totalUsage: TokenUsageSummary = output.tokenUsage ?? {
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
+      this.throwIfOperationAborted();
+      const outputMeta = output as WriteChapterOutput & {
+        readonly truncated?: boolean;
+        readonly stopReason?: string;
+        readonly reasoningEffort?: string;
+        readonly tokenUsage?: TokenUsageSummary;
       };
+      const writerCount = countChapterLength(output.content, lengthSpec.countingMode);
+      const totalUsage: TokenUsageSummary = outputMeta.tokenUsage
+        ? { ...outputMeta.tokenUsage, ...(outputMeta.tokenUsage.source ? { source: outputMeta.tokenUsage.source } : {}) }
+        : {
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+          };
       const draftOutput: WriteChapterOutput = {
         ...output,
         wordCount: writerCount,
@@ -1184,12 +1203,15 @@ export class PipelineRunner {
 
       const resolvedLang = book.language ?? gp.language;
       // Persist the chapter and its complete truth update as one atomic file set.
+      this.throwIfOperationAborted();
       this.logStage(stageLanguage, { zh: "落盘草稿与真相文件", en: "persisting draft and truth files" });
       await writer.saveChapter(bookDir, draftOutput, gp.numericalSystem, resolvedLang);
+      this.throwIfOperationAborted();
       await this.syncLegacyStructuredStateFromMarkdown(bookDir, chapterNumber, draftOutput);
       await this.syncNarrativeMemoryIndex(bookId);
 
       // Update index
+      this.throwIfOperationAborted();
       const existingIndex = await this.state.loadChapterIndex(bookId);
       const now = new Date().toISOString();
       const newEntry: ChapterMeta = {
@@ -1212,6 +1234,7 @@ export class PipelineRunner {
       await this.markBookActiveIfNeeded(bookId);
 
       // Snapshot
+      this.throwIfOperationAborted();
       this.logStage(stageLanguage, { zh: "更新章节索引与快照", en: "updating chapter index and snapshots" });
       await this.state.snapshotState(bookId, chapterNumber);
       await this.syncCurrentStateFactHistory(bookId, chapterNumber);
@@ -1228,7 +1251,11 @@ export class PipelineRunner {
         filePath,
         lengthWarnings,
         lengthTelemetry,
-        tokenUsage: draftOutput.tokenUsage,
+        tokenUsage: totalUsage,
+        usage: totalUsage,
+        ...(outputMeta.truncated !== undefined ? { truncated: outputMeta.truncated } : {}),
+        ...(outputMeta.stopReason ? { stopReason: outputMeta.stopReason } : {}),
+        ...(outputMeta.reasoningEffort ? { reasoningEffort: outputMeta.reasoningEffort } : {}),
       };
     } finally {
       await releaseLock();
@@ -1473,6 +1500,13 @@ export class PipelineRunner {
       if (reviseOutput.revisedContent.length === 0) {
         throw new Error("Reviser returned empty content");
       }
+      this.throwIfOperationAborted();
+      const reviseOutputMeta = reviseOutput as typeof reviseOutput & {
+        readonly truncated?: boolean;
+        readonly stopReason?: string;
+        readonly reasoningEffort?: string;
+        readonly tokenUsage?: TokenUsageSummary;
+      };
       const revisedContent = reviseOutput.revisedContent;
       const revisedCount = countChapterLength(revisedContent, lengthSpec.countingMode);
       const writer = new WriterAgent(this.agentCtxFor("writer", bookId));
@@ -1649,6 +1683,7 @@ export class PipelineRunner {
       this.logLengthWarnings(lengthWarnings);
 
       // Save revised chapter file
+      this.throwIfOperationAborted();
       this.logStage(stageLanguage, {
         zh: `落盘第${targetChapter}章修订结果`,
         en: `persisting revision for chapter ${targetChapter}`,
@@ -1668,6 +1703,7 @@ export class PipelineRunner {
 
       // Only the latest chapter owns current truth. Reworking an older chapter
       // invalidates its descendants, but must not rewind the live story state.
+      this.throwIfOperationAborted();
       if (isLatestChapter) {
         await writer.saveChapter(bookDir, settledRevision, gp.numericalSystem, reviseLang);
       } else {
@@ -1681,6 +1717,7 @@ export class PipelineRunner {
       }
 
       // Update index
+      this.throwIfOperationAborted();
       const downstreamRevisionNotice = language === "en"
         ? `[warning] Chapter ${targetChapter} changed; re-review this downstream chapter for continuity.`
         : `[warning] 第${targetChapter}章已重写，请重新检查本章与前文的连续性。`;
@@ -1722,6 +1759,7 @@ export class PipelineRunner {
       }
 
       // Re-snapshot
+      this.throwIfOperationAborted();
       this.logStage(stageLanguage, {
         zh: `更新第${targetChapter}章索引与快照`,
         en: `updating chapter index and snapshots for chapter ${targetChapter}`,
@@ -1739,6 +1777,9 @@ export class PipelineRunner {
         fixedCount: reviseOutput.fixedIssues.length,
       });
 
+      const reviseUsage = reviseOutputMeta.tokenUsage
+        ? { ...reviseOutputMeta.tokenUsage, ...(reviseOutputMeta.tokenUsage.source ? { source: reviseOutputMeta.tokenUsage.source } : {}) }
+        : undefined;
       return {
         chapterNumber: targetChapter,
         wordCount: revisedCount,
@@ -1750,6 +1791,10 @@ export class PipelineRunner {
         revisionDiagnostics,
         lengthWarnings,
         lengthTelemetry,
+        ...(reviseUsage ? { tokenUsage: reviseUsage, usage: reviseUsage } : {}),
+        ...(reviseOutputMeta.truncated !== undefined ? { truncated: reviseOutputMeta.truncated } : {}),
+        ...(reviseOutputMeta.stopReason ? { stopReason: reviseOutputMeta.stopReason } : {}),
+        ...(reviseOutputMeta.reasoningEffort ? { reasoningEffort: reviseOutputMeta.reasoningEffort } : {}),
       };
     } finally {
       await releaseLock();

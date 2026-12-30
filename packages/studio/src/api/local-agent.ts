@@ -4,8 +4,71 @@ export const LOCAL_AGENT_LABEL = "本机 Agent 内核";
 export interface LocalAgentKernelCapability {
   readonly supported: boolean;
   readonly options?: ReadonlyArray<string>;
+  readonly default?: string;
   readonly applied?: string;
   readonly note?: string;
+}
+
+export interface LocalAgentCapabilities {
+  readonly streaming?: "delta" | "message" | "final" | "unknown";
+  readonly reasoningEffort?: LocalAgentKernelCapability;
+  readonly usage?: "kernel" | "estimated" | "unknown";
+  readonly quota?: "kernel" | "unsupported" | "not_provided";
+  readonly models?: ReadonlyArray<LocalAgentModelInfo | string>;
+}
+
+export interface LocalAgentQuotaWindow {
+  readonly label?: string;
+  readonly used?: number;
+  readonly limit?: number;
+  readonly remaining?: number;
+  readonly unit?: string;
+  readonly resetAt?: string;
+  readonly resetsAt?: string;
+  readonly percentUsed?: number;
+}
+
+export interface LocalAgentQuota {
+  readonly supported: boolean;
+  readonly source?: string;
+  readonly reason?: string;
+  readonly plan?: string;
+  readonly remaining?: number;
+  readonly limit?: number;
+  readonly unit?: string;
+  readonly resetsAt?: string;
+  readonly updatedAt?: string | number;
+  readonly windows?: ReadonlyArray<LocalAgentQuotaWindow>;
+}
+
+export interface LocalAgentTiming {
+  readonly startedAt: number;
+  readonly firstEventAt?: number | null;
+  readonly firstTextAt?: number | null;
+  readonly completedAt: number;
+  readonly durationMs: number;
+}
+
+export interface LocalAgentModelInfo {
+  readonly id: string;
+  readonly name?: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly isDefault?: boolean;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningDefault?: string;
+  readonly contextWindow?: number;
+}
+
+export interface LocalAgentDiagnostics {
+  readonly preset?: string;
+  readonly mode?: string;
+  readonly version?: string;
+  readonly poolSize?: number;
+  readonly activeChildren?: number;
+  readonly pids?: ReadonlyArray<number>;
+  readonly lastTiming?: LocalAgentTiming;
+  readonly recentLatencies?: ReadonlyArray<number>;
 }
 
 export interface LocalAgentKernelInfo {
@@ -13,16 +76,20 @@ export interface LocalAgentKernelInfo {
   readonly label: string;
   readonly available: boolean;
   readonly command?: string;
+  readonly version?: string;
   readonly modes?: ReadonlyArray<string>;
   readonly recommendedMode?: string;
   readonly supportsModel?: boolean;
-  readonly models?: ReadonlyArray<string>;
+  readonly models?: ReadonlyArray<LocalAgentModelInfo | string>;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningDefault?: string;
   readonly note?: string;
   readonly recommended?: boolean;
   readonly streaming?: "delta" | "message" | "final" | "unknown";
   readonly reasoningEffort?: LocalAgentKernelCapability;
   readonly usage?: "kernel" | "estimated" | "unknown";
-  readonly quota?: "kernel" | "unsupported";
+  readonly quota?: "kernel" | "unsupported" | "not_provided";
+  readonly capabilities?: LocalAgentCapabilities;
 }
 
 export interface LocalAgentStatus {
@@ -33,13 +100,30 @@ export interface LocalAgentStatus {
   readonly command?: string;
   readonly model?: string;
   readonly available?: boolean;
+  readonly version?: string;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningDefault?: string;
+  readonly models?: ReadonlyArray<LocalAgentModelInfo | string>;
+  readonly quota?: LocalAgentQuota;
+  readonly lastTiming?: LocalAgentTiming;
   /** 最近一次运行由内核确认的能力信息（未运行时仅静态推断）。 */
-  readonly capabilities?: {
-    readonly streaming?: "delta" | "message" | "final" | "unknown";
-    readonly reasoningEffort?: LocalAgentKernelCapability;
-    readonly usage?: "kernel" | "estimated" | "unknown";
-    readonly quota?: "kernel" | "unsupported";
-  };
+  readonly capabilities?: LocalAgentCapabilities;
+}
+
+export type LocalAgentKernel = LocalAgentKernelInfo;
+export type LocalAgentStatusInfo = LocalAgentStatus;
+
+export interface LocalAgentTestResult {
+  readonly ok: boolean;
+  readonly text?: string;
+  readonly error?: string;
+  readonly ms?: number;
+  readonly timing?: LocalAgentTiming;
+  readonly capabilities?: LocalAgentCapabilities;
+  readonly quota?: LocalAgentQuota;
+  readonly model?: string;
+  readonly mode?: string;
+  readonly preset?: string;
 }
 
 export interface LocalAgentRunEvent {
@@ -74,13 +158,7 @@ export interface LocalAgentDetailedResult {
     readonly options?: ReadonlyArray<string>;
     readonly error?: string;
   };
-  readonly timing?: {
-    readonly startedAt: number;
-    readonly firstEventAt: number;
-    readonly firstTextAt: number;
-    readonly completedAt: number;
-    readonly durationMs: number;
-  };
+  readonly timing?: LocalAgentTiming;
 }
 
 export interface LocalAgentRunOptions {
@@ -101,16 +179,13 @@ export interface LocalAgent {
     readonly command?: unknown;
   }): Promise<unknown>;
   status(): Promise<LocalAgentStatus>;
-  discover?(): Promise<{ readonly kernels: ReadonlyArray<LocalAgentKernelInfo> }>;
+  discover?(options?: { readonly refresh?: boolean }): Promise<{ readonly kernels: ReadonlyArray<LocalAgentKernelInfo> }>;
+  probeCapabilities?(input?: { readonly preset?: string; readonly mode?: string; readonly model?: string }): Promise<LocalAgentCapabilities>;
+  getQuota?(options?: { readonly refresh?: boolean }): Promise<LocalAgentQuota>;
+  getDiagnostics?(): Promise<LocalAgentDiagnostics> | LocalAgentDiagnostics;
   run(prompt: string, options?: { readonly signal?: AbortSignal; readonly reasoningEffort?: string; readonly onEvent?: (event: LocalAgentRunEvent) => void; readonly maxTokens?: number }): Promise<string>;
   runDetailed?(prompt: string, options?: LocalAgentRunOptions): Promise<LocalAgentDetailedResult>;
-  test?(input?: Record<string, unknown>): Promise<{
-    readonly ok: boolean;
-    readonly text?: string;
-    readonly error?: string;
-    readonly ms?: number;
-    readonly timing?: { readonly startedAt: number; readonly firstEventAt?: number; readonly firstTextAt?: number; readonly completedAt: number; readonly durationMs: number };
-  }>;
+  test?(input?: Record<string, unknown>): Promise<LocalAgentTestResult>;
   dispose?(): void;
 }
 

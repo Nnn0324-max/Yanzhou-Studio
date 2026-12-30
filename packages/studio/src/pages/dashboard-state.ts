@@ -18,18 +18,60 @@ export interface LibraryLoadError {
   readonly error: string;
 }
 
-/** Case-insensitive title/genre filter for the library search box. */
+const GENRE_LABELS_ZH: Readonly<Record<string, string>> = {
+  urban: "都市",
+  "urban-fantasy": "都市奇幻",
+  "urban-suspense": "都市悬疑",
+  xuanhuan: "玄幻",
+  xianxia: "仙侠",
+  wuxia: "武侠",
+  fantasy: "奇幻",
+  scifi: "科幻",
+  "sci-fi": "科幻",
+  cyberpunk: "赛博朋克",
+  mystery: "悬疑",
+  suspense: "悬疑",
+  thriller: "惊悚",
+  horror: "恐怖",
+  romance: "言情",
+  historical: "历史",
+  history: "历史",
+  military: "军事",
+  litrpg: "游戏异界",
+  game: "游戏",
+  sports: "体育",
+  apocalypse: "末世",
+  fanfic: "同人",
+  comedy: "轻喜剧",
+  "slice-of-life": "日常",
+  drama: "剧情",
+  noir: "黑色悬疑",
+  other: "其他",
+};
+
+/** 将英文题材枚举本地化为中文标签；英文模式或自定义中文题材保持原样。 */
+export function localizeGenre(genre: string, lang: "zh" | "en"): string {
+  const trimmed = genre.trim();
+  if (!trimmed || lang === "en") return trimmed;
+  const normalized = trimmed.toLowerCase().replace(/[_\s]+/g, "-");
+  return GENRE_LABELS_ZH[normalized] ?? trimmed;
+}
+
+/** Case-insensitive title/genre filter for the library search box (matches raw or localized genre). */
 export function filterBooks<T extends Pick<DashboardBookSummary, "title" | "genre">>(
   books: ReadonlyArray<T>,
   query: string,
 ): ReadonlyArray<T> {
   const needle = query.trim().toLowerCase();
   if (!needle) return books;
-  return books.filter(
-    (book) =>
-      book.title.toLowerCase().includes(needle) ||
-      book.genre.toLowerCase().includes(needle),
-  );
+  return books.filter((book) => {
+    const zhGenre = localizeGenre(book.genre, "zh").toLowerCase();
+    return (
+      book.title.toLowerCase().includes(needle)
+      || book.genre.toLowerCase().includes(needle)
+      || zhGenre.includes(needle)
+    );
+  });
 }
 
 export function nextVisibleBookCount(

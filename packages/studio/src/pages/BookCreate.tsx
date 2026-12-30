@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BookCreationDraft } from "@actalk/inkos-core";
-import { BookPlus, CheckCircle2, ExternalLink, RotateCcw, Sparkles } from "lucide-react";
-import { fetchJson, useApi } from "../hooks/use-api";
+import { BookPlus, CheckCircle2, Circle, ExternalLink, Loader2, RotateCcw, Sparkles } from "lucide-react";
+import { fetchJson, invalidateApiPaths, postApi, useApi } from "../hooks/use-api";
+import { subscribeSSE } from "../hooks/use-sse";
+import { claimBookCreatedToast } from "../hooks/use-book-activity";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
@@ -163,7 +165,7 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     createBook: "创建书籍",
     creatingBook: "正在创建…",
     creationStatus: "正在创建书籍，完成后会在这里提示你，不会自动跳转页面。",
-    creationSteps: ["写入书籍配置", "生成基础设定", "准备工作台"],
+    creationSteps: ["提交书籍配置", "生成基础设定", "准备工作台"],
     assistantHeading: "需要先让 AI 帮你补设定？",
     assistantHint: "这块是辅助草案，不是必须步骤。已有草案可以一键套用到左侧表单。",
     applyDraft: "套用草案",
@@ -205,7 +207,7 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     createBook: "Create book",
     creatingBook: "Creating…",
     creationStatus: "Creating the book. You will be notified here when it is ready; the page will not navigate away automatically.",
-    creationSteps: ["Saving config", "Generating foundation", "Preparing workspace"],
+    creationSteps: ["Submitting config", "Generating foundation", "Preparing workspace"],
     assistantHeading: "Want AI to shape the idea first?",
     assistantHint: "This draft area is optional. If a draft looks useful, apply it to the form.",
     applyDraft: "Apply draft",
@@ -232,18 +234,23 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
   },
 };
 
-function parsePositiveInteger(value: string): number | null {
-  const parsed = Number.parseInt(value.trim(), 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+function parsePositiveInteger(value: string, min = 1): number | null {
+  const trimmed = value.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : null;
 }
+
+const MIN_TARGET_CHAPTERS = 1;
+const MIN_CHAPTER_WORD_COUNT = 1000;
 
 export function isBookCreateFormReady(form: BookCreateFormState): boolean {
   return Boolean(
     form.title.trim()
       && form.genre.trim()
       && form.brief.trim()
-      && parsePositiveInteger(form.targetChapters)
-      && parsePositiveInteger(form.chapterWordCount),
+      && parsePositiveInteger(form.targetChapters, MIN_TARGET_CHAPTERS)
+      && parsePositiveInteger(form.chapterWordCount, MIN_CHAPTER_WORD_COUNT),
   );
 }
 
@@ -251,10 +258,14 @@ export function buildBookCreatePayload(
   form: BookCreateFormState,
   language: "zh" | "en",
 ): BookCreatePayload {
-  const targetChapters = parsePositiveInteger(form.targetChapters);
-  const chapterWordCount = parsePositiveInteger(form.chapterWordCount);
+  const targetChapters = parsePositiveInteger(form.targetChapters, MIN_TARGET_CHAPTERS);
+  const chapterWordCount = parsePositiveInteger(form.chapterWordCount, MIN_CHAPTER_WORD_COUNT);
   if (!targetChapters || !chapterWordCount || !isBookCreateFormReady(form)) {
-    throw new Error(language === "zh" ? "请先补齐建书表单。" : "Complete the book creation form first.");
+    throw new Error(
+      language === "zh"
+        ? `请先补齐建书表单（目标章数 ≥ ${MIN_TARGET_CHAPTERS}，每章字数 ≥ ${MIN_CHAPTER_WORD_COUNT}）。`
+        : `Complete the form first (target chapters ≥ ${MIN_TARGET_CHAPTERS}, words per chapter ≥ ${MIN_CHAPTER_WORD_COUNT}).`,
+    );
   }
   return {
     title: form.title.trim(),
@@ -275,10 +286,6 @@ export function resolveDraftInstruction(input: string, _hasDraft: boolean): stri
   return trimmed;
 }
 
-// The story core that must be present to create. Length
-// (targetChapters/chapterWordCount) is a run parameter with editable defaults,
-// so it never gates creation — it's only shown in the basics stage. Mirrors
-// missingCoreDraftFields in core/interaction/project-tools.ts.
 export function canCreateFromDraft(draft?: BookCreationDraft): boolean {
   if (!draft) {
     return false;
@@ -436,9 +443,7 @@ export interface BookReadySseEvent {
 export interface WaitForBookReadyOptions {
   readonly fetchBook?: (bookId: string) => Promise<unknown>;
   readonly fetchStatus?: (bookId: string) => Promise<{ status: string; error?: string }>;
-  /** Legacy cap on verification attempts. When omitted the 15-minute deadline applies. */
   readonly maxAttempts?: number;
-  /** Legacy base delay (overrides `initialDelayMs` when provided). */
   readonly delayMs?: number;
   readonly waitImpl?: (ms: number) => Promise<void>;
   readonly now?: () => number;
@@ -459,7 +464,6 @@ export const DEFAULT_BOOK_READY_BACKOFF_FACTOR = 1.6;
 export const DEFAULT_BOOK_READY_JITTER_RATIO = 0.2;
 export const DEFAULT_BOOK_READY_TIMEOUT_MS = 15 * 60 * 1000;
 export const DEFAULT_BOOK_READY_MAX_CONSECUTIVE_FAILURES = 10;
-const BOOK_READY_SSE_URL = "/api/v1/events";
 
 interface BookCreateSessionOptions {
   readonly fetchSession?: (sessionId: string) => Promise<SessionResponse>;
@@ -560,7 +564,7 @@ export function createBookReadyAbortError(bookId?: string): Error {
     try {
       return new DOMException(message, "AbortError") as unknown as Error;
     } catch {
-      // fall through to a plain Error with the same name
+      // fall through
     }
   }
   const error = new Error(message);
@@ -592,10 +596,6 @@ function errorMessageOf(error: unknown): string {
   }
 }
 
-/**
- * 404 / "not found" means the book is not on disk yet — a normal wait state,
- * never a reason to give up early.
- */
 function isBookNotFoundError(error: unknown): boolean {
   if (!error) return false;
   const name = typeof error === "object" ? (error as { name?: unknown }).name : undefined;
@@ -604,50 +604,24 @@ function isBookNotFoundError(error: unknown): boolean {
   return /\b404\b/.test(message) || /not\s*found/i.test(message);
 }
 
-/**
- * Default SSE bridge used while waiting for one book. It opens its own
- * EventSource for the duration of the wait and always closes it when the
- * returned unsubscribe function runs (ready, error, timeout, or abort).
- */
+/** 复用应用级共享 SSE 事件总线，不再为建书等待另开重复 EventSource。 */
 function subscribeBookReadyEvents(listener: (event: BookReadySseEvent) => void): () => void {
-  if (typeof window === "undefined" || typeof EventSource === "undefined") {
-    return () => undefined;
-  }
-  let source: EventSource;
-  try {
-    source = new EventSource(BOOK_READY_SSE_URL);
-  } catch {
-    return () => undefined;
-  }
-
-  const eventTypes: ReadonlyArray<BookReadySseEventType> = ["book:creating", "book:created", "book:error"];
-  const handlers = eventTypes.map((eventType) => {
-    const handler = (rawEvent: Event) => {
-      const message = rawEvent as MessageEvent;
-      let data: unknown = null;
-      try {
-        data = message.data ? JSON.parse(String(message.data)) : null;
-      } catch {
-        return;
-      }
-      if (!data || typeof data !== "object") return;
-      const payload = data as { bookId?: unknown; error?: unknown };
-      listener({
-        event: eventType,
-        bookId: typeof payload.bookId === "string" ? payload.bookId : undefined,
-        error: typeof payload.error === "string" ? payload.error : undefined,
-      });
-    };
-    source.addEventListener(eventType, handler);
-    return { eventType, handler };
-  });
-
-  return () => {
-    for (const { eventType, handler } of handlers) {
-      source.removeEventListener(eventType, handler);
+  return subscribeSSE((message) => {
+    if (
+      message.event !== "book:creating"
+      && message.event !== "book:created"
+      && message.event !== "book:error"
+    ) {
+      return;
     }
-    source.close();
-  };
+    if (!message.data || typeof message.data !== "object") return;
+    const payload = message.data as { bookId?: unknown; error?: unknown };
+    listener({
+      event: message.event,
+      bookId: typeof payload.bookId === "string" ? payload.bookId : undefined,
+      error: typeof payload.error === "string" ? payload.error : undefined,
+    });
+  });
 }
 
 function computeBookReadyDelay(
@@ -664,22 +638,6 @@ function computeBookReadyDelay(
   return Math.max(0, Math.round(base * jitterFactor));
 }
 
-/**
- * Waits until the created book is persisted and readable.
- *
- * - A matching SSE `book:created` / `book:error` event triggers an immediate
- *   verification; polling with exponential backoff (1s → ×1.6 → max 10s, ±20%
- *   jitter, 15-minute deadline) is the fallback when SSE never arrives.
- * - Each verification asks `create-status` first: `ready` resolves, `error`
- *   throws the server error, `creating`/`missing`/404 keep waiting, and
- *   transient network/5xx failures are retried until the consecutive-failure
- *   threshold is reached.
- * - Resolves with the book payload when one was fetched (otherwise
- *   `undefined`), keeping the historical `Promise<void>` contract for
- *   callers. Navigation is intentionally left to the caller.
- * - Rejects with an `AbortError` (`isBookReadyAbortError`) when `signal`
- *   aborts, and always closes its SSE subscription.
- */
 export async function waitForBookReady(
   bookId: string,
   options: WaitForBookReadyOptions = {},
@@ -688,9 +646,7 @@ export async function waitForBookReady(
   const fetchStatus = options.fetchStatus ?? ((id: string) => fetchJson<{ status: string; error?: string }>(
     `/books/${encodeURIComponent(id)}/create-status`,
   ));
-  const waitImpl = options.waitImpl ?? ((ms: number) => new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  }));
+  const customWaitImpl = options.waitImpl;
   const now = options.now ?? (() => Date.now());
   const random = options.random ?? Math.random;
   const subscribe = options.subscribe ?? subscribeBookReadyEvents;
@@ -728,8 +684,6 @@ export async function waitForBookReady(
   let attempt = 0;
   let consecutiveFailures = 0;
   let lastError: unknown;
-  // Only the latest verification may decide the final timeout message, so a
-  // stale "creating" from an earlier attempt can never mask a later error.
   let lastAttemptStatus: string | undefined;
 
   try {
@@ -779,12 +733,8 @@ export async function waitForBookReady(
       }
 
       if (statusResult) {
-        // The server is reachable and still reports creating/missing/unknown:
-        // a normal wait state, so reset the transient-failure streak.
         consecutiveFailures = 0;
       } else if (isBookNotFoundError(statusError) || isBookNotFoundError(bookError)) {
-        // 404 is ambiguous ("not on disk yet" vs "never existed"), but always
-        // means "keep waiting until the deadline" rather than a hard failure.
         consecutiveFailures = 0;
       } else {
         consecutiveFailures += 1;
@@ -796,8 +746,6 @@ export async function waitForBookReady(
         }
       }
 
-      // A book:error event whose status read did not (yet) report the error:
-      // trust the explicit event error instead of waiting for the deadline.
       if (incomingEvent?.event === "book:error" && incomingEvent.error?.trim()) {
         throw new Error(incomingEvent.error.trim());
       }
@@ -807,7 +755,6 @@ export async function waitForBookReady(
       throwIfBookReadyAborted(signal, bookId);
 
       if (sseTriggered) {
-        // A matching SSE event arrived while verifying: verify again now.
         continue;
       }
 
@@ -825,11 +772,19 @@ export async function waitForBookReady(
 
       await new Promise<void>((resolve, reject) => {
         let settled = false;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const cleanupTimer = () => {
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+        };
         const cleanupAbort = () => signal?.removeEventListener("abort", onAbort);
         const finish = () => {
           if (settled) return;
           settled = true;
           wakeWait = null;
+          cleanupTimer();
           cleanupAbort();
           resolve();
         };
@@ -837,6 +792,7 @@ export async function waitForBookReady(
           if (settled) return;
           settled = true;
           wakeWait = null;
+          cleanupTimer();
           cleanupAbort();
           reject(createBookReadyAbortError(bookId));
         };
@@ -846,15 +802,20 @@ export async function waitForBookReady(
         }
         signal?.addEventListener("abort", onAbort, { once: true });
         wakeWait = finish;
-        Promise.resolve()
-          .then(() => waitImpl(waitMs))
-          .then(finish, (cause) => {
-            if (settled) return;
-            settled = true;
-            wakeWait = null;
-            cleanupAbort();
-            reject(cause);
-          });
+        if (customWaitImpl) {
+          Promise.resolve()
+            .then(() => customWaitImpl(waitMs))
+            .then(finish, (cause) => {
+              if (settled) return;
+              settled = true;
+              wakeWait = null;
+              cleanupTimer();
+              cleanupAbort();
+              reject(cause);
+            });
+        } else {
+          timerId = setTimeout(finish, waitMs);
+        }
       });
     }
   } finally {
@@ -877,24 +838,23 @@ export interface CreationTaskResult {
   readonly response?: string | null;
   readonly draft?: BookCreationDraft;
   readonly error?: string;
-  /** Form snapshot that was submitted, used to reset only if unchanged. */
   readonly submittedForm?: BookCreateFormState;
-  /** Input snapshot that was submitted, cleared only if unchanged. */
   readonly submittedInput?: string;
 }
 
 export interface ActiveCreationTask {
+  readonly id: number;
   readonly kind: CreationTaskKind;
   readonly title: string;
   phase: CreationTaskPhase;
   bookId: string | null;
+  resultApplied: boolean;
   promise: Promise<CreationTaskResult>;
   readonly startedAt: number;
 }
 
-// Module-level in-flight task: switching routes unmounts BookCreate, but the
-// creation and its wait (and the global toast on completion) must keep going.
 let activeCreationTask: ActiveCreationTask | null = null;
+let nextCreationTaskId = 1;
 const activeCreationTaskListeners = new Set<() => void>();
 
 function emitActiveCreationTaskChange(): void {
@@ -918,7 +878,6 @@ export function subscribeActiveCreationTask(listener: () => void): () => void {
   };
 }
 
-/** 测试用：清除模块级进行中任务（不触发 toast）。 */
 export function resetActiveCreationTaskForTests(): void {
   activeCreationTask = null;
   emitActiveCreationTaskChange();
@@ -944,12 +903,13 @@ export function setCreationTaskPhase(
 }
 
 export function notifyBookCreated(title: string, bookId: string, language: "zh" | "en"): void {
+  if (!claimBookCreatedToast(bookId)) return;
   const displayTitle = title.trim() || bookId;
   if (language === "en") {
     notify({
       kind: "success",
       title: `Book "${displayTitle}" created`,
-      detail: "Open the book or go to Creation to follow the generation progress.",
+      detail: "Open the book or visit Creation Studio (#/creation) to follow progress.",
       action: { label: "Open book", href: `#/book/${encodeURIComponent(bookId)}` },
     });
     return;
@@ -957,7 +917,7 @@ export function notifyBookCreated(title: string, bookId: string, language: "zh" 
   notify({
     kind: "success",
     title: `作品《${displayTitle}》已创建`,
-    detail: "可打开作品或前往「创作现场」查看生成过程。",
+    detail: "可打开作品，或前往「创作现场」查看生成进度。",
     action: { label: "打开作品", href: `#/book/${encodeURIComponent(bookId)}` },
   });
 }
@@ -966,20 +926,19 @@ function startCreationTask(
   kind: CreationTaskKind,
   title: string,
   initialPhase: CreationTaskPhase,
-  language: "zh" | "en",
   failureTitle: string,
   work: (task: ActiveCreationTask) => Promise<Omit<CreationTaskResult, "title">>,
 ): ActiveCreationTask {
   const task: ActiveCreationTask = {
+    id: nextCreationTaskId++,
     kind,
     title,
     phase: initialPhase,
     bookId: null,
+    resultApplied: false,
     promise: Promise.resolve({ kind: "error", title }),
     startedAt: Date.now(),
   };
-  // Set the module-level lock before any await so a double click cannot start
-  // a second POST /books/create or a second /agent call.
   activeCreationTask = task;
   task.promise = (async (): Promise<CreationTaskResult> => {
     try {
@@ -1015,13 +974,22 @@ function currentLocationHash(): string {
   return typeof window === "undefined" ? "" : window.location.hash;
 }
 
-export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunction }) {
+export function BookCreate({
+  nav,
+  theme,
+  t,
+  active = true,
+}: {
+  nav: Nav;
+  theme: Theme;
+  t: TFunction;
+  active?: boolean;
+}) {
   const c = useColors(theme);
   const { data: project, loading: projectLoading } = useApi<{ language: string }>("/project");
-  const { data: defaultModelInfo } = useApi<{ service: string | null; defaultModel: string | null }>("/project/default-model");
+  const { data: defaultModelInfo, loading: defaultModelLoading } = useApi<{ service: string | null; defaultModel: string | null }>("/project/default-model");
   const usingLocalAgent = defaultModelInfo?.service === "local-agent";
   const projectLang: "zh" | "en" = normalizeProjectLanguage(project?.language);
-  // null until `/project` resolves; defaults wait for the real project language.
   const resolvedProjectLanguage: "zh" | "en" | null = project
     ? projectLang
     : (projectLoading ? null : "zh");
@@ -1048,6 +1016,10 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
   const [routeHash, setRouteHash] = useState(() => currentLocationHash());
 
   const mountedRef = useRef(true);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const draftRequestSeqRef = useRef(0);
+  const draftAbortRef = useRef<AbortController | null>(null);
   const dirtyFieldsRef = useRef<Set<BookCreateFormField>>(
     new Set<BookCreateFormField>(persistedDraft?.dirtyFields ?? []),
   );
@@ -1063,6 +1035,8 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     () => (draft ? buildCreationDraftStages(draft, projectLang) : []),
     [draft, projectLang],
   );
+  const targetChaptersValid = parsePositiveInteger(form.targetChapters, MIN_TARGET_CHAPTERS) !== null;
+  const chapterWordCountValid = parsePositiveInteger(form.chapterWordCount, MIN_CHAPTER_WORD_COUNT) !== null;
   const canSubmitForm = isBookCreateFormReady(form);
   const busy = taskUi !== null;
   const submitting = Boolean(taskUi && taskUi.phase === "submitting");
@@ -1073,11 +1047,10 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      draftAbortRef.current?.abort();
     };
   }, []);
 
-  // The in-flight creation lives at module level so route changes do not stop
-  // the wait; components only mirror its phase and apply its result.
   useEffect(() => {
     const sync = () => {
       const task = activeCreationTask;
@@ -1087,17 +1060,17 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     return subscribeActiveCreationTask(sync);
   }, []);
 
+  // 仅当页面激活时监听 hashchange，并在重新激活时同步一次当前 hash。
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!active || typeof window === "undefined") return undefined;
+    setRouteHash(currentLocationHash());
     const handleHashChange = () => setRouteHash(currentLocationHash());
     window.addEventListener("hashchange", handleHashChange);
     return () => {
       window.removeEventListener("hashchange", handleHashChange);
     };
-  }, []);
+  }, [active]);
 
-  // Apply language-specific defaults only after `/project` resolves (or fails),
-  // and never overwrite fields the user edited.
   useEffect(() => {
     if (!resolvedProjectLanguage) return;
     const previousLanguage = defaultLanguageRef.current;
@@ -1135,9 +1108,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
 
   const applyDraftToForm = () => {
     const currentDraft = draftRef.current;
-    if (!currentDraft) {
-      return;
-    }
+    if (!currentDraft) return;
     const next = applyDraftToFormFields(formRef.current, currentDraft, {
       language: resolvedProjectLanguage ?? defaultLanguageRef.current,
       dirtyFields: dirtyFieldsRef.current,
@@ -1157,23 +1128,38 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
   };
 
   const refreshDraft = async (): Promise<BookCreationDraft | undefined> => {
-    const data = await fetchJson<InteractionSessionResponse>("/interaction/session");
-    const nextDraft = data.session?.creationDraft;
-    if (mountedRef.current) {
-      applyDraftState(nextDraft);
+    const seq = ++draftRequestSeqRef.current;
+    draftAbortRef.current?.abort();
+    const controller = new AbortController();
+    draftAbortRef.current = controller;
+    try {
+      const data = await fetchJson<InteractionSessionResponse>("/interaction/session", { signal: controller.signal });
+      if (controller.signal.aborted || seq !== draftRequestSeqRef.current) return undefined;
+      const nextDraft = data.session?.creationDraft;
+      if (mountedRef.current) {
+        applyDraftState(nextDraft);
+      }
+      return nextDraft;
+    } catch (cause) {
+      if (controller.signal.aborted || seq !== draftRequestSeqRef.current) return undefined;
+      throw cause;
     }
-    return nextDraft;
   };
 
+  // 本机 Agent 模式跳过创建孤儿 book-create session，避免无谓的后端写盘。
   useEffect(() => {
+    if (defaultModelLoading) return undefined;
     let cancelled = false;
     setLoadingDraft(true);
+    const work: Promise<string | null> = usingLocalAgent
+      ? Promise.resolve(null)
+      : ensureBookCreateSessionId();
     void Promise.all([
-      ensureBookCreateSessionId(),
-      refreshDraft(),
+      work,
+      usingLocalAgent ? Promise.resolve(undefined) : refreshDraft().catch(() => undefined),
     ])
       .then(([sessionId]) => {
-        if (!cancelled) {
+        if (!cancelled && sessionId) {
           setBookCreateSessionIdState(sessionId);
         }
       })
@@ -1190,18 +1176,14 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [defaultModelLoading, usingLocalAgent]);
 
-  // Refresh the shared draft when the window regains focus instead of polling
-  // every few seconds; equal payloads do not trigger a re-render.
+  // 仅当页面激活且非本机 Agent 模式时监听窗口聚焦刷新共享草案。
   useEffect(() => {
+    if (!active || usingLocalAgent) return undefined;
     const refresh = () => {
-      if (activeCreationTask) {
-        return;
-      }
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
+      if (!activeRef.current || activeCreationTask) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshDraft().catch(() => undefined);
     };
     const handleVisibilityChange = () => {
@@ -1215,18 +1197,14 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, []);
+  }, [active, usingLocalAgent]);
 
   const runAgentInstruction = async (instruction: string): Promise<AgentResponse> => {
     const sessionId = bookCreateSessionId ?? await ensureBookCreateSessionId();
     if (!bookCreateSessionId && mountedRef.current) {
       setBookCreateSessionIdState(sessionId);
     }
-    return fetchJson<AgentResponse>("/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildBookCreateAgentRequest(instruction, sessionId)),
-    });
+    return postApi<AgentResponse>("/agent", buildBookCreateAgentRequest(instruction, sessionId));
   };
 
   const applyTaskResult = (result: CreationTaskResult) => {
@@ -1240,6 +1218,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       setStatus(result.response ?? null);
       setCompletedBook({ bookId: result.bookId, title: result.title });
       applyDraftState(undefined);
+      invalidateApiPaths(["/api/v1/books", `/api/v1/books/${encodeURIComponent(result.bookId)}`]);
       if (result.submittedInput !== undefined && inputRef.current === result.submittedInput) {
         setInput("");
       }
@@ -1250,8 +1229,6 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           || loadBookCreateFormDraft() === null
         )
       ) {
-        // The submitted form is now a real book; reset only when the user has
-        // not typed newer content while the creation was running.
         dirtyFieldsRef.current = new Set<BookCreateFormField>();
         commitForm(defaultBookCreateForm(resolvedProjectLanguage ?? defaultLanguageRef.current));
       }
@@ -1261,45 +1238,55 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       setError(null);
       setStatus(result.response ?? null);
       applyDraftState(result.draft);
-      setInput("");
+      if (result.submittedInput !== undefined && inputRef.current === result.submittedInput) {
+        setInput("");
+      }
       return;
     }
     if (result.kind === "discarded") {
       setError(null);
       setStatus(result.response ?? null);
       applyDraftState(undefined);
-      setInput("");
     }
   };
 
   const applyTaskResultRef = useRef(applyTaskResult);
   applyTaskResultRef.current = applyTaskResult;
+  const activeObserverCancelRef = useRef<(() => void) | null>(null);
 
   const observeTask = (task: ActiveCreationTask) => {
+    activeObserverCancelRef.current?.();
+    let cancelled = false;
+    activeObserverCancelRef.current = () => {
+      cancelled = true;
+    };
     void task.promise.then((result) => {
-      if (!mountedRef.current) return;
+      if (cancelled || !mountedRef.current || task.resultApplied) return;
+      task.resultApplied = true;
       applyTaskResultRef.current(result);
     });
   };
 
-  // Re-attach to a creation that started before this mount (route switch back).
   useEffect(() => {
     const task = activeCreationTask;
-    if (!task) return;
+    if (!task) return undefined;
+    let cancelled = false;
     void task.promise.then((result) => {
-      if (!mountedRef.current) return;
+      if (cancelled || !mountedRef.current || task.resultApplied) return;
+      task.resultApplied = true;
       applyTaskResultRef.current(result);
     });
+    return () => {
+      cancelled = true;
+      activeObserverCancelRef.current?.();
+      activeObserverCancelRef.current = null;
+    };
   }, []);
 
   const handleDraftSubmit = () => {
-    if (activeCreationTask) {
-      return;
-    }
+    if (activeCreationTask) return;
     const instruction = resolveDraftInstruction(inputRef.current, Boolean(draftRef.current));
-    if (!instruction) {
-      return;
-    }
+    if (!instruction) return;
     const language = projectLang;
     const title = draftRef.current?.title?.trim()
       || formRef.current.title.trim()
@@ -1309,7 +1296,6 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       "draft-submit",
       title,
       "submitting",
-      language,
       language === "zh" ? `「${title}」草案处理失败` : `Could not process the draft for "${title}"`,
       async (currentTask) => {
         const data = await runAgentInstruction(instruction);
@@ -1329,6 +1315,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           kind: "draft",
           response: data.response ?? null,
           draft: data.session?.creationDraft,
+          submittedInput: instruction,
         };
       },
     );
@@ -1336,9 +1323,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
   };
 
   const handleFormCreate = () => {
-    if (!canSubmitForm || activeCreationTask) {
-      return;
-    }
+    if (!canSubmitForm || activeCreationTask) return;
     const submittedForm = formRef.current;
     const language = projectLang;
     let payload: BookCreatePayload;
@@ -1356,14 +1341,9 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       "form",
       title,
       "submitting",
-      language,
       language === "zh" ? `作品《${title}》创建失败` : `Failed to create "${title}"`,
       async (currentTask) => {
-        const data = await fetchJson<{ status?: string; bookId?: string }>("/books/create", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+        const data = await postApi<{ status?: string; bookId?: string }>("/books/create", payload);
         if (!data.bookId) {
           throw new Error(language === "zh" ? "创建请求没有返回书籍 ID。" : "Create request did not return a book id.");
         }
@@ -1383,9 +1363,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
 
   const handleCreate = () => {
     const currentDraft = draftRef.current;
-    if (!canCreateFromDraft(currentDraft) || activeCreationTask) {
-      return;
-    }
+    if (!canCreateFromDraft(currentDraft) || activeCreationTask) return;
     const language = projectLang;
     const title = currentDraft?.title?.trim()
       || formRef.current.title.trim()
@@ -1395,7 +1373,6 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       "draft-create",
       title,
       "submitting",
-      language,
       language === "zh" ? `作品《${title}》创建失败` : `Failed to create "${title}"`,
       async (currentTask) => {
         const data = await runAgentInstruction("/create");
@@ -1413,16 +1390,13 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
   };
 
   const handleDiscard = () => {
-    if (!draftRef.current || activeCreationTask) {
-      return;
-    }
+    if (!draftRef.current || activeCreationTask) return;
     const language = projectLang;
     setError(null);
     const task = startCreationTask(
       "discard",
       draftRef.current.title?.trim() || (language === "zh" ? "草案" : "Draft"),
       "submitting",
-      language,
       language === "zh" ? "丢弃草案失败" : "Could not discard the draft",
       async () => {
         const data = await runAgentInstruction("/discard");
@@ -1432,17 +1406,26 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     observeTask(task);
   };
 
+  // 真实阶段进度状态：严禁同时全部显示完成勾。
+  const stepStates: ReadonlyArray<"pending" | "active" | "done"> = showCompletedBar
+    ? ["done", "done", "done"]
+    : creating
+      ? ["done", "active", "pending"]
+      : submitting
+        ? ["active", "pending", "pending"]
+        : ["pending", "pending", "pending"];
+
   return (
     <div className="max-w-5xl mx-auto space-y-8">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <button onClick={nav.toDashboard} className={c.link}>{t("bread.books")}</button>
+        <button type="button" onClick={nav.toDashboard} className={c.link}>{t("bread.books")}</button>
         <span className="text-border">/</span>
         <span>{t("bread.newBook")}</span>
       </div>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-3">
-          <h1 className="font-serif text-4xl">{t("create.title")}</h1>
+          <h1 className="font-serif text-3xl lg:text-4xl">{t("create.title")}</h1>
           <p className="text-sm text-muted-foreground leading-7 max-w-2xl">{copy.idleBody}</p>
         </div>
         {nav.toBookCreate && (
@@ -1458,7 +1441,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       </div>
 
       {error && (
-        <div className={`border ${c.error} rounded-md px-4 py-3`}>
+        <div role="alert" className={`border ${c.error} rounded-md px-4 py-3 text-sm`}>
           {error}
         </div>
       )}
@@ -1543,21 +1526,39 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
               <span className="text-xs font-medium text-muted-foreground">{copy.targetChaptersLabel}</span>
               <input
                 type="number"
-                min={1}
+                min={MIN_TARGET_CHAPTERS}
+                step={1}
                 value={form.targetChapters}
+                aria-invalid={Boolean(form.targetChapters.trim() && !targetChaptersValid)}
                 onChange={(event) => updateForm({ targetChapters: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm`}
+                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm ${
+                  form.targetChapters.trim() && !targetChaptersValid ? "border-destructive/60" : ""
+                }`}
               />
+              {form.targetChapters.trim() && !targetChaptersValid && (
+                <span className="block text-[11px] text-destructive">
+                  {projectLang === "zh" ? `请输入 ≥ ${MIN_TARGET_CHAPTERS} 的整数` : `Enter an integer ≥ ${MIN_TARGET_CHAPTERS}`}
+                </span>
+              )}
             </label>
             <label className="space-y-2">
               <span className="text-xs font-medium text-muted-foreground">{copy.chapterWordCountLabel}</span>
               <input
                 type="number"
-                min={1000}
+                min={MIN_CHAPTER_WORD_COUNT}
+                step={100}
                 value={form.chapterWordCount}
+                aria-invalid={Boolean(form.chapterWordCount.trim() && !chapterWordCountValid)}
                 onChange={(event) => updateForm({ chapterWordCount: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm`}
+                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm ${
+                  form.chapterWordCount.trim() && !chapterWordCountValid ? "border-destructive/60" : ""
+                }`}
               />
+              {form.chapterWordCount.trim() && !chapterWordCountValid && (
+                <span className="block text-[11px] text-destructive">
+                  {projectLang === "zh" ? `请输入 ≥ ${MIN_CHAPTER_WORD_COUNT} 的整数` : `Enter an integer ≥ ${MIN_CHAPTER_WORD_COUNT}`}
+                </span>
+              )}
             </label>
           </div>
 
@@ -1572,18 +1573,37 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
             />
           </label>
 
-          {creating && (
-            <div className="grid gap-2 sm:grid-cols-3">
-              {copy.creationSteps.map((step) => (
-                <div key={step} className="flex items-center gap-2 rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-primary">
-                  <CheckCircle2 size={14} />
-                  <span>{step}</span>
-                </div>
-              ))}
+          {(submitting || creating) && (
+            <div className="grid gap-2 sm:grid-cols-3" role="status">
+              {copy.creationSteps.map((step, index) => {
+                const state = stepStates[index] ?? "pending";
+                return (
+                  <div
+                    key={step}
+                    className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${
+                      state === "done"
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : state === "active"
+                          ? "border-primary/30 bg-primary/10 text-primary font-medium"
+                          : "border-border/50 bg-secondary/30 text-muted-foreground"
+                    }`}
+                  >
+                    {state === "done" ? (
+                      <CheckCircle2 size={14} className="shrink-0" />
+                    ) : state === "active" ? (
+                      <Loader2 size={14} className="shrink-0 animate-spin" />
+                    ) : (
+                      <Circle size={14} className="shrink-0 opacity-60" />
+                    )}
+                    <span>{step}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
           <button
+            type="button"
             onClick={handleFormCreate}
             disabled={!canSubmitForm || busy}
             className={`inline-flex items-center gap-2 px-5 py-3 ${c.btnPrimary} rounded-md disabled:opacity-50 font-medium text-sm`}
@@ -1593,136 +1613,142 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           </button>
         </section>
 
-        {!usingLocalAgent && (<aside className="space-y-4">
-          <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
-            <div className="space-y-1">
-              <div className="text-[11px] uppercase text-muted-foreground font-bold">
-                {copy.assistantHeading}
+        {!usingLocalAgent && (
+          <aside className="space-y-4">
+            <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase text-muted-foreground font-bold">
+                  {copy.assistantHeading}
+                </div>
+                <p className="text-xs text-muted-foreground leading-6">{copy.assistantHint}</p>
               </div>
-              <p className="text-xs text-muted-foreground leading-6">{copy.assistantHint}</p>
-            </div>
 
-            <textarea
-              value={input}
-              onChange={(event) => setInput(event.target.value)}
-              rows={7}
-              className={`w-full ${c.input} rounded-md px-3 py-3 focus:outline-none text-sm leading-7 resize-y`}
-              placeholder={draft ? copy.promptPlaceholderFollowup : copy.promptPlaceholder}
-            />
+              <textarea
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                rows={7}
+                className={`w-full ${c.input} rounded-md px-3 py-3 focus:outline-none text-sm leading-7 resize-y`}
+                placeholder={draft ? copy.promptPlaceholderFollowup : copy.promptPlaceholder}
+              />
 
-            <div className="flex flex-wrap gap-2">
-              <button
-                onClick={handleDraftSubmit}
-                disabled={busy || !input.trim()}
-                className={`inline-flex items-center gap-2 px-3 py-2 ${c.btnPrimary} rounded-md disabled:opacity-50 font-medium text-xs`}
-              >
-                <Sparkles size={14} />
-                {submitting ? copy.submitting : copy.submit}
-              </button>
-              <button
-                onClick={handleDiscard}
-                disabled={!draft || busy}
-                className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
-              >
-                <RotateCcw size={14} />
-                {copy.discard}
-              </button>
-            </div>
-          </section>
-
-          <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
-            <div className="space-y-1">
-              <div className="text-[11px] uppercase text-muted-foreground font-bold">
-                {copy.draftHeading}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleDraftSubmit}
+                  disabled={busy || !input.trim()}
+                  className={`inline-flex items-center gap-2 px-3 py-2 ${c.btnPrimary} rounded-md disabled:opacity-50 font-medium text-xs`}
+                >
+                  <Sparkles size={14} />
+                  {submitting ? copy.submitting : copy.submit}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDiscard}
+                  disabled={!draft || busy}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
+                >
+                  <RotateCcw size={14} />
+                  {copy.discard}
+                </button>
               </div>
-              <p className="text-xs text-muted-foreground leading-6">{copy.syncedHint}</p>
-            </div>
+            </section>
 
-            {loadingDraft ? (
-              <div className="text-sm text-muted-foreground">{projectLang === "zh" ? "读取草案中…" : "Loading draft…"}</div>
-            ) : draft ? (
-              <div className="space-y-4">
-                {summaryStages.some((stage) => stage.rows.length > 0) ? (
-                  <div className="space-y-3">
-                    {summaryStages.map((stage) => (
-                      <div key={stage.key} className="rounded-md border border-border/50 bg-background/70 px-3 py-2.5">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="text-[10px] uppercase text-muted-foreground font-semibold">{stage.label}</div>
-                          <span className="rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
-                            {stage.status === "complete"
-                              ? (projectLang === "zh" ? "已补齐" : "Ready")
-                              : stage.status === "partial"
-                                ? (projectLang === "zh" ? "待补充" : "Partial")
-                                : (projectLang === "zh" ? "未开始" : "Missing")}
-                          </span>
+            <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
+              <div className="space-y-1">
+                <div className="text-[11px] uppercase text-muted-foreground font-bold">
+                  {copy.draftHeading}
+                </div>
+                <p className="text-xs text-muted-foreground leading-6">{copy.syncedHint}</p>
+              </div>
+
+              {loadingDraft ? (
+                <div className="text-sm text-muted-foreground">{projectLang === "zh" ? "读取草案中…" : "Loading draft…"}</div>
+              ) : draft ? (
+                <div className="space-y-4">
+                  {summaryStages.some((stage) => stage.rows.length > 0) ? (
+                    <div className="space-y-3">
+                      {summaryStages.map((stage) => (
+                        <div key={stage.key} className="rounded-md border border-border/50 bg-background/70 px-3 py-2.5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="text-[10px] uppercase text-muted-foreground font-semibold">{stage.label}</div>
+                            <span className="rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+                              {stage.status === "complete"
+                                ? (projectLang === "zh" ? "已补齐" : "Ready")
+                                : stage.status === "partial"
+                                  ? (projectLang === "zh" ? "待补充" : "Partial")
+                                  : (projectLang === "zh" ? "未开始" : "Missing")}
+                            </span>
+                          </div>
+                          {stage.rows.length > 0 ? (
+                            <div className="mt-2 space-y-2">
+                              {stage.rows.map((row) => (
+                                <div key={row.key}>
+                                  <div className="text-[10px] uppercase text-muted-foreground">{row.label}</div>
+                                  <div className="mt-0.5 text-sm leading-6 whitespace-pre-wrap">{row.value}</div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : null}
+                          {stage.missing.length > 0 ? (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {stage.missing.map((field) => (
+                                <span key={field} className="rounded-md bg-secondary/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+                                  {field}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
                         </div>
-                        {stage.rows.length > 0 ? (
-                          <div className="mt-2 space-y-2">
-                            {stage.rows.map((row) => (
-                              <div key={row.key}>
-                                <div className="text-[10px] uppercase text-muted-foreground">{row.label}</div>
-                                <div className="mt-0.5 text-sm leading-6 whitespace-pre-wrap">{row.value}</div>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                        {stage.missing.length > 0 ? (
-                          <div className="mt-2 flex flex-wrap gap-1.5">
-                            {stage.missing.map((field) => (
-                              <span key={field} className="rounded-md bg-secondary/60 px-2 py-0.5 text-[10px] text-muted-foreground">
-                                {field}
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-
-                {draft.missingFields.length > 0 ? (
-                  <div className="space-y-2">
-                    <div className="text-xs font-medium text-foreground">{copy.missingHeading}</div>
-                    <div className="flex flex-wrap gap-2">
-                      {draft.missingFields.map((field) => (
-                        <span
-                          key={field}
-                          className="rounded-md border border-border/70 bg-secondary/50 px-2 py-1 text-xs text-muted-foreground"
-                        >
-                          {field}
-                        </span>
                       ))}
                     </div>
-                    <p className="text-xs text-muted-foreground leading-6">{copy.missingHint}</p>
-                  </div>
-                ) : null}
+                  ) : null}
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={applyDraftToForm}
-                    className="px-3 py-2 rounded-md border border-border bg-secondary text-secondary-foreground font-medium text-xs"
-                  >
-                    {copy.applyDraft}
-                  </button>
-                  <button
-                    onClick={handleCreate}
-                    disabled={!canCreateFromDraft(draft) || busy}
-                    className="px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
-                  >
-                    {submitting ? copy.submitting : creating ? copy.creating : copy.create}
-                  </button>
+                  {draft.missingFields.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="text-xs font-medium text-foreground">{copy.missingHeading}</div>
+                      <div className="flex flex-wrap gap-2">
+                        {draft.missingFields.map((field) => (
+                          <span
+                            key={field}
+                            className="rounded-md border border-border/70 bg-secondary/50 px-2 py-1 text-xs text-muted-foreground"
+                          >
+                            {field}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground leading-6">{copy.missingHint}</p>
+                    </div>
+                  ) : null}
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={applyDraftToForm}
+                      className="px-3 py-2 rounded-md border border-border bg-secondary text-secondary-foreground font-medium text-xs"
+                    >
+                      {copy.applyDraft}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCreate}
+                      disabled={!canCreateFromDraft(draft) || busy}
+                      className="px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
+                    >
+                      {submitting ? copy.submitting : creating ? copy.creating : copy.create}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="rounded-md border border-dashed border-border/70 bg-background/50 px-4 py-5">
-                <div className="font-medium">{copy.idleTitle}</div>
-                <p className="mt-2 text-sm text-muted-foreground leading-7">
-                  {copy.helperBody}
-                </p>
-              </div>
-            )}
-          </section>
-        </aside>)}
+              ) : (
+                <div className="rounded-md border border-dashed border-border/70 bg-background/50 px-4 py-5">
+                  <div className="font-medium">{copy.idleTitle}</div>
+                  <p className="mt-2 text-sm text-muted-foreground leading-7">
+                    {copy.helperBody}
+                  </p>
+                </div>
+              )}
+            </section>
+          </aside>
+        )}
       </div>
     </div>
   );

@@ -1,9 +1,9 @@
-import { readFile, writeFile, mkdir, readdir, rm, stat, unlink, open } from "node:fs/promises";
+import { readFile, writeFile, mkdir, readdir, rename, rm, stat, unlink, open } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { BookConfig } from "../models/book.js";
 import type { ChapterMeta } from "../models/chapter.js";
-import { bootstrapStructuredStateFromMarkdown, resolveDurableStoryProgress } from "./state-bootstrap.js";
+import { atomicWriteFile, bootstrapStructuredStateFromMarkdown, resolveDurableStoryProgress } from "./state-bootstrap.js";
 
 const BOOK_LOCK_HEARTBEAT_MS = 30_000;
 const BOOK_LOCK_LEASE_MS = 3 * 60_000;
@@ -98,11 +98,11 @@ export class StateManager {
       const existing = await readFile(styleGuidePath, "utf-8");
       if (!existing.includes("写作方法论") && !existing.includes("Writing Methodology")) {
         const { buildWritingMethodologySection } = await import("../utils/writing-methodology.js");
-        await writeFile(styleGuidePath, `${existing}\n\n${buildWritingMethodologySection(language)}`, "utf-8");
+        await atomicWriteFile(styleGuidePath, `${existing}\n\n${buildWritingMethodologySection(language)}`);
       }
     } catch {
       const { buildWritingMethodologySection } = await import("../utils/writing-methodology.js");
-      await writeFile(styleGuidePath, buildWritingMethodologySection(language), "utf-8");
+      await atomicWriteFile(styleGuidePath, buildWritingMethodologySection(language));
     }
   }
 
@@ -289,8 +289,13 @@ export class StateManager {
     if (metadata?.pid !== undefined && !this.isProcessAlive(metadata.pid)) {
       return true;
     }
-    const heartbeatAt = metadata?.heartbeatAt ?? mtimeMs;
-    const hasLeaseMetadata = metadata?.version === 1 && typeof metadata.token === "string";
+    // Recover corrupt/unparseable lock files once they exceed the lease window
+    // so a truncated lock left by a crash can never deadlock the book forever.
+    if (!metadata || metadata.pid === undefined) {
+      return Date.now() - mtimeMs > BOOK_LOCK_LEASE_MS;
+    }
+    const heartbeatAt = metadata.heartbeatAt ?? mtimeMs;
+    const hasLeaseMetadata = metadata.version === 1 && typeof metadata.token === "string";
     return hasLeaseMetadata && Date.now() - heartbeatAt > BOOK_LOCK_LEASE_MS;
   }
 
@@ -306,17 +311,11 @@ export class StateManager {
   private startLockHeartbeat(lockPath: string, lockKey: string, owner: ProcessBookLock): void {
     const refresh = async () => {
       if (processBookLocks.get(lockKey)?.metadata.token !== owner.metadata.token) return;
-      const handle = await open(lockPath, "r+");
-      try {
-        const currentRaw = await handle.readFile("utf-8");
-        if (this.parseLockMetadata(currentRaw)?.token !== owner.metadata.token) return;
-        owner.metadata.heartbeatAt = Date.now();
-        const serialized = Buffer.from(this.serializeLock(owner.metadata), "utf-8");
-        await handle.write(serialized, 0, serialized.length, 0);
-        await handle.truncate(serialized.length);
-      } finally {
-        await handle.close();
-      }
+      const currentRaw = await readFile(lockPath, "utf-8").catch(() => undefined);
+      if (currentRaw === undefined) return;
+      if (this.parseLockMetadata(currentRaw)?.token !== owner.metadata.token) return;
+      owner.metadata.heartbeatAt = Date.now();
+      await atomicWriteFile(lockPath, this.serializeLock(owner.metadata));
     };
     owner.heartbeatTimer = setInterval(() => {
       if (owner.heartbeatTask) return;
@@ -387,7 +386,7 @@ export class StateManager {
 
   async saveProjectConfig(config: Record<string, unknown>): Promise<void> {
     const configPath = join(this.projectRoot, "inkos.json");
-    await writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
+    await atomicWriteFile(configPath, JSON.stringify(config, null, 2));
   }
 
   async loadBookConfig(bookId: string): Promise<BookConfig> {
@@ -405,10 +404,9 @@ export class StateManager {
 
   async saveBookConfigAt(bookDir: string, config: BookConfig): Promise<void> {
     await mkdir(bookDir, { recursive: true });
-    await writeFile(
+    await atomicWriteFile(
       join(bookDir, "book.json"),
       JSON.stringify(config, null, 2),
-      "utf-8",
     );
   }
 
@@ -436,6 +434,13 @@ export class StateManager {
     } catch {
       return [];
     }
+  }
+
+  async getNextChapterNumberReadOnly(bookId: string): Promise<number> {
+    const durableChapter = await resolveDurableStoryProgress({
+      bookDir: this.bookDir(bookId),
+    });
+    return durableChapter + 1;
   }
 
   async getNextChapterNumber(bookId: string): Promise<number> {
@@ -547,10 +552,9 @@ export class StateManager {
     const safeIndex = index.length === 0 && !options.allowEmptyWithChapterFiles
       ? await this.rebuildChapterIndexFromFilesAt(bookDir).then((rebuilt) => rebuilt.length > 0 ? rebuilt : index)
       : index;
-    await writeFile(
+    await atomicWriteFile(
       join(chaptersDir, "index.json"),
       JSON.stringify(safeIndex, null, 2),
-      "utf-8",
     );
   }
 
@@ -571,7 +575,7 @@ export class StateManager {
       files.map(async (f) => {
         try {
           const content = await readFile(join(storyDir, f), "utf-8");
-          await writeFile(join(snapshotDir, f), content, "utf-8");
+          await atomicWriteFile(join(snapshotDir, f), content);
         } catch {
           // file doesn't exist yet
         }
@@ -587,7 +591,7 @@ export class StateManager {
         await Promise.all(
           stateFiles.map(async (fileName) => {
             const content = await readFile(join(stateDir, fileName), "utf-8");
-            await writeFile(join(snapshotStateDir, fileName), content, "utf-8");
+            await atomicWriteFile(join(snapshotStateDir, fileName), content);
           }),
         );
       }
@@ -660,23 +664,54 @@ export class StateManager {
       const requiredFiles = ["current_state.md", "pending_hooks.md"];
       const optionalFiles = files.filter((f) => !requiredFiles.includes(f));
 
-      await Promise.all(
-        requiredFiles.map(async (f) => {
-          const content = await readFile(join(snapshotDir, f), "utf-8");
-          await writeFile(join(storyDir, f), content, "utf-8");
+      // Read & stage all required files first so a missing snapshot never leaves story/ half-restored.
+      const requiredContents = await Promise.all(
+        requiredFiles.map(async (f) => ({
+          file: f,
+          content: await readFile(join(snapshotDir, f), "utf-8"),
+        })),
+      );
+      const optionalContents = await Promise.all(
+        optionalFiles.map(async (f) => {
+          try {
+            return { file: f, content: await readFile(join(snapshotDir, f), "utf-8") };
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+              return { file: f, content: null as string | null };
+            }
+            throw error;
+          }
         }),
       );
 
+      // Commit via atomic temp+rename writes.
+      const stagedRenames: Array<{ tmp: string; target: string }> = [];
+      try {
+        await mkdir(storyDir, { recursive: true });
+        for (const entry of requiredContents) {
+          const target = join(storyDir, entry.file);
+          const tmp = `${target}.${process.pid}.${randomUUID()}.restore.tmp`;
+          await writeFile(tmp, entry.content, "utf-8");
+          stagedRenames.push({ tmp, target });
+        }
+        for (const entry of optionalContents) {
+          if (entry.content === null) continue;
+          const target = join(storyDir, entry.file);
+          const tmp = `${target}.${process.pid}.${randomUUID()}.restore.tmp`;
+          await writeFile(tmp, entry.content, "utf-8");
+          stagedRenames.push({ tmp, target });
+        }
+        for (const item of stagedRenames) {
+          await rename(item.tmp, item.target);
+        }
+      } finally {
+        await Promise.all(stagedRenames.map((item) => unlink(item.tmp).catch(() => undefined)));
+      }
+
       await Promise.all(
-        optionalFiles.map(async (f) => {
-          const targetPath = join(storyDir, f);
-          try {
-            const content = await readFile(join(snapshotDir, f), "utf-8");
-            await writeFile(targetPath, content, "utf-8");
-          } catch {
-            await rm(targetPath, { force: true });
-          }
-        }),
+        optionalContents
+          .filter((entry) => entry.content === null)
+          .map((entry) => rm(join(storyDir, entry.file), { force: true })),
       );
 
       const stateDir = this.stateDir(bookId);
@@ -686,15 +721,28 @@ export class StateManager {
         const stateFiles = await readdir(snapshotStateDir);
         if (stateFiles.length > 0) {
           restoredStructuredState = true;
+          const entries = await Promise.all(
+            stateFiles.map(async (fileName) => ({
+              fileName,
+              content: await readFile(join(snapshotStateDir, fileName), "utf-8"),
+            })),
+          );
           await mkdir(stateDir, { recursive: true });
+          const existingStateFiles = await readdir(stateDir).catch(() => [] as string[]);
+          const nextStateFileSet = new Set(entries.map((e) => e.fileName));
           await Promise.all(
-            stateFiles.map(async (fileName) => {
-              const content = await readFile(join(snapshotStateDir, fileName), "utf-8");
-              await writeFile(join(stateDir, fileName), content, "utf-8");
-            }),
+            entries.map((entry) => atomicWriteFile(join(stateDir, entry.fileName), entry.content)),
+          );
+          await Promise.all(
+            existingStateFiles
+              .filter((fileName) => !nextStateFileSet.has(fileName))
+              .map((fileName) => rm(join(stateDir, fileName), { force: true })),
           );
         }
-      } catch {
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+          throw error;
+        }
         // snapshot structured state missing — skip
       }
       if (!restoredStructuredState) {
@@ -742,7 +790,7 @@ export class StateManager {
     try {
       const files = await readdir(chaptersDir);
       for (const file of files) {
-        const match = file.match(/^(\d+)_.*\.md$/);
+        const match = file.match(/^(\d+)[_-]?(.*?)\.md$/);
         if (!match) continue;
         const num = parseInt(match[1]!, 10);
         if (num > targetChapter) {
@@ -788,7 +836,7 @@ export class StateManager {
     try {
       const draftFiles = await readdir(draftsDir);
       for (const file of draftFiles) {
-        const match = file.match(/^(\d+)_.*\.md$/);
+        const match = file.match(/^(\d+)[_-]?(.*?)\.md$/);
         if (!match) continue;
         const num = parseInt(match[1]!, 10);
         if (num > targetChapter) {
@@ -799,6 +847,9 @@ export class StateManager {
       // drafts directory missing
     }
 
+    // Drop stale desktop editor drafts for this book after rollback
+    await rm(join(this.projectRoot, ".inkos", "desktop-drafts", bookId), { recursive: true, force: true }).catch(() => {});
+
     // Drop any persisted sqlite acceleration index so discarded chapters
     // cannot leak back into retrieval after the markdown/state rollback.
     await Promise.all([
@@ -807,15 +858,19 @@ export class StateManager {
       rm(join(bookDir, "story", "memory.db-wal"), { force: true }),
     ]);
 
-    await this.saveChapterIndex(bookId, kept);
+    await this.saveChapterIndex(
+      bookId,
+      kept,
+      targetChapter === 0 ? { allowEmptyWithChapterFiles: true } : undefined,
+    );
     return discarded;
   }
 
   private async writeIfMissing(path: string, content: string): Promise<void> {
     try {
-      await stat(path);
-    } catch {
-      await writeFile(path, content, "utf-8");
+      await writeFile(path, content, { encoding: "utf-8", flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | undefined)?.code !== "EEXIST") throw error;
     }
   }
 }

@@ -22,7 +22,7 @@ export const ChatMessage = memo(function ChatMessage({
   const isError = content.startsWith("\u2717");
 
   return (
-    <Message from={role}>
+    <Message from={role} data-message-role={role}>
       <MessageContent>
         {isUser ? (
           <div className="text-[17px] leading-[1.72]">{content}</div>

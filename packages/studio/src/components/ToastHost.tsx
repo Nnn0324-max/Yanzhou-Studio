@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { AlertCircle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useUiFeedbackStore, type ToastItem } from "../store/ui-feedback";
+import { tr } from "../lib/app-language";
 
 const DEFAULT_DURATION_MS = 6000;
 
@@ -13,7 +14,7 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
   }, [duration, onDismiss, toast.id]);
 
   const icon = toast.kind === "success"
-    ? <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+    ? <CheckCircle2 size={16} className="text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
     : toast.kind === "error"
       ? <AlertCircle size={16} className="text-destructive shrink-0 mt-0.5" />
       : toast.kind === "progress"
@@ -53,7 +54,7 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
       </div>
       <button
         type="button"
-        aria-label="关闭提示"
+        aria-label={tr("关闭提示", "Dismiss notification")}
         onClick={() => onDismiss(toast.id)}
         className="p-1 -m-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors shrink-0"
       >

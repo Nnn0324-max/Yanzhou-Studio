@@ -3,7 +3,8 @@ import type { Theme } from "../../hooks/use-theme";
 import type { TFunction } from "../../hooks/use-i18n";
 import type { SSEMessage } from "../../hooks/use-sse";
 import { useChatStore } from "../../store/chat";
-import { fetchJson } from "../../hooks/use-api";
+import { fetchJson, putApi } from "../../hooks/use-api";
+import { notify } from "../../store/ui-feedback";
 import { PanelRightClose, PanelRightOpen, ArrowLeft, Loader2, Pencil, Save, X } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { cjk } from "@streamdown/cjk";
@@ -30,6 +31,7 @@ export interface BookSidebarProps {
   readonly theme: Theme;
   readonly t: TFunction;
   readonly sse: { messages: ReadonlyArray<SSEMessage>; connected: boolean };
+  readonly active?: boolean;
 }
 
 const streamdownPlugins = { cjk };
@@ -103,14 +105,16 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
     setLoading(true);
     setFrontmatter(null);
     setBody(null);
+    const encodedBook = encodeURIComponent(bookId);
     if (isChapter) {
-      fetchJson<{ content: string }>(`/books/${bookId}/chapters/${artifactChapter}`)
+      fetchJson<{ content: string }>(`/books/${encodedBook}/chapters/${artifactChapter}`)
         .then((data) => setContent(data.content ?? ""))
         .catch(() => setContent(null))
         .finally(() => setLoading(false));
     } else if (artifactFile) {
+      const encodedFile = artifactFile.split("/").map(encodeURIComponent).join("/");
       fetchJson<{ content: string | null; frontmatter?: TruthFrontmatter; body?: string }>(
-        `/books/${bookId}/truth/${artifactFile}`,
+        `/books/${encodedBook}/truth/${encodedFile}`,
       )
         .then((data) => {
           setContent(data.content ?? "");
@@ -130,23 +134,18 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
   const handleSave = useCallback(async () => {
     setSaving(true);
     try {
+      const encodedBook = encodeURIComponent(bookId);
       if (isChapter) {
-        await fetchJson(`/books/${bookId}/chapters/${artifactChapter}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: editContent }),
-        });
+        await putApi(`/books/${encodedBook}/chapters/${artifactChapter}`, { content: editContent });
       } else if (artifactFile) {
-        await fetchJson(`/books/${bookId}/truth/${artifactFile}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: editContent }),
-        });
+        const encodedFile = artifactFile.split("/").map(encodeURIComponent).join("/");
+        await putApi(`/books/${encodedBook}/truth/${encodedFile}`, { content: editContent });
       }
       setContent(editContent);
       setEditing(false);
-    } catch {
-      // keep editing state on error
+      notify({ kind: "success", title: "已保存修改" });
+    } catch (error) {
+      notify({ kind: "error", title: "保存失败", detail: error instanceof Error ? error.message : String(error) });
     } finally {
       setSaving(false);
     }
@@ -211,12 +210,13 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
   );
 }
 
-function PanelView({ bookId, theme: _theme, t, sse }: BookSidebarProps) {
+function PanelView({ bookId, theme: _theme, t, sse, active = true }: BookSidebarProps) {
   const isZh = t("nav.connected") === "\u5DF2\u8FDE\u63A5";
 
   // Show writing indicator only during pipeline operations (write/audit/revise)
   const [activeOp, setActiveOp] = useState<string | null>(null);
   useEffect(() => {
+    if (!active) return;
     const latest = sse.messages;
     if (latest.length === 0) return;
     const last = latest[latest.length - 1];
@@ -232,7 +232,7 @@ function PanelView({ bookId, theme: _theme, t, sse }: BookSidebarProps) {
     } else if (last.event === "write:complete" || last.event === "tool:end") {
       setActiveOp(null);
     }
-  }, [sse.messages]);
+  }, [active, sse.messages]);
 
   const OP_LABELS: Record<string, string> = {
     write: isZh ? "正在写作中..." : "Writing...",
@@ -267,7 +267,7 @@ function defaultSidebarWidth(): number {
   return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(window.innerWidth * SIDEBAR_RATIO)));
 }
 
-export function BookSidebar({ bookId, theme, t, sse }: BookSidebarProps) {
+export function BookSidebar({ bookId, theme, t, sse, active = true }: BookSidebarProps) {
   const sidebarView = useChatStore((s) => s.sidebarView);
   const [width, setWidth] = useState(defaultSidebarWidth);
   const dragging = useRef(false);
@@ -304,13 +304,13 @@ export function BookSidebar({ bookId, theme, t, sse }: BookSidebarProps) {
       {sidebarView === "artifact" ? (
         <ArtifactView bookId={bookId} />
       ) : (
-        <PanelView bookId={bookId} theme={theme} t={t} sse={sse} />
+        <PanelView bookId={bookId} theme={theme} t={t} sse={sse} active={active} />
       )}
     </aside>
   );
 }
 
-export function BookSidebarToggle({ bookId, theme, t, sse }: BookSidebarProps) {
+export function BookSidebarToggle({ bookId, theme, t, sse, active = true }: BookSidebarProps) {
   const [open, setOpen] = useState(false);
   const sidebarView = useChatStore((s) => s.sidebarView);
 
@@ -339,7 +339,7 @@ export function BookSidebarToggle({ bookId, theme, t, sse }: BookSidebarProps) {
             {sidebarView === "artifact" ? (
               <ArtifactView bookId={bookId} />
             ) : (
-              <PanelView bookId={bookId} theme={theme} t={t} sse={sse} />
+              <PanelView bookId={bookId} theme={theme} t={t} sse={sse} active={active} />
             )}
           </aside>
         </div>

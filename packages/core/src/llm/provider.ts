@@ -268,12 +268,13 @@ export function createStreamMonitor(
 export interface LLMResponse {
   readonly content: string;
   readonly usage: {
-    readonly promptTokens: number;
-    readonly completionTokens: number;
-    readonly totalTokens: number;
-    readonly source?: "kernel" | "estimated";
+    readonly promptTokens?: number;
+    readonly completionTokens?: number;
+    readonly reasoningOutputTokens?: number;
+    readonly totalTokens?: number;
+    readonly source?: "kernel" | "estimated" | "actual" | "unknown";
   };
-  /** 内核结束原因（如 end_turn / max_tokens）；未知时省略。 */
+  /** 内核或上游结束原因（如 end_turn / max_tokens / length / cancelled）；未知时省略。 */
   readonly stopReason?: string;
   /** 输出达到上限，内容可能不完整。 */
   readonly truncated?: boolean;
@@ -1053,7 +1054,7 @@ async function chatCompletionViaCustomAnthropicCompatible(
   client: LLMClient,
   model: string,
   messages: ReadonlyArray<LLMMessage>,
-  resolved: { readonly temperature: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  resolved: { readonly temperature: number; readonly maxTokens: number; readonly reasoningEffort?: string; readonly extra: Record<string, unknown> },
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
@@ -1097,7 +1098,9 @@ async function chatCompletionViaCustomAnthropicCompatible(
   if (!client.stream) {
     const json = await response.json() as any;
     const content = extractAnthropicContent(json);
-    if (!content) {
+    const stopReason = typeof json?.stop_reason === "string" ? json.stop_reason : undefined;
+    const truncated = stopReason === "max_tokens";
+    if (!content && !truncated) {
       throw wrapLLMError(new Error("LLM returned empty response"), errorCtx);
     }
     return {
@@ -1106,7 +1109,9 @@ async function chatCompletionViaCustomAnthropicCompatible(
         promptTokens: json?.usage?.input_tokens ?? 0,
         completionTokens: json?.usage?.output_tokens ?? 0,
         totalTokens: (json?.usage?.input_tokens ?? 0) + (json?.usage?.output_tokens ?? 0),
+        source: json?.usage ? "actual" : "unknown",
       },
+      ...(truncated ? { stopReason: "length", truncated: true } : stopReason ? { stopReason } : {}),
     };
   }
 
@@ -1116,7 +1121,9 @@ async function chatCompletionViaCustomAnthropicCompatible(
   let buffer = "";
   let content = "";
   let usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  let sawUsage = false;
   let sawMessageStop = false;
+  let stopReason: string | undefined;
   const monitor = createStreamMonitor(onStreamProgress);
 
   try {
@@ -1129,8 +1136,14 @@ async function chatCompletionViaCustomAnthropicCompatible(
       buffer = parsed.rest;
       for (const event of parsed.events) {
         if (!event.data) continue;
-        const json = JSON.parse(event.data);
+        let json: any;
+        try {
+          json = JSON.parse(event.data);
+        } catch {
+          continue;
+        }
         if (json.type === "message_start" && json.message?.usage) {
+          sawUsage = true;
           usage.promptTokens = json.message.usage.input_tokens ?? usage.promptTokens;
         }
         if (json.type === "content_block_delta" && json.delta?.type === "text_delta" && typeof json.delta.text === "string") {
@@ -1138,8 +1151,14 @@ async function chatCompletionViaCustomAnthropicCompatible(
           monitor.onChunk(json.delta.text);
           onTextDelta?.(json.delta.text);
         }
-        if (json.type === "message_delta" && json.usage) {
-          usage.completionTokens = json.usage.output_tokens ?? usage.completionTokens;
+        if (json.type === "message_delta") {
+          if (typeof json.delta?.stop_reason === "string") {
+            stopReason = json.delta.stop_reason;
+          }
+          if (json.usage) {
+            sawUsage = true;
+            usage.completionTokens = json.usage.output_tokens ?? usage.completionTokens;
+          }
         }
         if (json.type === "message_stop") {
           sawMessageStop = true;
@@ -1151,7 +1170,8 @@ async function chatCompletionViaCustomAnthropicCompatible(
     monitor.stop();
   }
 
-  if (!content) {
+  const truncated = stopReason === "max_tokens";
+  if (!content && !truncated) {
     throw wrapLLMError(new Error("LLM returned empty response from stream"), errorCtx);
   }
   if (!sawMessageStop) {
@@ -1161,14 +1181,18 @@ async function chatCompletionViaCustomAnthropicCompatible(
   if (!usage.totalTokens) {
     usage.totalTokens = usage.promptTokens + usage.completionTokens;
   }
-  return { content, usage };
+  return {
+    content,
+    usage: { ...usage, source: sawUsage ? "actual" : "unknown" },
+    ...(truncated ? { stopReason: "length", truncated: true } : stopReason ? { stopReason } : {}),
+  };
 }
 
 async function chatCompletionViaCustomOpenAICompatible(
   client: LLMClient,
   model: string,
   messages: ReadonlyArray<LLMMessage>,
-  resolved: { readonly temperature: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  resolved: { readonly temperature: number; readonly maxTokens: number; readonly reasoningEffort?: string; readonly extra: Record<string, unknown> },
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
@@ -1193,6 +1217,10 @@ async function chatCompletionViaCustomOpenAICompatible(
   const headers = buildCustomHeaders(client, traceHeaders);
   const errorCtx = { baseUrl, model, service: client.service };
   const extra = stripReservedKeys(resolved.extra);
+  const normalizedEffort = resolved.reasoningEffort?.trim().toLowerCase();
+  const explicitEffort = normalizedEffort && normalizedEffort !== "auto" && normalizedEffort !== "default"
+    ? normalizedEffort
+    : undefined;
 
   if (client.apiFormat === "responses") {
     const payload: Record<string, unknown> = {
@@ -1202,6 +1230,7 @@ async function chatCompletionViaCustomOpenAICompatible(
       store: false,
       max_output_tokens: resolved.maxTokens,
       temperature: resolved.temperature,
+      ...(explicitEffort && extra.reasoning === undefined ? { reasoning: { effort: explicitEffort } } : {}),
       ...extra,
     };
     const instructions = joinSystemPrompt(messages);
@@ -1253,7 +1282,12 @@ async function chatCompletionViaCustomOpenAICompatible(
         buffer = parsed.rest;
         for (const event of parsed.events) {
           if (!event.data) continue;
-          const json = JSON.parse(event.data);
+          let json: any;
+          try {
+            json = JSON.parse(event.data);
+          } catch {
+            continue;
+          }
           if (json.type === "response.output_text.delta" && typeof json.delta === "string") {
             content += json.delta;
             monitor.onChunk(json.delta);
@@ -1301,6 +1335,7 @@ async function chatCompletionViaCustomOpenAICompatible(
     stream: client.stream,
     temperature: resolved.temperature,
     max_tokens: resolved.maxTokens,
+    ...(explicitEffort && extra.reasoning_effort === undefined ? { reasoning_effort: explicitEffort } : {}),
     ...defaultOpenAIChatExtra(client, model),
     ...extra,
   };
@@ -1392,7 +1427,12 @@ async function chatCompletionViaCustomOpenAICompatible(
           sawTerminal = true;
           continue;
         }
-        const json = JSON.parse(event.data);
+        let json: any;
+        try {
+          json = JSON.parse(event.data);
+        } catch {
+          continue;
+        }
         if (json?.choices?.[0]?.finish_reason) {
           sawTerminal = true;
           terminalFinishReason = String(json.choices[0].finish_reason);
@@ -1425,8 +1465,13 @@ async function chatCompletionViaCustomOpenAICompatible(
     monitor.stop();
   }
 
-  // 流结束仍缓冲在剥离器里的文本（未闭合的 think 块等）原样并回，避免数据丢失。
-  content += thinkStripper.flush();
+  // 流结束仍缓冲在剥离器里的文本（未闭合的 think 块等）原样并回并推送增量，避免数据丢失。
+  const thinkTail = thinkStripper.flush();
+  if (thinkTail) {
+    content += thinkTail;
+    monitor.onChunk(thinkTail);
+    onTextDelta?.(thinkTail);
+  }
   if (terminalFinishReason === "length" || terminalFinishReason === "max_tokens") {
     throw new PartialResponseError(
       content || reasoningContent,
@@ -1503,30 +1548,64 @@ export async function chatCompletion(
       if (!content) {
         throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
       }
-      // 已流式发送过且与最终正文一致时不再整段重复；旧 runner 没有增量事件时仍一次性发送全文。
-      if (!streamed || streamedText.trim() !== content) {
+      // 绝不在已流式文本后盲目追加完整 content：仅在未流式时发送全文，
+      // 或在最终正文以已流式前缀开头时仅补发后缀。
+      if (!streamed) {
         monitor.onChunk(content);
         options?.onTextDelta?.(content);
+      } else if (content.startsWith(streamedText)) {
+        const suffix = content.slice(streamedText.length);
+        if (suffix) {
+          monitor.onChunk(suffix);
+          options?.onTextDelta?.(suffix);
+        }
+      } else {
+        const trimmedPrefix = streamedText.trimStart();
+        if (content.startsWith(trimmedPrefix)) {
+          const suffix = content.slice(trimmedPrefix.length);
+          if (suffix) {
+            monitor.onChunk(suffix);
+            options?.onTextDelta?.(suffix);
+          }
+        }
       }
       const truncated = result.truncated === true || result.stopReason === "max_tokens";
+      const usage = result.usage
+        ? (result.usage.source === "kernel"
+            ? {
+                ...(typeof result.usage.promptTokens === "number" ? { promptTokens: result.usage.promptTokens } : {}),
+                ...(typeof result.usage.completionTokens === "number" ? { completionTokens: result.usage.completionTokens } : {}),
+                ...(typeof result.usage.reasoningOutputTokens === "number" ? { reasoningOutputTokens: result.usage.reasoningOutputTokens } : {}),
+                ...(typeof result.usage.totalTokens === "number"
+                  ? { totalTokens: result.usage.totalTokens }
+                  : (typeof result.usage.promptTokens === "number" && typeof result.usage.completionTokens === "number"
+                      ? { totalTokens: result.usage.promptTokens + result.usage.completionTokens }
+                      : {})),
+                source: "kernel" as const,
+              }
+            : {
+                ...(typeof result.usage.promptTokens === "number" ? { promptTokens: result.usage.promptTokens } : {}),
+                ...(typeof result.usage.completionTokens === "number" ? { completionTokens: result.usage.completionTokens } : {}),
+                ...(typeof result.usage.reasoningOutputTokens === "number" ? { reasoningOutputTokens: result.usage.reasoningOutputTokens } : {}),
+                ...(typeof result.usage.totalTokens === "number"
+                  ? { totalTokens: result.usage.totalTokens }
+                  : (typeof result.usage.promptTokens === "number" && typeof result.usage.completionTokens === "number"
+                      ? { totalTokens: result.usage.promptTokens + result.usage.completionTokens }
+                      : {})),
+                source: result.usage.source ?? "estimated",
+              })
+        : (() => {
+            const estimated = estimateLocalAgentUsage(prompt, content);
+            return {
+              promptTokens: estimated.promptTokens ?? 0,
+              completionTokens: estimated.completionTokens ?? 0,
+              totalTokens: estimated.totalTokens ?? 0,
+              source: "estimated" as const,
+            };
+          })();
       return {
         content,
-        usage: result.usage
-          ? {
-              promptTokens: result.usage.promptTokens ?? 0,
-              completionTokens: result.usage.completionTokens ?? 0,
-              totalTokens: result.usage.totalTokens ?? (result.usage.promptTokens ?? 0) + (result.usage.completionTokens ?? 0),
-              source: result.usage.source ?? "kernel",
-            }
-          : (() => {
-              const estimated = estimateLocalAgentUsage(prompt, content);
-              return {
-                promptTokens: estimated.promptTokens ?? 0,
-                completionTokens: estimated.completionTokens ?? 0,
-                totalTokens: estimated.totalTokens ?? 0,
-                source: "estimated" as const,
-              };
-            })(),
+        usage,
         ...(result.stopReason ? { stopReason: result.stopReason } : {}),
         ...(truncated ? { truncated: true } : {}),
       };
@@ -1542,6 +1621,7 @@ export async function chatCompletion(
       options?.temperature ?? client.defaults.temperature,
     ),
     maxTokens: options?.maxTokens ?? client.defaults.maxTokens,
+    ...(options?.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     extra: client.defaults.extra,
   };
   const onStreamProgress = options?.onStreamProgress;
@@ -1668,7 +1748,7 @@ async function chatCompletionViaPiAi(
   client: LLMClient,
   model: string,
   messages: ReadonlyArray<LLMMessage>,
-  resolved: { readonly temperature: number; readonly maxTokens: number; readonly extra: Record<string, unknown> },
+  resolved: { readonly temperature: number; readonly maxTokens: number; readonly reasoningEffort?: string; readonly extra: Record<string, unknown> },
   onStreamProgress?: OnStreamProgress,
   onTextDelta?: (text: string) => void,
   signal?: AbortSignal,
@@ -1677,11 +1757,18 @@ async function chatCompletionViaPiAi(
 ): Promise<LLMResponse> {
   const piModel = resolvePiModel(client, model);
   const context = toPiContext(messages);
+  const normalizedEffort = resolved.reasoningEffort?.trim().toLowerCase();
+  const piReasoning = normalizedEffort === "max"
+    ? "xhigh"
+    : (normalizedEffort === "minimal" || normalizedEffort === "low" || normalizedEffort === "medium" || normalizedEffort === "high" || normalizedEffort === "xhigh")
+      ? normalizedEffort
+      : undefined;
   const streamOpts = {
     temperature: resolved.temperature,
     maxTokens: resolved.maxTokens,
     apiKey: client._apiKey,
     headers: mergeUserAgent({ ...(piModel.headers ?? {}), ...traceHeaders }),
+    ...(piReasoning ? { reasoning: piReasoning as "minimal" | "low" | "medium" | "high" | "xhigh" } : {}),
     signal,
   };
 

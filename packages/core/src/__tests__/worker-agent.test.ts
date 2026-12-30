@@ -105,7 +105,7 @@ describe("Pi worker harness", () => {
 
     expect(result).toEqual({
       content: "完成",
-      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, source: "unknown" },
     });
     expect(chatCompletionMock.mock.calls[0]?.[3]).not.toHaveProperty("maxTokens");
     expect(chatCompletionMock.mock.calls[0]?.[3]).not.toHaveProperty("temperature");

@@ -180,11 +180,24 @@ async function start() {
   await new Promise((ready, reject) => {
     server = serve({ hostname: "127.0.0.1", port: 0, overrideGlobalObjects: false, fetch: async (request) => {
       if (request.headers.get("x-yanzhou-session") !== secret) return new Response("Forbidden", { status: 403 });
-      const path = new URL(request.url).pathname;
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(request.url);
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+      const path = parsedUrl.pathname;
       if (path.startsWith("/api/")) return studio.fetch(request);
       const headers = { "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" };
       if (path === "/") return new Response(index, { headers: { ...headers, "Content-Type": mime[".html"] } });
-      const file = resolve(dist, `.${decodeURIComponent(path)}`);
+      let decodedPath;
+      try {
+        decodedPath = decodeURIComponent(path);
+      } catch {
+        return new Response("Bad Request", { status: 400 });
+      }
+      if (decodedPath.includes("\0")) return new Response("Not found", { status: 404 });
+      const file = resolve(dist, `.${decodedPath}`);
       if (!isInside(dist, file)) return new Response("Not found", { status: 404 });
       return readFile(file).then((body) => new Response(body, { headers: { ...headers, "Content-Type": mime[extname(file)] ?? "application/octet-stream" } }), () => new Response("Not found", { status: 404 }));
     } }, ready);
@@ -200,6 +213,7 @@ async function start() {
     resourceFile,
     getMainWindow: () => window,
     editionTitle: edition,
+    checkIdle,
   });
   const windowTitle = updater.meta.autoUpdate ? `${edition}（自动更新版）` : edition;
   window = new BrowserWindow({ title: windowTitle, icon: resourceFile("icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
@@ -207,12 +221,26 @@ async function start() {
   window.on("ready-to-show", () => window.show());
   window.webContents.on("page-title-updated", (event) => event.preventDefault());
   window.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin === origin) return;
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      event.preventDefault();
+      return;
+    }
+    if (parsed.origin === origin) return;
     event.preventDefault();
-    if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(parsed.protocol)) void shell.openExternal(url);
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^(https?:|mailto:)/i.test(url) && (url.startsWith("mailto:") || new URL(url).origin !== origin)) void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      if (/^(https?:|mailto:)/i.test(parsed.protocol) && (parsed.protocol === "mailto:" || parsed.origin !== origin)) {
+        void shell.openExternal(url);
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
     return { action: "deny" };
   });
   installMenu();
@@ -228,15 +256,54 @@ if (!app.requestSingleInstanceLock()) {
     if (window.isMinimized()) window.restore();
     window.focus();
   });
-  app.on("before-quit", () => {
-    for (const child of agentChildren) child.kill();
+  let quittingAfterFlush = false;
+  app.on("before-quit", (event) => {
+    if (quittingAfterFlush) return;
+    event.preventDefault();
+    quittingAfterFlush = true;
+    for (const child of agentChildren) {
+      try {
+        child.kill();
+      } catch {
+        /* 已退出子进程忽略。 */
+      }
+    }
     try {
       localAgent?.dispose?.();
     } catch {
       /* 空闲连接已关闭时忽略。 */
     }
-    server?.close();
-    server?.closeAllConnections();
+    const shutdownWork = (async () => {
+      const flushPromise = Promise.resolve()
+        .then(() => studio?.flushLogs?.())
+        .catch(() => undefined);
+      const closePromise = new Promise((resolveClose) => {
+        if (!server) {
+          resolveClose();
+          return;
+        }
+        try {
+          server.close(() => resolveClose());
+        } catch {
+          resolveClose();
+        }
+      });
+      await Promise.race([
+        Promise.allSettled([flushPromise, closePromise]),
+        new Promise((resolveTimeout) => setTimeout(resolveTimeout, 500)),
+      ]);
+      try {
+        studio?.dispose?.();
+      } catch {
+        /* 已释放资源忽略。 */
+      }
+      try {
+        server?.closeAllConnections?.();
+      } catch {
+        /* 忽略。 */
+      }
+    })();
+    void shutdownWork.finally(() => app.quit());
   });
   app.on("window-all-closed", () => app.quit());
   app.whenReady().then(start).catch(async (error) => {

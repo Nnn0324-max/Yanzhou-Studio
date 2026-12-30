@@ -13,6 +13,11 @@ const BOOK_REFRESH_EVENTS = new Set([
   "revise:error",
   "audit:complete",
   "audit:error",
+  "chapter:deleted",
+  "chapter:restored",
+  "consolidate:complete",
+  "foundation:revised",
+  "repair-state:complete",
 ]);
 
 const BOOK_COLLECTION_REFRESH_EVENTS = new Set([
@@ -29,6 +34,10 @@ const BOOK_COLLECTION_REFRESH_EVENTS = new Set([
   "revise:error",
   "audit:complete",
   "audit:error",
+  "chapter:deleted",
+  "chapter:restored",
+  "imitation:complete",
+  "spinoff:complete",
 ]);
 
 const DAEMON_STATUS_REFRESH_EVENTS = new Set([
@@ -49,6 +58,31 @@ export interface SidebarBookSummary {
   readonly genre: string;
   readonly status: string;
   readonly chaptersWritten: number;
+  readonly language?: string;
+  readonly fanficMode?: string;
+}
+
+const recentBookCreatedToasts = new Map<string, number>();
+
+/** 跨 BookCreate 与全局 SSE 去重“作品已创建”提示，10 秒内同一本书只弹一次。 */
+export function claimBookCreatedToast(bookId: string, windowMs = 10_000, now = Date.now()): boolean {
+  const key = bookId.trim();
+  if (!key) return false;
+  for (const [id, ts] of recentBookCreatedToasts.entries()) {
+    if (now - ts >= windowMs) {
+      recentBookCreatedToasts.delete(id);
+    }
+  }
+  const previous = recentBookCreatedToasts.get(key);
+  if (previous !== undefined && now - previous < windowMs) {
+    return false;
+  }
+  recentBookCreatedToasts.set(key, now);
+  return true;
+}
+
+export function resetBookCreatedToastDedupForTests(): void {
+  recentBookCreatedToasts.clear();
 }
 
 function getBookId(message: SSEMessage): string | null {
@@ -76,6 +110,8 @@ function getBookSummary(message: SSEMessage): SidebarBookSummary | null {
     genre: candidate.genre,
     status: candidate.status,
     chaptersWritten: candidate.chaptersWritten,
+    ...(typeof candidate.language === "string" ? { language: candidate.language } : {}),
+    ...(typeof candidate.fanficMode === "string" ? { fanficMode: candidate.fanficMode } : {}),
   };
 }
 

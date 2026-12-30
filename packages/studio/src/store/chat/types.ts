@@ -100,6 +100,9 @@ export interface AgentResponse {
 export interface AgentResponseMeta {
   readonly model?: string;
   readonly service?: string;
+  readonly kernel?: string;
+  readonly kernelSessionId?: string;
+  readonly contextWindow?: number;
   readonly requestedReasoningEffort?: string;
   readonly stopReason?: string;
   readonly truncated?: boolean;
@@ -116,7 +119,24 @@ export interface AgentResponseMeta {
     readonly options?: ReadonlyArray<string>;
     readonly error?: string;
   };
-  readonly timing?: unknown;
+  readonly quota?: {
+    readonly supported: boolean;
+    readonly reason?: string;
+    readonly plan?: string;
+    readonly primary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
+    readonly secondary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
+    readonly remaining?: number;
+    readonly unit?: string;
+    readonly resetsAt?: string;
+    readonly updatedAt?: string;
+  };
+  readonly timing?: {
+    readonly startedAt?: number;
+    readonly firstEventAt?: number;
+    readonly firstTextAt?: number;
+    readonly completedAt?: number;
+    readonly durationMs?: number;
+  };
 }
 
 export interface SessionResponse {
@@ -213,6 +233,7 @@ export interface SessionRuntime {
 export interface MessageState {
   sessions: Record<string, SessionRuntime>;
   sessionIdsByBook: Record<string, ReadonlyArray<string>>;
+  lastSessionIdByBook?: Record<string, string>;
   activeSessionId: string | null;
   input: string;
   selectedModel: string | null;

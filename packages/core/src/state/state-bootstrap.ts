@@ -1,5 +1,6 @@
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import {
   ChapterSummariesStateSchema,
   CurrentStateStateSchema,
@@ -42,6 +43,32 @@ interface MarkdownBootstrapState {
   readonly hooksState: { readonly hooks: ReadonlyArray<StoredHook> };
   readonly currentState: CurrentStateState;
   readonly durableStoryProgress: number;
+}
+
+export async function atomicWriteFile(filePath: string, content: string): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    await writeFile(tempPath, content, "utf-8");
+    const maxAttempts = 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        await rename(tempPath, filePath);
+        renamed = true;
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const retryable = code === "EBUSY" || code === "EPERM" || code === "EACCES";
+        if (!retryable || attempt === maxAttempts - 1) throw error;
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 20 * (attempt + 1)));
+      }
+    }
+  } finally {
+    if (!renamed) {
+      await unlink(tempPath).catch(() => undefined);
+    }
+  }
 }
 
 export async function bootstrapStructuredStateFromMarkdown(params: {
@@ -112,7 +139,11 @@ export async function bootstrapStructuredStateFromMarkdown(params: {
     ]),
   });
 
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf-8");
+  const nextManifestJson = JSON.stringify(manifest, null, 2);
+  const existingManifestJson = existingManifest ? JSON.stringify(existingManifest, null, 2) : null;
+  if (existingManifestJson !== nextManifestJson) {
+    await atomicWriteFile(manifestPath, nextManifestJson);
+  }
   if (!existingManifest) {
     createdFiles.push("manifest.json");
   }
@@ -162,10 +193,10 @@ export async function rewriteStructuredStateFromMarkdown(params: {
   });
 
   await Promise.all([
-    writeFile(manifestPath, JSON.stringify(manifest, null, 2), "utf-8"),
-    writeFile(currentStatePath, JSON.stringify(currentState, null, 2), "utf-8"),
-    writeFile(hooksPath, JSON.stringify(hooksState, null, 2), "utf-8"),
-    writeFile(summariesPath, JSON.stringify(summariesState, null, 2), "utf-8"),
+    atomicWriteFile(manifestPath, JSON.stringify(manifest, null, 2)),
+    atomicWriteFile(currentStatePath, JSON.stringify(currentState, null, 2)),
+    atomicWriteFile(hooksPath, JSON.stringify(hooksState, null, 2)),
+    atomicWriteFile(summariesPath, JSON.stringify(summariesState, null, 2)),
   ]);
 
   return {
@@ -202,7 +233,7 @@ async function loadOrBootstrapCurrentState(params: {
     warnings: params.warnings,
   });
   const existed = await pathExists(params.statePath);
-  await writeFile(params.statePath, JSON.stringify(currentState, null, 2), "utf-8");
+  await atomicWriteFile(params.statePath, JSON.stringify(currentState, null, 2));
   if (!existed) {
     params.createdFiles.push("current_state.json");
   }
@@ -225,7 +256,7 @@ async function loadOrBootstrapHooks(params: {
     );
     if (existing) {
       if (existing.repaired) {
-        await writeFile(params.statePath, JSON.stringify(existing.state, null, 2), "utf-8");
+        await atomicWriteFile(params.statePath, JSON.stringify(existing.state, null, 2));
       }
       return existing.state;
     }
@@ -236,7 +267,7 @@ async function loadOrBootstrapHooks(params: {
     warnings: params.warnings,
   });
   const existed = await pathExists(params.statePath);
-  await writeFile(params.statePath, JSON.stringify(hooksState, null, 2), "utf-8");
+  await atomicWriteFile(params.statePath, JSON.stringify(hooksState, null, 2));
   if (!existed) {
     params.createdFiles.push("hooks.json");
   }
@@ -263,7 +294,7 @@ async function loadOrBootstrapSummaries(params: {
       const dedupedExisting = deduplicateSummaryRows(existing.rows);
       if (dedupedExisting.length < existing.rows.length) {
         const repaired = ChapterSummariesStateSchema.parse({ rows: dedupedExisting });
-        await writeFile(params.statePath, JSON.stringify(repaired, null, 2), "utf-8");
+        await atomicWriteFile(params.statePath, JSON.stringify(repaired, null, 2));
         return repaired;
       }
       return existing;
@@ -272,7 +303,7 @@ async function loadOrBootstrapSummaries(params: {
 
   const summariesState = params.bootstrapState ?? await loadMarkdownSummariesState(params.storyDir);
   const existed = await pathExists(params.statePath);
-  await writeFile(params.statePath, JSON.stringify(summariesState, null, 2), "utf-8");
+  await atomicWriteFile(params.statePath, JSON.stringify(summariesState, null, 2));
   if (!existed) {
     params.createdFiles.push("chapter_summaries.json");
   }
@@ -390,20 +421,46 @@ export async function resolveDurableStoryProgress(params: {
   return Math.max(durableArtifactProgress, explicitFallback);
 }
 
+const RETHROW_IO_CODES = new Set(["EACCES", "EPERM", "EBUSY", "EMFILE", "ENFILE", "EIO"]);
+
+function isParseOrValidationError(error: unknown): boolean {
+  if (error instanceof SyntaxError) return true;
+  if (error && typeof error === "object" && (error as { name?: unknown }).name === "ZodError") return true;
+  return false;
+}
+
+async function backupCorruptFile(filePath: string, raw: string | undefined): Promise<string | null> {
+  if (raw === undefined) return null;
+  const backupPath = `${filePath}.corrupt.${Date.now()}.bak`;
+  try {
+    await atomicWriteFile(backupPath, raw);
+    return backupPath;
+  } catch {
+    return null;
+  }
+}
+
 async function loadJsonIfValid<T>(
   path: string,
   schema: { parse(value: unknown): T },
   warnings: string[],
   fileLabel: string,
 ): Promise<T | null> {
+  let raw: string;
   try {
-    const raw = await readFile(path, "utf-8");
+    raw = await readFile(path, "utf-8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") return null;
+    if (code && RETHROW_IO_CODES.has(code)) throw error;
+    throw error;
+  }
+  try {
     return schema.parse(JSON.parse(raw));
   } catch (error) {
-    const message = String(error);
-    if (!/ENOENT/.test(message)) {
-      appendWarning(warnings, `${fileLabel} invalid, rebuilt from markdown`);
-    }
+    if (!isParseOrValidationError(error)) throw error;
+    await backupCorruptFile(path, raw);
+    appendWarning(warnings, `${fileLabel} invalid, rebuilt from markdown`);
     return null;
   }
 }
@@ -413,18 +470,25 @@ async function loadHooksStateIfValid(
   warnings: string[],
   fileLabel: string,
 ): Promise<{ readonly state: HooksState; readonly repaired: boolean } | null> {
+  let raw: string;
   try {
-    const raw = await readFile(path, "utf-8");
+    raw = await readFile(path, "utf-8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOENT") return null;
+    if (code && RETHROW_IO_CODES.has(code)) throw error;
+    throw error;
+  }
+  try {
     const repaired = repairHooksStateInput(JSON.parse(raw), warnings);
     return {
       state: HooksStateSchema.parse(repaired.value),
       repaired: repaired.changed,
     };
   } catch (error) {
-    const message = String(error);
-    if (!/ENOENT/.test(message)) {
-      appendWarning(warnings, `${fileLabel} invalid, rebuilt from markdown`);
-    }
+    if (!isParseOrValidationError(error)) throw error;
+    await backupCorruptFile(path, raw);
+    appendWarning(warnings, `${fileLabel} invalid, rebuilt from markdown`);
     return null;
   }
 }
@@ -538,7 +602,7 @@ async function loadDurableArtifactChapterNumbers(bookDir: string): Promise<numbe
       .catch(() => [] as number[]),
     readdir(chaptersDir)
       .then((entries) => entries.flatMap((entry) => {
-        const match = entry.match(/^(\d+)_/);
+        const match = entry.match(/^(\d+)[_-]?(.*?)\.md$/);
         return match ? [parseInt(match[1]!, 10)] : [];
       }))
       .catch(() => [] as number[]),

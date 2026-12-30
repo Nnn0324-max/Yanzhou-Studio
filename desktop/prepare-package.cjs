@@ -2,10 +2,48 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
-const stage = path.resolve(process.argv[2]);
-const channel = (process.argv[3] || process.env.YANZHOU_EDITION || "standard") === "auto" ? "auto" : "standard";
-const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.3.0";
-const updateBaseUrl = process.argv[5] || process.env.YANZHOU_UPDATE_URL || (channel === "auto" ? "https://update.fossradar.com" : "");
+const stageArg = process.argv[2];
+if (!stageArg) throw new Error("Usage: node desktop/prepare-package.cjs <stageDir> [standard|auto] [version] [updateBaseUrl]");
+const stage = path.resolve(stageArg);
+const rawChannel = String(process.argv[3] || process.env.YANZHOU_EDITION || "standard").trim().toLowerCase();
+if (rawChannel !== "standard" && rawChannel !== "auto") {
+  throw new Error(`Invalid edition channel "${rawChannel}". Expected "standard" or "auto".`);
+}
+const channel = rawChannel;
+const appVersion = String(process.argv[4] || process.env.YANZHOU_VERSION || "1.3.1").trim();
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(appVersion)) {
+  throw new Error(`Invalid app version "${appVersion}". Expected semver format (e.g. 1.3.1).`);
+}
+const rawUpdateBaseUrl = String(process.argv[5] || process.env.YANZHOU_UPDATE_URL || (channel === "auto" ? "https://update.fossradar.com" : "")).trim().replace(/\/+$/, "");
+if (channel === "auto") {
+  let parsed;
+  try {
+    parsed = new URL(rawUpdateBaseUrl);
+  } catch {
+    throw new Error(`Invalid updateBaseUrl "${rawUpdateBaseUrl}" for auto edition.`);
+  }
+  const allowLocalHttp = process.env.YANZHOU_ALLOW_LOCAL_HTTP === "1"
+    && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+  if (parsed.protocol !== "https:" && !allowLocalHttp) {
+    throw new Error(`updateBaseUrl for auto edition must use https:// (got "${rawUpdateBaseUrl}").`);
+  }
+}
+const updateBaseUrl = channel === "auto" ? rawUpdateBaseUrl : "";
+
+// Fail fast if required build outputs or runtime assets are missing.
+for (const pkg of ["cli", "core", "studio"]) {
+  const distDir = path.join(root, "packages", pkg, "dist");
+  if (!fs.existsSync(distDir)) {
+    throw new Error(`Missing build output directory: ${distDir}. Run pnpm build first.`);
+  }
+}
+for (const asset of ["genres", "skills"]) {
+  const assetDir = path.join(root, "packages", "core", asset);
+  if (!fs.existsSync(assetDir)) {
+    throw new Error(`Missing required core runtime asset directory: ${assetDir}`);
+  }
+}
+
 const workspaceCli = path.join(root, "packages", "cli");
 const packageEntries = new Map();
 const candidates = new Map();
@@ -100,19 +138,42 @@ fs.copyFileSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
 
 const notices = new Map();
 const visited = new Set();
+const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
+function readTextSafely(filePath) {
+  try {
+    const buffer = fs.readFileSync(filePath);
+    return utf8Decoder.decode(buffer);
+  } catch (error) {
+    return `(Unable to read license file: ${error && error.message ? error.message : String(error)})`;
+  }
+}
 function inspect(folder) {
   if (!fs.existsSync(folder)) return;
-  const real = fs.realpathSync(folder);
+  let real;
+  try {
+    real = fs.realpathSync(folder);
+  } catch {
+    return;
+  }
   if (visited.has(real)) return;
   visited.add(real);
-  const entries = fs.readdirSync(folder, { withFileTypes: true });
+  let entries;
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch {
+    return;
+  }
   const metadata = path.join(folder, "package.json");
   if (fs.existsSync(metadata)) {
-    const manifest = JSON.parse(fs.readFileSync(metadata, "utf8"));
-    if (manifest.name && manifest.version) {
-      const files = entries.filter((entry) => entry.isFile() && /^(licen[cs]e|copying|copyright|notice)([._-]|$)/i.test(entry.name));
-      const text = files.map((entry) => `\n${entry.name}\n${fs.readFileSync(path.join(folder, entry.name), "utf8")}`);
-      notices.set(`${manifest.name}@${manifest.version}`, `${manifest.license ?? "See upstream package"}\n${text.join("\n")}`);
+    try {
+      const pkgManifest = JSON.parse(readTextSafely(metadata));
+      if (pkgManifest.name && pkgManifest.version) {
+        const files = entries.filter((entry) => entry.isFile() && /^(licen[cs]e|copying|copyright|notice)([._-]|$)/i.test(entry.name));
+        const text = files.map((entry) => `\n${entry.name}\n${readTextSafely(path.join(folder, entry.name))}`);
+        notices.set(`${pkgManifest.name}@${pkgManifest.version}`, `${pkgManifest.license ?? "See upstream package"}\n${text.join("\n")}`);
+      }
+    } catch {
+      // Skip malformed package.json while collecting third-party notices.
     }
   }
   for (const entry of entries) {
@@ -120,6 +181,7 @@ function inspect(folder) {
     else if (entry.isDirectory() && ["node_modules", ".pnpm"].includes(path.basename(folder))) inspect(path.join(folder, entry.name));
   }
 }
+inspect(path.join(stage, "node_modules"));
 inspect(path.join(root, "node_modules"));
 inspect(path.join(__dirname, "node_modules"));
 const notice = Array.from(notices).sort(([a], [b]) => a.localeCompare(b)).map(([name, text]) => `\n--- ${name} ---\n${text}`).join("\n");

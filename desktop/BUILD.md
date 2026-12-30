@@ -2,10 +2,10 @@
 
 上游来源为 InkOS v1.8.0，提交 `52075bb97422a07315a27094c666dd87e60506b7`。砚舟修改日期为 2026-12-30。保留上游版权、许可证和历史。发行方应随二进制提供完整对应源码及构建脚本，并遵循 GNU AGPL-3.0-only。允许收费分发及依照许可证再分发。
 
-当前发行版本为 **1.3.0**，仅提供持续更新版（`auto`）。在 Windows x64 构建机上准备 Node.js 24 或 26、npm 和 PowerShell，运行：
+当前发行版本为 **1.3.1**，仅提供持续更新版（`auto`）。在 Windows x64 构建机上准备 Node.js 24 或 26、npm 和 PowerShell，运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File desktop/package-windows.ps1 -Version 1.3.0 -Edition auto -UpdateBaseUrl https://update.fossradar.com -BuildDirectory C:\path\to\build -OutputDirectory C:\path\to\delivery
+powershell -ExecutionPolicy Bypass -File desktop/package-windows.ps1 -Version 1.3.1 -Edition auto -UpdateBaseUrl https://update.fossradar.com -BuildDirectory C:\path\to\build -OutputDirectory C:\path\to\delivery
 ```
 
 > **NSIS 路径注意**：实测 NSIS 3.0.4.1 在部分 Windows 环境中，如果 `-BuildDirectory`（NSIS 工具缓存所在处）或 `-OutputDirectory` 包含中文等非 ASCII 字符，会报 `Can't open output file` 或 `!tempfile: Unable to create temporary file!`。请把这两个参数指向纯 ASCII 路径（例如 `D:\yz-build-1.2.1`、`D:\yz-out-1.2.1`），构建完成后再把产物复制到 `发行包\vX.Y.Z`。源码目录本身含中文时通常不影响已解压的 NSIS 工具，但把构建/输出目录设为 ASCII 最稳妥。
@@ -13,6 +13,15 @@ powershell -ExecutionPolicy Bypass -File desktop/package-windows.ps1 -Version 1.
 `-Edition` 仍支持 `standard`、`auto` 或 `all` 供后续开发使用，但 1.2.x 正式发行包只构建 `auto`。构建将从 lockfile 获取 Node 依赖，下载固定的 Electron Windows 运行时和 NSIS 工具。最终安装程序与便携程序使用本地应用运行时。源码和工具锁文件可复现依赖版本，编译时间戳和压缩元数据可能因机器而异。
 
 验证可运行 `npx --yes pnpm@10.15.1 build`、`npx --yes pnpm@10.15.1 typecheck` 和 `npx --yes pnpm@10.15.1 test`。建议先构建 Core，再运行 Studio 的独立类型检查。构建机联网下载依赖，终端用户无需这些工具。
+
+## 1.3.1 变更要点
+
+- 新增 Codex 官方 `app-server --listen stdio://` 长连接适配器（默认推荐，`cli` 作为回退）与官方 5h/7d 账户额度读取（严格剥离 `accountId`/邮箱/令牌）；统一动态 8 项能力声明层与零 Token `probeCapabilities()`。
+- 新增内置性能诊断页（`#/diagnostics`）与 `GET /api/v1/diagnostics`；创作现场补齐真实 64 KiB 流式正文预览、Markdown 渲染与原文切换、产物分类筛选、修订差异对比与逐段采纳、新版 `story/roles` 子目录兼容与 `<1024px` 响应式分页标签布局。
+- 全量原子写入 `atomicWriteFile`、只读 `GET /api/v1/books/:id` 不写盘、损坏 JSON `.corrupt.<ts>.bak` 备份、`baseSha256` 草稿冲突与 `expectedHash`（409）、`task-store.ts` 长中文文件名哈希、`log-store.ts` 启动水合防重复 `seq` 与 `EBUSY` 轮转重试。
+- 修复 `Dashboard` 误卸载与全部常驻页缺少 `active` 门控、根外壳 SSE 风暴、`pageScrollRefs` 泄漏、外网字体与全屏 `feTurbulence`；修复首次使用启用本机内核后常驻对话页未刷新模型列表与 `model-status` 同步返回导致 HTTP 500 的问题。
+- 重构 `desktop/acceptance-v131.cjs`（零预置假任务、动态倒序校验词、多内核遍历、5 视口裁切检测）、`desktop/negative-acceptance-test.cjs`（19 项负向测试），修复 `smoke-local-agent.cjs`、`smoke-updater.cjs` 与 `perf-benchmark.cjs` 的假通过/测量缺陷。
+- `desktop/package-windows.ps1`：`Resolve-PnpmCommand` 仅匹配 pnpm `9/10`，避开全局 pnpm `12` 的 `ERR_PNPM_VERIFY_DEPS_BEFORE_RUN`。
 
 ## 1.2.1 变更要点
 

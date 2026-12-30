@@ -233,7 +233,7 @@ describe("v1.3.0 server endpoints", () => {
     expect(response.status).toBe(200);
     const body = await response.json() as { isLocalAgent: boolean; quota: { supported: boolean; reason: string }; capabilities: { reasoningEffort: { supported: boolean } } };
     expect(body.isLocalAgent).toBe(false);
-    expect(body.quota).toMatchObject({ supported: false, reason: "内核未提供" });
+    expect(body.quota).toMatchObject({ supported: false, reason: "服务商未提供" });
     expect(body.capabilities.reasoningEffort.supported).toBe(false);
   });
 

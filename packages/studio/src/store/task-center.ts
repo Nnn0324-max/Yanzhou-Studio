@@ -3,7 +3,7 @@ import { fetchJson } from "../hooks/use-api";
 
 export interface TaskStageView {
   readonly label: string;
-  readonly status: "pending" | "active" | "completed";
+  readonly status: "pending" | "active" | "completed" | "error" | "cancelled";
   readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
 }
 
@@ -22,13 +22,24 @@ export interface TaskExecutionView {
   readonly logs?: ReadonlyArray<string>;
   readonly startedAt: number;
   readonly completedAt?: number;
+  readonly lastActivityAt?: number;
   readonly phase?: string;
   readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
   readonly model?: string;
   readonly service?: string;
   readonly kernel?: string;
+  readonly kernelLabel?: string;
+  readonly kernelMode?: string;
   readonly reasoningEffort?: string;
+  readonly reasoning?: {
+    readonly requested?: string;
+    readonly supported?: boolean;
+    readonly applied?: string;
+    readonly options?: ReadonlyArray<string>;
+    readonly error?: string;
+  };
   readonly usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source?: string };
+  readonly contextWindow?: number;
   readonly truncated?: boolean;
   readonly saveStatus?: "pending" | "saving" | "saved" | "failed";
   readonly checkpoint?: { readonly at: number; readonly label: string; readonly bookId?: string; readonly chaptersWritten?: number };
@@ -55,14 +66,18 @@ export interface TaskSnapshotView {
 }
 
 export interface TaskArtifactView {
+  readonly id?: string;
   readonly kind: string;
   readonly title: string;
   readonly chapterNumber?: number;
   readonly state: "generating" | "candidate" | "saved";
   readonly content?: string;
+  readonly beforeContent?: string;
+  readonly afterContent?: string;
   readonly chars?: number;
   readonly truncated?: boolean;
   readonly updatedAt: number;
+  readonly mtimeMs?: number;
 }
 
 export interface TaskPreviewView {
@@ -84,6 +99,15 @@ export interface TaskPreviewView {
   readonly artifacts: ReadonlyArray<TaskArtifactView>;
   readonly updatedAt: number;
   readonly generatedAt: number;
+  readonly lastActivityAt?: number;
+  readonly kernelLabel?: string;
+  readonly kernelMode?: string;
+  readonly error?: string;
+}
+
+export function getTaskArtifactId(artifact: Pick<TaskArtifactView, "id" | "kind" | "chapterNumber" | "title">): string {
+  if (artifact.id && artifact.id.trim()) return artifact.id;
+  return `${artifact.kind}:${artifact.chapterNumber ?? artifact.title}`;
 }
 
 interface TaskCenterState {
@@ -100,11 +124,28 @@ interface TaskCenterState {
   upsert(snapshot: TaskSnapshotView): void;
   select(taskId: string | null): void;
   loadPreview(taskId: string): Promise<void>;
+  patchPreviewArtifact(patch: {
+    readonly taskId: string;
+    readonly artifactId?: string;
+    readonly kind?: string;
+    readonly title?: string;
+    readonly chapterNumber?: number;
+    readonly state?: "generating" | "candidate" | "saved";
+    readonly delta?: string;
+    readonly content?: string;
+    readonly beforeContent?: string;
+    readonly afterContent?: string;
+    readonly phase?: string;
+    readonly chars?: number;
+    readonly updatedAt?: number;
+  }): void;
   clearPreview(): void;
   setActionError(message: string | null): void;
 }
 
 let refreshInFlight: Promise<void> | null = null;
+let previewAbortController: AbortController | null = null;
+let previewRequestSeq = 0;
 
 export const useTaskCenterStore = create<TaskCenterState>()((set, get) => ({
   tasks: [],
@@ -158,20 +199,93 @@ export const useTaskCenterStore = create<TaskCenterState>()((set, get) => ({
     return { tasks, selectedTaskId };
   }),
   select: (taskId) => {
-    set({ selectedTaskId: taskId, actionError: null });
+    const prev = get().selectedTaskId;
+    if (prev !== taskId) {
+      previewAbortController?.abort();
+      previewAbortController = null;
+      previewRequestSeq += 1;
+      set({ selectedTaskId: taskId, actionError: null, preview: null, previewError: null, previewLoading: Boolean(taskId) });
+    } else {
+      set({ selectedTaskId: taskId, actionError: null });
+    }
     if (taskId) void get().loadPreview(taskId);
   },
   loadPreview: async (taskId) => {
+    previewAbortController?.abort();
+    const controller = new AbortController();
+    previewAbortController = controller;
+    const seq = ++previewRequestSeq;
     set({ previewLoading: true, previewError: null });
     try {
-      const preview = await fetchJson<TaskPreviewView>(`/tasks/${encodeURIComponent(taskId)}/preview`);
-      if (get().selectedTaskId !== taskId) return;
-      set({ preview, previewLoading: false });
+      const preview = await fetchJson<TaskPreviewView>(
+        `/tasks/${encodeURIComponent(taskId)}/preview`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || seq !== previewRequestSeq || get().selectedTaskId !== taskId) return;
+      set({ preview, previewLoading: false, previewError: null });
     } catch (error) {
-      if (get().selectedTaskId !== taskId) return;
+      if (controller.signal.aborted || seq !== previewRequestSeq || get().selectedTaskId !== taskId) return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
       set({ previewLoading: false, previewError: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (previewAbortController === controller) previewAbortController = null;
     }
   },
-  clearPreview: () => set({ preview: null, previewError: null }),
+  patchPreviewArtifact: (patch) => set((state) => {
+    const current = state.preview;
+    if (!current || current.taskId !== patch.taskId) return {};
+    const now = patch.updatedAt ?? Date.now();
+    const kind = patch.kind ?? "chapter";
+    const title = patch.title ?? (patch.chapterNumber !== undefined ? `第 ${patch.chapterNumber} 章` : "实时生成稿");
+    const targetId = patch.artifactId ?? `${kind}:${patch.chapterNumber ?? title}`;
+    const artifacts = [...current.artifacts];
+    const index = artifacts.findIndex((item) => getTaskArtifactId(item) === targetId);
+    if (index >= 0) {
+      const prev = artifacts[index]!;
+      const nextContent = patch.content !== undefined
+        ? patch.content
+        : patch.delta
+          ? `${prev.content ?? ""}${patch.delta}`
+          : prev.content;
+      artifacts[index] = {
+        ...prev,
+        ...(patch.state ? { state: patch.state } : {}),
+        ...(nextContent !== undefined ? { content: nextContent } : {}),
+        ...(patch.beforeContent !== undefined ? { beforeContent: patch.beforeContent } : {}),
+        ...(patch.afterContent !== undefined ? { afterContent: patch.afterContent } : {}),
+        chars: patch.chars ?? (nextContent !== undefined ? nextContent.length : prev.chars),
+        updatedAt: now,
+      };
+    } else {
+      const nextContent = patch.content ?? patch.delta ?? "";
+      artifacts.push({
+        id: targetId,
+        kind,
+        title,
+        ...(patch.chapterNumber !== undefined ? { chapterNumber: patch.chapterNumber } : {}),
+        state: patch.state ?? "generating",
+        content: nextContent,
+        ...(patch.beforeContent !== undefined ? { beforeContent: patch.beforeContent } : {}),
+        ...(patch.afterContent !== undefined ? { afterContent: patch.afterContent } : {}),
+        chars: patch.chars ?? nextContent.length,
+        updatedAt: now,
+      });
+    }
+    return {
+      preview: {
+        ...current,
+        ...(patch.phase ? { phase: patch.phase } : {}),
+        artifacts,
+        updatedAt: now,
+        lastActivityAt: now,
+      },
+    };
+  }),
+  clearPreview: () => {
+    previewAbortController?.abort();
+    previewAbortController = null;
+    previewRequestSeq += 1;
+    set({ preview: null, previewError: null, previewLoading: false });
+  },
   setActionError: (message) => set({ actionError: message }),
 }));

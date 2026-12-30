@@ -296,7 +296,15 @@ ${chapterContent}`;
     const wordCount = options?.lengthSpec
       ? countChapterLength(output.revisedContent, options.lengthSpec.countingMode)
       : output.wordCount;
-    return { ...output, wordCount, tokenUsage: response.usage };
+    return {
+      ...output,
+      wordCount,
+      tokenUsage: {
+        promptTokens: response.usage.promptTokens ?? 0,
+        completionTokens: response.usage.completionTokens ?? 0,
+        totalTokens: response.usage.totalTokens ?? ((response.usage.promptTokens ?? 0) + (response.usage.completionTokens ?? 0)),
+      },
+    };
   }
 
   private parseOutput(

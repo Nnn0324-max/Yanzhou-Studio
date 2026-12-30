@@ -1,6 +1,7 @@
 export type BookStatus = "active" | "paused" | "outlining" | "completed" | "dropped";
 
 export const BOOK_SSE_REFRESH_DEBOUNCE_MS = 80;
+export const CHAPTERS_PAGE_SIZE = 50;
 
 export interface BookSettingsSnapshot {
   readonly chapterWordCount: number;
@@ -130,5 +131,45 @@ export function describeBatchApproveResult(result: BatchApproveResult): Feedback
         ? `已通过 ${approvedCount} 章，${failed.length} 章失败`
         : `${failed.length} 章通过失败`,
     detail: reasons,
+  };
+}
+
+/** Filters chapter list by chapter number or title substring. */
+export function filterChapters<T extends { readonly number: number; readonly title: string }>(
+  chapters: ReadonlyArray<T>,
+  query: string,
+): ReadonlyArray<T> {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return chapters;
+  return chapters.filter(
+    (ch) =>
+      String(ch.number).includes(needle)
+      || (ch.title ?? "").toLowerCase().includes(needle),
+  );
+}
+
+/** Slices a chapter list to one page and returns clamped pagination bounds. */
+export function paginateChapters<T>(
+  chapters: ReadonlyArray<T>,
+  page: number,
+  pageSize: number = CHAPTERS_PAGE_SIZE,
+): {
+  readonly items: ReadonlyArray<T>;
+  readonly page: number;
+  readonly totalPages: number;
+  readonly startIndex: number;
+  readonly endIndex: number;
+} {
+  const safeSize = Math.max(1, Math.floor(pageSize));
+  const totalPages = Math.max(1, Math.ceil(chapters.length / safeSize));
+  const safePage = Math.min(totalPages, Math.max(1, Math.floor(page) || 1));
+  const startIndex = (safePage - 1) * safeSize;
+  const endIndex = Math.min(chapters.length, startIndex + safeSize);
+  return {
+    items: chapters.slice(startIndex, endIndex),
+    page: safePage,
+    totalPages,
+    startIndex,
+    endIndex,
   };
 }

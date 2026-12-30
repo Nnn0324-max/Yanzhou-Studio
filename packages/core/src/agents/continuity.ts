@@ -659,7 +659,14 @@ ${chapterContent}`;
       : await this.chat(chatMessages, chatOptions);
 
     const result = this.parseAuditResult(response.content, resolvedLanguage);
-    return { ...result, tokenUsage: response.usage };
+    return {
+      ...result,
+      tokenUsage: {
+        promptTokens: response.usage.promptTokens ?? 0,
+        completionTokens: response.usage.completionTokens ?? 0,
+        totalTokens: response.usage.totalTokens ?? ((response.usage.promptTokens ?? 0) + (response.usage.completionTokens ?? 0)),
+      },
+    };
   }
 
   private parseAuditResult(content: string, language: PromptLanguage): AuditResult {

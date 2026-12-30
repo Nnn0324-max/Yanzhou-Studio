@@ -25,6 +25,7 @@ import { isLlmStubEnabled, stubChatCompletion } from "./llm-stub.js";
 export interface WorkerAgentOptions {
   readonly temperature?: number;
   readonly maxTokens?: number;
+  readonly reasoningEffort?: string;
   readonly webSearch?: boolean;
   readonly onStreamProgress?: OnStreamProgress;
   readonly onTextDelta?: (text: string) => void;
@@ -81,7 +82,7 @@ function assistantMessage(
   stopReason: AssistantMessage["stopReason"],
   errorMessage?: string,
 ): AssistantMessage {
-  return {
+  const message: AssistantMessage = {
     role: "assistant",
     content: content ? [{ type: "text", text: content }] : [],
     api: model.api,
@@ -89,11 +90,14 @@ function assistantMessage(
     model: model.id,
     usage: response?.usage
       ? {
-          input: response.usage.promptTokens,
-          output: response.usage.completionTokens,
+          input: response.usage.promptTokens ?? 0,
+          output: response.usage.completionTokens ?? 0,
           cacheRead: 0,
           cacheWrite: 0,
-          totalTokens: response.usage.totalTokens,
+          totalTokens: response.usage.totalTokens
+            ?? (response.usage.promptTokens !== undefined && response.usage.completionTokens !== undefined
+              ? response.usage.promptTokens + response.usage.completionTokens
+              : 0),
           cost: { ...EMPTY_COST, total: 0 },
         }
       : emptyUsage(),
@@ -101,6 +105,14 @@ function assistantMessage(
     ...(errorMessage ? { errorMessage } : {}),
     timestamp: Date.now(),
   };
+  if (response) {
+    (message as unknown as Record<string, unknown>).workerResponseMeta = {
+      stopReason: response.stopReason,
+      truncated: response.truncated,
+      usage: response.usage,
+    };
+  }
+  return message;
 }
 
 function localStopStream(model: Model<Api>) {
@@ -194,6 +206,7 @@ function providerWorkerStream(
         const response = await chatCompletion(client, model.id, contextMessages(context), {
           ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+          ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
           ...(options.webSearch !== undefined ? { webSearch: options.webSearch } : {}),
           ...(options.onStreamProgress ? { onStreamProgress: options.onStreamProgress } : {}),
           onTextDelta: emitDelta,
@@ -203,8 +216,21 @@ function providerWorkerStream(
           streamedText = response.content;
           stream.push({ type: "text_end", contentIndex: 0, content: response.content, partial: partial() });
         }
-        const message = assistantMessage(model, response.content, response, "stop");
-        stream.push({ type: "done", reason: "stop", message });
+        const isTruncated = response.truncated === true || response.stopReason === "length" || response.stopReason === "max_tokens";
+        const isCancelled = response.stopReason === "cancelled";
+        const stopReason: AssistantMessage["stopReason"] = isCancelled ? "aborted" : isTruncated ? "length" : "stop";
+        const message = assistantMessage(
+          model,
+          response.content,
+          response,
+          stopReason,
+          isCancelled ? "已取消本机 Agent 调用。" : undefined,
+        );
+        if (isCancelled) {
+          stream.push({ type: "error", reason: "aborted", error: message });
+        } else {
+          stream.push({ type: "done", reason: isTruncated ? "length" : "stop", message });
+        }
         stream.end(message);
       } catch (error) {
         onFailure(error);
@@ -280,16 +306,29 @@ export async function runWorkerAgent(
     if (final.stopReason === "error" || final.stopReason === "aborted") {
       throw new Error(final.errorMessage ?? `Worker Agent stopped: ${final.stopReason}`);
     }
+    const meta = (final as unknown as {
+      readonly workerResponseMeta?: {
+        readonly stopReason?: string;
+        readonly truncated?: boolean;
+        readonly usage?: LLMResponse["usage"];
+      };
+    }).workerResponseMeta;
+    const usage = meta?.usage ?? {
+      promptTokens: final.usage.input,
+      completionTokens: final.usage.output,
+      totalTokens: final.usage.totalTokens,
+      source: "unknown" as const,
+    };
+    const truncated = meta?.truncated === true || final.stopReason === "length";
+    const stopReason = meta?.stopReason ?? (final.stopReason === "length" ? "length" : undefined);
     return {
       content: final.content
         .filter((part): part is Extract<(typeof final.content)[number], { type: "text" }> => part.type === "text")
         .map((part) => part.text)
         .join(""),
-      usage: {
-        promptTokens: final.usage.input,
-        completionTokens: final.usage.output,
-        totalTokens: final.usage.totalTokens,
-      },
+      usage,
+      ...(stopReason ? { stopReason } : {}),
+      ...(truncated ? { truncated: true } : {}),
     };
   } finally {
     options.signal?.removeEventListener("abort", abortAgent);
@@ -337,6 +376,11 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
       };
     },
   };
+  const isLocalAgent = model.provider === "local-agent" || model.baseUrl === "local-agent://current";
+  const trimmedEffort = options.reasoningEffort?.trim().toLowerCase();
+  const mappedReasoning = trimmedEffort && trimmedEffort !== "auto" && trimmedEffort !== "default"
+    ? (!isLocalAgent && trimmedEffort === "max" ? "xhigh" : trimmedEffort)
+    : undefined;
   const agent = new Agent({
     initialState: { model, systemPrompt, tools: [tool], messages: [] },
     toolExecution: "sequential",
@@ -346,6 +390,7 @@ export async function runWorkerAgentTool<TParameters extends TSchema>(
           ...streamOptions,
           ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
           ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
+          ...(mappedReasoning ? { reasoning: mappedReasoning as SimpleStreamOptions["reasoning"] } : {}),
           signal: combineSignals(streamOptions?.signal, options.signal),
         }),
     getApiKey: () => client._apiKey,

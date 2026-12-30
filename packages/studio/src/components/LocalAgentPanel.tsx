@@ -11,32 +11,65 @@ import {
 } from "lucide-react";
 import { fetchJson, invalidateApiPaths, postApi } from "../hooks/use-api";
 import { tr } from "../lib/app-language";
+import { useServiceStore } from "../store/service";
+import { ModelStatusBar } from "./ModelStatusBar";
 
 export const LOCAL_AGENT_SERVICE_ID = "local-agent";
 
-export type LocalAgentMode = "cli" | "acp";
+export type LocalAgentMode = "cli" | "acp" | "app-server";
+
+export interface LocalAgentKernelCapabilities {
+  readonly streaming?: string;
+  readonly streamingMode?: string;
+  readonly sessionReuseMode?: string;
+  readonly source?: string;
+  readonly supportsStreaming?: boolean;
+  readonly supportsUsage?: boolean;
+  readonly supportsQuota?: boolean;
+  readonly supportsReasoningEffort?: boolean;
+  readonly supportsSessionReuse?: boolean;
+  readonly supportsCancel?: boolean;
+  readonly supportsCancellation?: boolean;
+  readonly supportsModelSelection?: boolean;
+  readonly supportsContextWindow?: boolean;
+  readonly supportsContextUsage?: boolean;
+  readonly reasoningEffort?: { readonly supported: boolean; readonly options?: ReadonlyArray<string>; readonly note?: string };
+  readonly usage?: string;
+  readonly quota?: string;
+}
 
 export interface LocalAgentKernel {
   readonly id: string;
   readonly label: string;
   readonly available: boolean;
   readonly command?: string;
+  readonly version?: string;
   readonly modes?: ReadonlyArray<string>;
   readonly supportsModel?: boolean;
   readonly models?: ReadonlyArray<string>;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningDefault?: string;
   readonly note?: string;
   readonly recommended?: boolean;
   readonly recommendedMode?: string;
+  readonly streaming?: string;
+  readonly usage?: string;
+  readonly quota?: string;
+  readonly reasoningEffort?: { readonly supported: boolean; readonly options?: ReadonlyArray<string>; readonly note?: string };
+  readonly capabilities?: LocalAgentKernelCapabilities;
 }
 
 export interface LocalAgentStatusInfo {
   readonly configured: boolean;
   readonly mode?: string;
+  readonly activeMode?: string;
   readonly preset?: string;
   readonly label?: string;
   readonly command?: string;
+  readonly version?: string;
   readonly model?: string;
   readonly available?: boolean;
+  readonly capabilities?: LocalAgentKernelCapabilities;
 }
 
 export interface LocalAgentInfo {
@@ -60,7 +93,7 @@ export interface LocalAgentTestResult {
   readonly error?: string;
 }
 
-export type LocalAgentBusy = null | "refresh" | "activate" | "test" | "custom" | `enable:${string}`;
+export type LocalAgentBusy = null | "refresh" | "activate" | "test" | "custom" | "mode" | `enable:${string}`;
 
 export interface LocalAgentMessage {
   readonly kind: "ok" | "error" | "info";
@@ -71,20 +104,21 @@ export interface LocalAgentMessage {
 export function resolveKernelMode(kernel: Pick<LocalAgentKernel, "modes" | "recommendedMode">): LocalAgentMode {
   const modes = kernel.modes ?? [];
   const recommended = kernel.recommendedMode;
-  if (recommended === "cli" || recommended === "acp") {
+  if (recommended === "cli" || recommended === "acp" || recommended === "app-server") {
     if (modes.length === 0 || modes.includes(recommended)) return recommended;
   }
+  if (modes.includes("app-server")) return "app-server";
   if (modes.includes("cli")) return "cli";
   if (modes.includes("acp")) return "acp";
   return "cli";
 }
 
 /** PUT /local-agent：启用内置内核并设为当前默认模型（activate 默认 true）。 */
-export function buildLocalAgentEnablePayload(kernel: LocalAgentKernel, model?: string) {
+export function buildLocalAgentEnablePayload(kernel: LocalAgentKernel, model?: string, modeOverride?: LocalAgentMode) {
   const trimmed = model?.trim() ?? "";
   return {
     preset: kernel.id,
-    mode: resolveKernelMode(kernel),
+    mode: modeOverride ?? resolveKernelMode(kernel),
     activate: true as const,
     ...(trimmed ? { model: trimmed } : {}),
   };
@@ -107,6 +141,60 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface CapabilityBadge {
+  readonly key: string;
+  readonly label: string;
+  readonly supported: boolean | null;
+  readonly title?: string;
+}
+
+function buildCapabilityBadges(
+  status: LocalAgentStatusInfo,
+  activeKernel: LocalAgentKernel | undefined,
+): CapabilityBadge[] {
+  const caps = status.capabilities ?? activeKernel?.capabilities;
+  const streamingRaw = caps?.streamingMode ?? caps?.streaming ?? activeKernel?.streaming;
+  const usageRaw = caps?.usage ?? activeKernel?.usage;
+  const quotaRaw = caps?.quota ?? activeKernel?.quota;
+  const reasoningObj = caps?.reasoningEffort ?? activeKernel?.reasoningEffort;
+
+  const streaming = typeof caps?.supportsStreaming === "boolean"
+    ? caps.supportsStreaming
+    : streamingRaw ? streamingRaw === "delta" || streamingRaw === "message" : null;
+  const usage = typeof caps?.supportsUsage === "boolean"
+    ? caps.supportsUsage
+    : usageRaw ? usageRaw === "kernel" || usageRaw === "actual" : null;
+  const quota = typeof caps?.supportsQuota === "boolean"
+    ? caps.supportsQuota
+    : quotaRaw ? quotaRaw === "kernel" : null;
+  const reasoning = typeof caps?.supportsReasoningEffort === "boolean"
+    ? caps.supportsReasoningEffort
+    : reasoningObj !== undefined ? Boolean(reasoningObj.supported) : null;
+  const sessionReuse = typeof caps?.supportsSessionReuse === "boolean"
+    ? caps.supportsSessionReuse
+    : caps?.sessionReuseMode ? caps.sessionReuseMode !== "none" : null;
+  const cancel = typeof caps?.supportsCancellation === "boolean"
+    ? caps.supportsCancellation
+    : typeof caps?.supportsCancel === "boolean" ? caps.supportsCancel : null;
+  const modelSel = typeof caps?.supportsModelSelection === "boolean"
+    ? caps.supportsModelSelection
+    : activeKernel?.supportsModel !== undefined ? activeKernel.supportsModel : null;
+  const ctxWindow = typeof caps?.supportsContextUsage === "boolean"
+    ? caps.supportsContextUsage
+    : typeof caps?.supportsContextWindow === "boolean" ? caps.supportsContextWindow : null;
+
+  return [
+    { key: "streaming", label: tr("流式输出", "Streaming"), supported: streaming, title: streamingRaw },
+    { key: "usage", label: tr("用量统计", "Usage"), supported: usage, title: usageRaw },
+    { key: "quota", label: tr("实时额度", "Quota"), supported: quota, title: quotaRaw },
+    { key: "reasoning", label: tr("思考强度", "Reasoning"), supported: reasoning, title: reasoningObj?.note },
+    { key: "reuse", label: tr("连接复用", "Session reuse"), supported: sessionReuse, title: caps?.sessionReuseMode },
+    { key: "cancel", label: tr("安全取消", "Cancel"), supported: cancel },
+    { key: "model", label: tr("模型选择", "Model select"), supported: modelSel },
+    { key: "context", label: tr("上下文窗口", "Context window"), supported: ctxWindow },
+  ];
+}
+
 export interface LocalAgentPanelViewProps {
   readonly info: LocalAgentInfo;
   readonly variant?: "compact" | "detailed";
@@ -114,13 +202,17 @@ export interface LocalAgentPanelViewProps {
   readonly message: LocalAgentMessage | null;
   readonly customMode: LocalAgentMode;
   readonly selectedModels: Readonly<Record<string, string>>;
+  readonly selectedModes?: Readonly<Record<string, LocalAgentMode>>;
   readonly onRefresh: () => void;
   readonly onActivate: () => void;
   readonly onTest: () => void;
   readonly onChooseCustom: () => void;
   readonly onEnableKernel: (kernel: LocalAgentKernel) => void;
+  readonly onSwitchActiveMode?: (mode: LocalAgentMode) => void;
   readonly onCustomModeChange: (mode: LocalAgentMode) => void;
   readonly onModelChange: (kernelId: string, model: string) => void;
+  readonly onModeChange?: (kernelId: string, mode: LocalAgentMode) => void;
+  readonly statusSummarySlot?: React.ReactNode;
 }
 
 /** 纯展示层：不发起请求，便于用 renderToStaticMarkup 做组件测试。 */
@@ -131,19 +223,27 @@ export function LocalAgentPanelView({
   message,
   customMode,
   selectedModels,
+  selectedModes = {},
   onRefresh,
   onActivate,
   onTest,
   onChooseCustom,
   onEnableKernel,
+  onSwitchActiveMode,
   onCustomModeChange,
   onModelChange,
+  onModeChange,
+  statusSummarySlot,
 }: LocalAgentPanelViewProps) {
   const { status, kernels, active } = info;
   const busyAny = busy !== null;
   const configuredAndAvailable = Boolean(status.configured && status.available !== false);
   const kernelList = kernels.filter((kernel) => kernel.id !== "custom");
   const customKernel = kernels.find((kernel) => kernel.id === "custom");
+  const activeKernel = kernelList.find((kernel) => kernel.id === status.preset);
+  const currentMode = (status.activeMode ?? status.mode ?? "") as string;
+  const activeModes = activeKernel?.modes ?? [];
+  const capBadges = status.configured ? buildCapabilityBadges(status, activeKernel) : [];
 
   return (
     <section
@@ -187,7 +287,7 @@ export function LocalAgentPanelView({
       </header>
 
       {/* Current default model + current kernel status */}
-      <div className="rounded-lg border border-border/40 bg-background/60 px-3.5 py-3 space-y-2">
+      <div className="rounded-lg border border-border/40 bg-background/60 px-3.5 py-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span data-testid="local-agent-default-model" className="text-xs font-medium text-foreground">
             {active
@@ -213,12 +313,12 @@ export function LocalAgentPanelView({
             </button>
           )}
         </div>
-        <div className="grid gap-1 text-[11px] leading-5 text-muted-foreground sm:grid-cols-2">
+        <div className="grid gap-1.5 text-[11px] leading-5 text-muted-foreground sm:grid-cols-2">
           <div>
             {tr("当前内核", "Kernel")}：
             <span className="text-foreground">
               {status.configured
-                ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${status.mode ? ` · ${status.mode.toUpperCase()}` : ""}`
+                ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${currentMode ? ` · ${currentMode}` : ""}${status.version ? ` (${status.version})` : ""}`
                 : tr("未配置", "Not configured")}
             </span>
           </div>
@@ -226,10 +326,27 @@ export function LocalAgentPanelView({
             {tr("当前模型", "Model")}：
             <span className="text-foreground">
               {status.configured
-                ? (status.model?.trim() || tr("自动（内核默认）", "Auto (kernel default)"))
+                ? (status.model?.trim() && status.model !== "auto" ? status.model : tr("自动（内核默认）", "Auto (kernel default)"))
                 : "—"}
             </span>
           </div>
+          {status.configured && activeModes.length > 1 && onSwitchActiveMode && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:col-span-2">
+              <span>{tr("运行模式", "Run mode")}：</span>
+              <select
+                data-testid="local-agent-active-mode"
+                aria-label={tr("运行模式", "Run mode")}
+                value={currentMode || resolveKernelMode(activeKernel!)}
+                onChange={(event) => onSwitchActiveMode(event.target.value as LocalAgentMode)}
+                disabled={busyAny}
+                className="rounded-md border border-border/60 bg-background px-2 py-1 text-[11px] text-foreground disabled:opacity-50"
+              >
+                {activeModes.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </div>
+          )}
           {status.command && (
             <div className="break-all font-mono text-muted-foreground/70 sm:col-span-2">{status.command}</div>
           )}
@@ -243,6 +360,30 @@ export function LocalAgentPanelView({
             </div>
           )}
         </div>
+
+        {/* 8 real capability badges */}
+        {capBadges.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="local-agent-capabilities">
+            {capBadges.map((badge) => (
+              <span
+                key={badge.key}
+                title={badge.title ?? (badge.supported === true ? "支持" : badge.supported === false ? "不支持" : "未知")}
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                  badge.supported === true
+                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                    : badge.supported === false
+                      ? "border-border/50 bg-muted/40 text-muted-foreground/60"
+                      : "border-dashed border-border/60 bg-transparent text-muted-foreground/75"
+                }`}
+              >
+                <span className={`inline-block h-1.5 w-1.5 rounded-full ${badge.supported === true ? "bg-emerald-500" : badge.supported === false ? "bg-muted-foreground/30" : "bg-amber-500/60"}`} />
+                {badge.label}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {statusSummarySlot}
       </div>
 
       {/* Actions */}
@@ -257,18 +398,21 @@ export function LocalAgentPanelView({
           {busy === "test" ? <Loader2 size={12} className="animate-spin" /> : <PlugZap size={13} />}
           {tr("测试连接", "Test connection")}
         </button>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <select
-            data-testid="local-agent-custom-mode"
-            aria-label={tr("自定义程序调用方式", "Custom program mode")}
-            value={customMode}
-            onChange={(event) => onCustomModeChange(event.target.value === "acp" ? "acp" : "cli")}
-            disabled={busyAny}
-            className="rounded-lg border border-border/60 bg-background px-2 py-2 text-xs disabled:opacity-50"
-          >
-            <option value="cli">{tr("命令行 (cli)", "CLI")}</option>
-            <option value="acp">ACP</option>
-          </select>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <span className="shrink-0">{tr("自定义模式：", "Custom mode:")}</span>
+            <select
+              data-testid="local-agent-custom-mode"
+              aria-label={tr("自定义程序调用方式", "Custom program mode")}
+              value={customMode}
+              onChange={(event) => onCustomModeChange(event.target.value === "acp" ? "acp" : "cli")}
+              disabled={busyAny}
+              className="rounded-lg border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground disabled:opacity-50"
+            >
+              <option value="cli">{tr("命令行 (cli)", "CLI")}</option>
+              <option value="acp">ACP</option>
+            </select>
+          </label>
           <button
             type="button"
             data-testid="local-agent-custom"
@@ -319,10 +463,15 @@ export function LocalAgentPanelView({
               );
               const enableBusy = busy === `enable:${kernel.id}`;
               const models = kernel.models ?? [];
-              // 已启用内核的模型以下拉为准：未手动选择时回显服务端保存的当前模型，
-              // 而不是永远显示“自动模型”。
-              const selectedModel = selectedModels[kernel.id] ?? (current ? (status.model ?? "") : "");
-              const modelDirty = current && (selectedModels[kernel.id] ?? (status.model ?? "")) !== (status.model ?? "");
+              const modes = kernel.modes ?? [];
+              const allowModelSelection = kernel.capabilities?.supportsModelSelection ?? (kernel.supportsModel !== false);
+              const savedModel = current ? (status.model ?? "") : "";
+              const selectedModel = selectedModels[kernel.id] ?? savedModel;
+              const selectedMode = selectedModes[kernel.id] ?? (current && currentMode ? (currentMode as LocalAgentMode) : resolveKernelMode(kernel));
+              const modelDirty = current && selectedModel !== savedModel;
+              const modeDirty = current && currentMode !== "" && selectedMode !== currentMode;
+              const isDirty = modelDirty || modeDirty;
+              const modelInList = selectedModel === "" || models.includes(selectedModel);
               return (
                 <div
                   key={kernel.id}
@@ -336,6 +485,9 @@ export function LocalAgentPanelView({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-foreground">{kernel.label}</span>
+                      {kernel.version && (
+                        <span className="rounded bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground">{kernel.version}</span>
+                      )}
                       {kernel.recommended && kernel.available && (
                         <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
                           {tr("推荐", "Recommended")}
@@ -353,31 +505,63 @@ export function LocalAgentPanelView({
                     </div>
                     {kernel.available && (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {models.length > 0 && kernel.supportsModel !== false && (
+                        {modes.length > 1 && onModeChange && (
                           <select
-                            data-testid={`local-agent-model-${kernel.id}`}
-                            aria-label={tr(`${kernel.label} 模型`, `${kernel.label} model`)}
-                            value={selectedModel}
-                            onChange={(event) => onModelChange(kernel.id, event.target.value)}
+                            data-testid={`local-agent-mode-${kernel.id}`}
+                            aria-label={tr(`${kernel.label} 运行模式`, `${kernel.label} mode`)}
+                            value={selectedMode}
+                            onChange={(event) => onModeChange(kernel.id, event.target.value as LocalAgentMode)}
                             disabled={busyAny}
-                            className="max-w-[180px] rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] disabled:opacity-50"
+                            className="rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] disabled:opacity-50"
                           >
-                            <option value="">{tr("自动模型", "Auto model")}</option>
-                            {models.map((model) => (
-                              <option key={model} value={model}>{model}</option>
+                            {modes.map((m) => (
+                              <option key={m} value={m}>{m}</option>
                             ))}
                           </select>
+                        )}
+                        {allowModelSelection && (
+                          <>
+                            {models.length > 0 && (
+                              <select
+                                data-testid={`local-agent-model-${kernel.id}`}
+                                aria-label={tr(`${kernel.label} 模型`, `${kernel.label} model`)}
+                                value={modelInList ? selectedModel : "__custom__"}
+                                onChange={(event) => {
+                                  const v = event.target.value;
+                                  if (v !== "__custom__") onModelChange(kernel.id, v);
+                                }}
+                                disabled={busyAny}
+                                className="max-w-[180px] rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] disabled:opacity-50"
+                              >
+                                <option value="">{tr("自动（内核默认）", "Auto (kernel default)")}</option>
+                                {models.map((model) => (
+                                  <option key={model} value={model}>{model}</option>
+                                ))}
+                                {!modelInList && <option value="__custom__">{selectedModel}</option>}
+                              </select>
+                            )}
+                            <input
+                              type="text"
+                              data-testid={models.length > 0 ? `local-agent-model-input-${kernel.id}` : `local-agent-model-${kernel.id}`}
+                              aria-label={tr(`${kernel.label} 自定义模型名`, `${kernel.label} custom model`)}
+                              value={selectedModel}
+                              onChange={(event) => onModelChange(kernel.id, event.target.value)}
+                              placeholder={models.length > 0 ? tr("或输入模型 ID", "Or type model ID") : tr("自动（可填模型 ID）", "Auto (or model ID)")}
+                              disabled={busyAny}
+                              className="w-[140px] rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] placeholder:text-muted-foreground/50 disabled:opacity-50"
+                            />
+                          </>
                         )}
                         <button
                           type="button"
                           data-testid={`local-agent-enable-${kernel.id}`}
                           onClick={() => onEnableKernel(kernel)}
-                          disabled={busyAny || (current && !modelDirty)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
+                          disabled={busyAny || (current && !isDirty)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
                         >
                           {enableBusy ? <Loader2 size={12} className="animate-spin" /> : <Power size={12} />}
                           {current
-                            ? (modelDirty ? tr("应用模型", "Apply model") : tr("已启用", "Enabled"))
+                            ? (isDirty ? tr("应用变更", "Apply") : tr("已启用", "Enabled"))
                             : tr("启用", "Enable")}
                         </button>
                       </div>
@@ -387,9 +571,9 @@ export function LocalAgentPanelView({
                     <p className="mt-1 text-[11px] leading-5 text-muted-foreground/80">{kernel.note}</p>
                   )}
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground/60">
-                    {kernel.modes && kernel.modes.length > 0 && (
+                    {modes.length > 0 && (
                       <span>
-                        {tr("支持模式", "Modes")}：{kernel.modes.join(" / ")}
+                        {tr("支持模式", "Modes")}：{modes.join(" / ")}
                         {kernel.recommendedMode ? `（${tr("推荐", "recommended")} ${kernel.recommendedMode}）` : ""}
                       </span>
                     )}
@@ -466,6 +650,7 @@ export function LocalAgentPanel({
   const [message, setMessage] = useState<LocalAgentMessage | null>(null);
   const [customMode, setCustomMode] = useState<LocalAgentMode>("cli");
   const [selectedModels, setSelectedModels] = useState<Record<string, string>>({});
+  const [selectedModes, setSelectedModes] = useState<Record<string, LocalAgentMode>>({});
   const aliveRef = useRef(true);
 
   const load = useCallback(async (showError: boolean) => {
@@ -495,9 +680,16 @@ export function LocalAgentPanel({
       "/api/v1/project/default-model",
       "/api/v1/services",
       "/api/v1/services/config",
+      "/api/v1/services/models",
+      "/api/v1/services/models/custom",
       "/api/v1/local-agent",
       "/api/v1/model-status",
     ]);
+    // 同步刷新全局模型服务 store，确保常驻保活的 ChatPage 立刻感知新启用的本机内核与模型列表。
+    const svc = useServiceStore.getState();
+    void svc.refreshServices();
+    void svc.fetchBankModels();
+    void svc.fetchCustomModels();
     onChanged?.();
   };
 
@@ -507,7 +699,7 @@ export function LocalAgentPanel({
     try {
       await load(true);
     } finally {
-      setBusy(null);
+      if (aliveRef.current) setBusy(null);
     }
   };
 
@@ -515,11 +707,13 @@ export function LocalAgentPanel({
     setBusy(`enable:${kernel.id}`);
     setMessage(null);
     try {
+      const modeOverride = selectedModes[kernel.id];
       const result = await fetchJson<LocalAgentConfigureResult>("/local-agent", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildLocalAgentEnablePayload(kernel, selectedModels[kernel.id])),
+        body: JSON.stringify(buildLocalAgentEnablePayload(kernel, selectedModels[kernel.id], modeOverride)),
       });
+      if (!aliveRef.current) return;
       if (result.configured === false) {
         setMessage({
           kind: "info",
@@ -534,9 +728,37 @@ export function LocalAgentPanel({
       }
       await load(false);
     } catch (error) {
-      setMessage({ kind: "error", text: errorMessage(error) });
+      if (aliveRef.current) setMessage({ kind: "error", text: errorMessage(error) });
     } finally {
-      setBusy(null);
+      if (aliveRef.current) setBusy(null);
+    }
+  };
+
+  const switchActiveMode = async (mode: LocalAgentMode) => {
+    if (state.kind !== "ready" || !state.info.status.preset) return;
+    const preset = state.info.status.preset;
+    const kernel = state.info.kernels.find((item) => item.id === preset);
+    if (!kernel) return;
+    setBusy("mode");
+    setMessage(null);
+    try {
+      await fetchJson<LocalAgentConfigureResult>("/local-agent", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildLocalAgentEnablePayload(kernel, state.info.status.model, mode)),
+      });
+      if (!aliveRef.current) return;
+      setSelectedModes((prev) => ({ ...prev, [preset]: mode }));
+      setMessage({
+        kind: "ok",
+        text: tr(`运行模式已切换为 ${mode}。`, `Run mode switched to ${mode}.`),
+      });
+      notifyChanged();
+      await load(false);
+    } catch (error) {
+      if (aliveRef.current) setMessage({ kind: "error", text: errorMessage(error) });
+    } finally {
+      if (aliveRef.current) setBusy(null);
     }
   };
 
@@ -545,6 +767,7 @@ export function LocalAgentPanel({
     setMessage(null);
     try {
       await postApi<{ readonly ok: boolean; readonly status?: LocalAgentStatusInfo }>("/local-agent/activate", {});
+      if (!aliveRef.current) return;
       setMessage({
         kind: "ok",
         text: tr("已将本机 Agent 内核设为当前默认模型。", "The local agent kernel is now the current default model."),
@@ -552,9 +775,9 @@ export function LocalAgentPanel({
       notifyChanged();
       await load(false);
     } catch (error) {
-      setMessage({ kind: "error", text: errorMessage(error) });
+      if (aliveRef.current) setMessage({ kind: "error", text: errorMessage(error) });
     } finally {
-      setBusy(null);
+      if (aliveRef.current) setBusy(null);
     }
   };
 
@@ -562,7 +785,13 @@ export function LocalAgentPanel({
     setBusy("test");
     setMessage(null);
     try {
-      const result = await postApi<LocalAgentTestResult>("/local-agent/test", {});
+      // 非破坏性测试：不修改当前默认模型或配置状态，也不触发全局状态失效。
+      const result = await fetchJson<LocalAgentTestResult>("/local-agent/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (!aliveRef.current) return;
       if (result.ok) {
         const text = result.text?.trim();
         setMessage({
@@ -575,9 +804,9 @@ export function LocalAgentPanel({
         setMessage({ kind: "error", text: result.error ?? tr("测试失败。", "Test failed.") });
       }
     } catch (error) {
-      setMessage({ kind: "error", text: errorMessage(error) });
+      if (aliveRef.current) setMessage({ kind: "error", text: errorMessage(error) });
     } finally {
-      setBusy(null);
+      if (aliveRef.current) setBusy(null);
     }
   };
 
@@ -590,6 +819,7 @@ export function LocalAgentPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildCustomProgramPayload(customMode)),
       });
+      if (!aliveRef.current) return;
       if (result.configured === false) {
         setMessage({
           kind: "info",
@@ -604,9 +834,9 @@ export function LocalAgentPanel({
       }
       await load(false);
     } catch (error) {
-      setMessage({ kind: "error", text: errorMessage(error) });
+      if (aliveRef.current) setMessage({ kind: "error", text: errorMessage(error) });
     } finally {
-      setBusy(null);
+      if (aliveRef.current) setBusy(null);
     }
   };
 
@@ -623,14 +853,30 @@ export function LocalAgentPanel({
       message={message}
       customMode={customMode}
       selectedModels={selectedModels}
+      selectedModes={selectedModes}
       onRefresh={() => void refresh()}
       onActivate={() => void activate()}
       onTest={() => void testConnection()}
       onChooseCustom={() => void chooseCustomProgram()}
       onEnableKernel={(kernel) => void enableKernel(kernel)}
+      onSwitchActiveMode={(mode) => void switchActiveMode(mode)}
       onCustomModeChange={setCustomMode}
       onModelChange={(kernelId, model) =>
         setSelectedModels((prev) => ({ ...prev, [kernelId]: model }))
+      }
+      onModeChange={(kernelId, mode) =>
+        setSelectedModes((prev) => ({ ...prev, [kernelId]: mode }))
+      }
+      statusSummarySlot={
+        state.info.active ? (
+          <ModelStatusBar
+            service={LOCAL_AGENT_SERVICE_ID}
+            model={state.info.status.model || null}
+            showReasoningSelector={false}
+            compact
+            className="mt-1"
+          />
+        ) : null
       }
     />
   );

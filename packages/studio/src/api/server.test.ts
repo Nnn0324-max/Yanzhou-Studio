@@ -750,8 +750,8 @@ describe("createStudioServer daemon lifecycle", () => {
   });
 
   afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
-    await rm(join(tmpdir(), "inkos-global.env"), { force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }).catch(() => undefined);
+    await rm(join(tmpdir(), "inkos-global.env"), { force: true }).catch(() => undefined);
   });
 
   it("uses the real core bookId validator in the Studio safety mock", async () => {
@@ -2366,10 +2366,13 @@ describe("createStudioServer daemon lifecycle", () => {
     });
     vi.stubGlobal("fetch", fetchMock as unknown as typeof fetch);
 
+    loadSecretsMock.mockResolvedValue({
+      services: { "custom:Switcher": { apiKey: "sk-shared-tail" } },
+    });
     const { createStudioServer } = await import("./server.js");
     const app = createStudioServer(cloneProjectConfig() as never, root);
 
-    const first = await app.request("http://localhost/api/v1/services/custom%3ASwitcher/models?apiKey=sk-shared-tail");
+    const first = await app.request("http://localhost/api/v1/services/custom%3ASwitcher/models");
     expect(first.status).toBe(200);
     await expect(first.json()).resolves.toMatchObject({
       models: [{ id: "model-a", name: "model-a" }],
@@ -2384,7 +2387,7 @@ describe("createStudioServer daemon lifecycle", () => {
       },
     }, null, 2), "utf-8");
 
-    const second = await app.request("http://localhost/api/v1/services/custom%3ASwitcher/models?apiKey=sk-shared-tail");
+    const second = await app.request("http://localhost/api/v1/services/custom%3ASwitcher/models");
     expect(second.status).toBe(200);
     await expect(second.json()).resolves.toMatchObject({
       models: [{ id: "model-b", name: "model-b" }],

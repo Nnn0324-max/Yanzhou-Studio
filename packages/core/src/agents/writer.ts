@@ -358,9 +358,9 @@ export class WriterAgent extends BaseAgent {
 
     // ── Merge into WriteChapterOutput ──
     const tokenUsage: TokenUsage = {
-      promptTokens: creativeUsage.promptTokens + settleUsage.promptTokens,
-      completionTokens: creativeUsage.completionTokens + settleUsage.completionTokens,
-      totalTokens: creativeUsage.totalTokens + settleUsage.totalTokens,
+      promptTokens: (creativeUsage.promptTokens ?? 0) + (settleUsage.promptTokens ?? 0),
+      completionTokens: (creativeUsage.completionTokens ?? 0) + (settleUsage.completionTokens ?? 0),
+      totalTokens: (creativeUsage.totalTokens ?? 0) + (settleUsage.totalTokens ?? 0),
     };
 
     return {
@@ -621,7 +621,11 @@ export class WriterAgent extends BaseAgent {
 
     return {
       settlement: mergedSettlement,
-      usage: response.usage,
+      usage: {
+        promptTokens: response.usage.promptTokens ?? 0,
+        completionTokens: response.usage.completionTokens ?? 0,
+        totalTokens: response.usage.totalTokens ?? ((response.usage.promptTokens ?? 0) + (response.usage.completionTokens ?? 0)),
+      },
     };
   }
 

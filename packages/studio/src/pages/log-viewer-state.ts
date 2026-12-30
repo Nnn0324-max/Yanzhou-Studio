@@ -14,6 +14,8 @@ export const HISTORY_LIMIT = 200;
 export const MAX_RENDERED_ENTRIES = 500;
 /** “加载更早”后可扩展到本地上限；达到后不再继续翻页。 */
 export const MAX_HISTORY_ENTRIES = 2000;
+/** 单次默认 DOM 渲染条数上限；超过时提供“显示更早行”按钮保证流畅滚动。 */
+export const MAX_INITIAL_VISIBLE_ROWS = 300;
 /** 关键词 / 任务 ID 等筛选输入的防抖时长。 */
 export const QUERY_DEBOUNCE_MS = 250;
 
@@ -43,6 +45,7 @@ export interface LogsResponse {
   readonly nextSeq: number;
   readonly truncated: boolean;
   readonly persisted: boolean;
+  readonly instanceId?: string;
   readonly stats?: LogsStats;
 }
 
@@ -155,12 +158,14 @@ export function parseLogsResponse(value: unknown): LogsResponse {
   const statsRecord = record.stats && typeof record.stats === "object"
     ? record.stats as Record<string, unknown>
     : null;
+  const instanceId = optionalString(record, "instanceId");
   return {
     entries,
     total: numeric(record.total, entries.length),
     nextSeq: numeric(record.nextSeq, maxSeq),
     truncated: record.truncated === true,
     persisted: record.persisted === true,
+    ...(instanceId ? { instanceId } : {}),
     ...(statsRecord
       ? {
           stats: {

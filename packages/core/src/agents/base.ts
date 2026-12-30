@@ -17,6 +17,7 @@ export interface AgentContext {
   readonly logger?: Logger;
   readonly onStreamProgress?: OnStreamProgress;
   readonly signal?: AbortSignal;
+  readonly reasoningEffort?: string;
   readonly activatedSkills?: ReadonlyArray<ActivatedSkillGuidance>;
 }
 
@@ -33,10 +34,12 @@ export abstract class BaseAgent {
 
   protected async chat(
     messages: ReadonlyArray<LLMMessage>,
-    options?: { readonly temperature?: number; readonly maxTokens?: number },
+    options?: { readonly temperature?: number; readonly maxTokens?: number; readonly reasoningEffort?: string },
   ): Promise<LLMResponse> {
+    const reasoningEffort = options?.reasoningEffort ?? this.ctx.reasoningEffort;
     return runWorkerAgent(this.ctx.client, this.ctx.model, await this.appendTaskSkillGuidance(messages), {
       ...options,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
       onStreamProgress: this.ctx.onStreamProgress,
       signal: this.ctx.signal,
     });
@@ -45,8 +48,9 @@ export abstract class BaseAgent {
   protected async submitStructured<TParameters extends TSchema>(
     messages: ReadonlyArray<LLMMessage>,
     resultTool: WorkerResultTool<TParameters>,
-    options?: { readonly temperature?: number; readonly maxTokens?: number },
+    options?: { readonly temperature?: number; readonly maxTokens?: number; readonly reasoningEffort?: string },
   ): Promise<Static<TParameters>> {
+    const reasoningEffort = options?.reasoningEffort ?? this.ctx.reasoningEffort;
     return runWorkerAgentTool(
       this.ctx.client,
       this.ctx.model,
@@ -54,6 +58,7 @@ export abstract class BaseAgent {
       resultTool,
       {
         ...options,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         signal: this.ctx.signal,
       },
     );
@@ -89,15 +94,17 @@ export abstract class BaseAgent {
    */
   protected async chatWithSearch(
     messages: ReadonlyArray<LLMMessage>,
-    options?: { readonly temperature?: number; readonly maxTokens?: number },
+    options?: { readonly temperature?: number; readonly maxTokens?: number; readonly reasoningEffort?: string },
   ): Promise<LLMResponse> {
     // OpenAI has native search — use it directly
     if (this.ctx.client.provider === "openai") {
+      const reasoningEffort = options?.reasoningEffort ?? this.ctx.reasoningEffort;
       return runWorkerAgent(this.ctx.client, this.ctx.model, appendActivatedSkillGuidance(
         messages,
         this.ctx.activatedSkills,
       ), {
         ...options,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
         webSearch: true,
         onStreamProgress: this.ctx.onStreamProgress,
         signal: this.ctx.signal,

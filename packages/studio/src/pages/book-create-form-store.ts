@@ -264,7 +264,7 @@ export function areCreationDraftsEqual(
 }
 
 export function isBookCreateRouteHash(hash: string): boolean {
-  const path = String(hash ?? "").replace(/^#\/?/, "").split("?")[0];
+  const path = String(hash ?? "").replace(/^#\/?/, "").split("?")[0]!.replace(/\/+$/, "");
   return path === "book/new" || path === "book/new/form";
 }
 

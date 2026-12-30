@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export type Theme = "light" | "dark";
 
@@ -11,10 +11,6 @@ interface ThemeStorageLike {
 
 export function getTimeBasedThemeForHour(hour: number): Theme {
   return hour >= 6 && hour < 18 ? "light" : "dark";
-}
-
-function getTimeBasedTheme(): Theme {
-  return getTimeBasedThemeForHour(new Date().getHours());
 }
 
 function getThemeStorage(): ThemeStorageLike | null {
@@ -42,6 +38,9 @@ export function resolveThemePreference(params: {
 }
 
 export function useTheme() {
+  const [hasManualTheme, setHasManualTheme] = useState<boolean>(
+    () => readStoredTheme(getThemeStorage()) !== null,
+  );
   const [theme, setThemeState] = useState<Theme>(() =>
     resolveThemePreference({
       hour: new Date().getHours(),
@@ -49,27 +48,35 @@ export function useTheme() {
     }),
   );
 
+  // 仅在未手动指定主题时才启动 60s 定时器跟随昼夜切换。
   useEffect(() => {
+    if (hasManualTheme) return undefined;
     const timer = setInterval(() => {
       const storedTheme = readStoredTheme(getThemeStorage());
+      if (storedTheme !== null) {
+        setHasManualTheme(true);
+        setThemeState(storedTheme);
+        return;
+      }
       setThemeState(resolveThemePreference({
         hour: new Date().getHours(),
-        storedTheme,
+        storedTheme: null,
       }));
-    }, 60000);
+    }, 60_000);
 
     return () => clearInterval(timer);
-  }, []);
+  }, [hasManualTheme]);
 
-  const setTheme = (nextTheme: Theme) => {
+  const setTheme = useCallback((nextTheme: Theme) => {
     const storage = getThemeStorage();
     try {
       storage?.setItem(THEME_STORAGE_KEY, nextTheme);
     } catch {
       // Ignore storage failures and keep the in-memory preference for this session.
     }
+    setHasManualTheme(true);
     setThemeState(nextTheme);
-  };
+  }, []);
 
   return { theme, setTheme };
 }

@@ -107,11 +107,11 @@ async function fingerprintOf(booksDir: string, id: string): Promise<string | nul
   let chaptersStamp = "none";
   try {
     const chaptersStat = await stat(join(bookDir, "chapters"));
-    chaptersStamp = `${chaptersStat.mtimeMs}:${chaptersStat.size}`;
+    chaptersStamp = `${chaptersStat.mtimeMs}:${chaptersStat.ctimeMs}:${chaptersStat.ino}:${chaptersStat.size}`;
   } catch {
     // 没有 chapters 目录：仍可作为空章节作品显示。
   }
-  return `${configStat.mtimeMs}:${configStat.size}:${chaptersStamp}`;
+  return `${configStat.mtimeMs}:${configStat.ctimeMs}:${configStat.ino}:${configStat.size}:${chaptersStamp}`;
 }
 
 async function runWithConcurrency<T, R>(
@@ -181,6 +181,7 @@ export class BookSummaryCache {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code === "ENOENT") {
+        if (generation === this.generation) this.entries.clear();
         return { books: [], errors: [], stats: { total: 0, fromCache: 0, read: 0, durationMs: Date.now() - started } };
       }
       throw error;
@@ -198,6 +199,7 @@ export class BookSummaryCache {
       try {
         const fingerprint = await fingerprintOf(this.booksDir, id);
         if (fingerprint === null) {
+          if (generation === this.generation) this.entries.delete(id);
           return { ok: false, error: { id, error: "无法读取 book.json。" } };
         }
         if (cached && cached.fingerprint === fingerprint) {
@@ -218,6 +220,7 @@ export class BookSummaryCache {
         if (generation === this.generation) this.entries.set(id, { fingerprint, summary: withChapters });
         return { ok: true, summary: withChapters };
       } catch (error) {
+        if (generation === this.generation) this.entries.delete(id);
         return { ok: false, error: { id, error: errorMessage(error) } };
       }
     });

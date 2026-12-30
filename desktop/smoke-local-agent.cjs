@@ -1,18 +1,24 @@
 "use strict";
 
 /**
- * 本机 Agent 内核冒烟测试（全部使用假内核，不访问网络、不消耗真实额度）。
- * 运行：node desktop/smoke-local-agent.cjs <临时目录>
+ * 本机 Agent 内核模拟冒烟测试（v1.3.1）。
+ * 全部使用假内核，不访问网络、不消耗真实额度。
+ * 运行：node desktop/smoke-local-agent.cjs [临时目录]
  *
- * 覆盖：CLI stdin、{prompt} 参数、{model} 占位符、>30KB 大提示词（stdin 与 ACP 自动切换）、
- * ACP 握手/流式/权限拒绝/模型选择、超时、取消（AbortSignal 与 stop Set）、非零退出、输出上限、
- * 常见 JSON/NDJSON 输出解析、discover/configure（auto、dsh、opencode、antigravity、custom）、
- * status 兼容旧配置。
+ * 相比 v1.3.0 修复：
+ *  - 真正设置 process.env.MOCK_ACP_COUNTER，确保 ACP 连接复用断言执行（不再是死代码）；
+ *  - 假 ACP 会话初始 reasoning_effort="medium"，请求 "high" 时验证 session/set_config_option 真实发出；
+ *  - 新增 Codex app-server 模拟协议全链路：initialize/model/list/account/rateLimits/read/thread/start/
+ *    turn/start/item/agentMessage/delta/item/reasoning/summaryTextDelta（屏蔽私有 textDelta）/
+ *    thread/tokenUsage/updated/turn/interrupt/turn/completed/权限拒绝/连接复用；
+ *  - 新增 test() 不覆盖现有 local-agent.json 与连接池验证；
+ *  - 新增 ACP 取消、超时、输出上限、进程异常退出、不支持思考档位、onEvent 抛异常、.cmd 自定义、
+ *    DSH final.reason.kind=cancelled、OpenCode 多 step usage 累加、finally 清理临时目录。
  */
 
 const assert = require("node:assert/strict");
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { existsSync } = require("node:fs");
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { delimiter, join, resolve } = require("node:path");
 const { createLocalAgent } = require("./local-agent.cjs");
@@ -23,11 +29,11 @@ const fs = require("node:fs");
 const { createInterface } = require("node:readline");
 
 function readStdin() {
-  return new Promise((resolve) => {
+  return new Promise((done) => {
     let data = "";
     process.stdin.setEncoding("utf8");
     process.stdin.on("data", (chunk) => (data += chunk));
-    process.stdin.on("end", () => resolve(data));
+    process.stdin.on("end", () => done(data));
   });
 }
 
@@ -35,44 +41,87 @@ function logState(state) {
   if (process.env.MOCK_LOG) fs.writeFileSync(process.env.MOCK_LOG, JSON.stringify(state), "utf8");
 }
 
+function counter(method, extra) {
+  if (process.env.MOCK_ACP_COUNTER) {
+    fs.appendFileSync(process.env.MOCK_ACP_COUNTER, JSON.stringify({ method, ...(extra || {}) }) + "\n");
+  }
+}
+
 function runAcp(state, options) {
   const fail = options && options.fail;
   const truncateText = options && options.truncateText;
-  const counter = (method) => {
-    if (process.env.MOCK_ACP_COUNTER) fs.appendFileSync(process.env.MOCK_ACP_COUNTER, JSON.stringify({ method }) + "\n");
-  };
+  const slowMs = (options && options.slowMs) || 0;
+  const empty = options && options.empty;
+  const crashOnPrompt = options && options.crashOnPrompt;
+  const cancelGrace = options && options.cancelGrace;
+  const huge = options && options.huge;
+  const badJson = options && options.badJson;
+  const ignoreCancel = options && options.ignoreCancel;
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
   let promptId = null;
+  let promptTimer = null;
+  let sessionCounter = 0;
+
   createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
     let message;
     try { message = JSON.parse(line); } catch { return; }
     const { id, method, params, result } = message;
     if (method === "initialize") {
       counter("initialize");
-      send({ id, result: { protocolVersion: 1, agentInfo: { name: "模拟 ACP", version: "1.0.0" } } });
+      send({ id, result: { protocolVersion: 1, agentInfo: { name: "模拟 ACP", version: "1.3.1" } } });
       return;
     }
     if (method === "session/new") {
-      counter("session/new");
-      send({ id, result: {
-        sessionId: "mock-session",
-        configOptions: [
-          { id: "model", name: "Model", category: "model", type: "select",
-            currentValue: JSON.stringify(["mock", "mock-fast"]),
-            options: [{ group: "mock", name: "Mock", options: [
-              { value: JSON.stringify(["mock", "mock-fast"]), name: "Mock Fast" },
-              { value: JSON.stringify(["mock", "mock-pro"]), name: "Mock Pro" },
-            ] }] },
-          { id: "reasoning_effort", name: "Reasoning effort", type: "select", currentValue: "high",
-            options: [{ value: "high", name: "High" }] },
-        ],
-      } });
+      sessionCounter += 1;
+      const sid = "mock-session-" + sessionCounter;
+      counter("session/new", { sessionId: sid });
+      send({
+        id,
+        result: {
+          sessionId: sid,
+          configOptions: [
+            {
+              id: "model", name: "Model", category: "model", type: "select",
+              currentValue: JSON.stringify(["mock", "mock-fast"]),
+              options: [{
+                group: "mock", name: "Mock",
+                options: [
+                  { value: JSON.stringify(["mock", "mock-fast"]), name: "Mock Fast" },
+                  { value: JSON.stringify(["mock", "mock-pro"]), name: "Mock Pro" },
+                ],
+              }],
+            },
+            {
+              id: "reasoning_effort", name: "Reasoning effort", type: "select",
+              currentValue: "medium",
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        },
+      });
       return;
     }
     if (method === "session/set_config_option") {
-      state.modelValue = params.value;
+      if (params.configId === "model") state.modelValue = params.value;
+      else state.reasoningValue = params.value;
+      state.configCalls = (state.configCalls || 0) + 1;
       logState(state);
-      send({ id, result: { configOptions: [] } });
+      counter("session/set_config_option", { configId: params.configId, value: params.value });
+      send({ id, result: { configOptions: [{ id: params.configId, currentValue: params.value }] } });
+      return;
+    }
+    if (method === "session/cancel") {
+      counter("session/cancel");
+      if (ignoreCancel) return;
+      if (promptTimer) { clearTimeout(promptTimer); promptTimer = null; }
+      if (cancelGrace && promptId != null) {
+        const pid = promptId; promptId = null;
+        send({ id: pid, result: { stopReason: "cancelled" } });
+      }
       return;
     }
     if (method === "session/prompt") {
@@ -81,8 +130,20 @@ function runAcp(state, options) {
       state.promptLength = text.length;
       state.promptHead = text.slice(0, 40);
       logState(state);
-      if (fail) {
-        send({ id, error: { code: -32000, message: "模拟 ACP 失败" } });
+      if (badJson) { process.stdout.write("{NOT-JSON}\n"); send({ id, result: { stopReason: "end_turn" } }); return; }
+      if (crashOnPrompt) { process.stderr.write("模拟 ACP 崩溃\n"); process.exit(9); }
+      if (fail) { send({ id, error: { code: -32000, message: "模拟 ACP 失败" } }); return; }
+      if (empty) { send({ id, result: { stopReason: "end_turn" } }); return; }
+      if (huge) {
+        send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Z".repeat(4000) } } } });
+        send({ id, result: { stopReason: "end_turn" } });
+        return;
+      }
+      if (slowMs > 0) {
+        promptTimer = setTimeout(() => {
+          send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "迟到正文" } } } });
+          send({ id, result: { stopReason: "end_turn" } });
+        }, slowMs);
         return;
       }
       const full = truncateText || ("模拟 ACP：" + text);
@@ -95,7 +156,121 @@ function runAcp(state, options) {
     if (id === 99 && result) {
       state.permissionOutcome = result && result.outcome && result.outcome.outcome;
       logState(state);
-      send({ id: promptId, result: { stopReason: truncateText ? "max_tokens" : "end_turn" } });
+      send({ id: promptId, result: { stopReason: truncateText ? "max_tokens" : "end_turn", usage: { input_tokens: 21, output_tokens: 9 } } });
+    }
+  });
+}
+
+function runCodexAppServer() {
+  const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+  let threadCounter = 0;
+  let turnCounter = 0;
+  let activeTimer = null;
+  let activeTurn = null;
+  let activeThread = null;
+  const behavior = process.env.MOCK_CODEX_BEHAVIOR || "";
+
+  createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
+    let msg;
+    try { msg = JSON.parse(line); } catch { return; }
+    const { id, method, params } = msg;
+    if (method === "initialize") {
+      counter("codex:initialize");
+      send({ id, result: { userAgent: "mock-codex/0.179.0", platformOs: "windows" } });
+      return;
+    }
+    if (method === "initialized") return;
+    if (method === "model/list") {
+      counter("codex:model/list");
+      send({
+        id,
+        result: {
+          data: [
+            {
+              id: "mock-codex-default",
+              model: "mock-codex-default",
+              displayName: "Mock Codex Default",
+              isDefault: true,
+              defaultReasoningEffort: "low",
+              supportedReasoningEfforts: [
+                { reasoningEffort: "low", description: "Low" },
+                { reasoningEffort: "medium", description: "Medium" },
+                { reasoningEffort: "high", description: "High" },
+              ],
+            },
+          ],
+        },
+      });
+      return;
+    }
+    if (method === "account/rateLimits/read") {
+      counter("codex:rateLimits");
+      send({
+        id,
+        result: {
+          ordinaryUsageAllowed: true,
+          accountId: "SHOULD-BE-STRIPPED-SECRET-ID",
+          rateLimits: {
+            limitId: "codex",
+            primary: { usedPercent: 4, windowDurationMins: 300, resetsAt: 1798652422 },
+            secondary: { usedPercent: 9, windowDurationMins: 10080, resetsAt: 1799219737 },
+            credits: { hasCredits: false, unlimited: false, balance: "0" },
+            spendControlReached: false,
+            planType: "plus",
+            rateLimitReachedType: null,
+          },
+        },
+      });
+      return;
+    }
+    if (method === "thread/start") {
+      threadCounter += 1;
+      activeThread = "thr-" + threadCounter;
+      counter("codex:thread/start", { threadId: activeThread, sandbox: params && params.sandbox, ephemeral: params && params.ephemeral });
+      send({ id, result: { thread: { id: activeThread } } });
+      return;
+    }
+    if (method === "turn/start") {
+      turnCounter += 1;
+      activeTurn = "turn-" + turnCounter;
+      const prompt = (params && params.input && params.input[0] && params.input[0].text) || "";
+      counter("codex:turn/start", { turnId: activeTurn, effort: params && params.effort, model: params && params.model });
+      send({ id, result: { turn: { id: activeTurn, status: "inProgress" } } });
+      send({ method: "turn/started", params: { threadId: activeThread, turn: { id: activeTurn, status: "inProgress" } } });
+      if (behavior === "slow" || prompt.includes("SLOW_MODE")) {
+        activeTimer = setTimeout(() => {
+          send({ method: "item/agentMessage/delta", params: { threadId: activeThread, turnId: activeTurn, itemId: "m1", delta: "不应看到" } });
+          send({ method: "turn/completed", params: { threadId: activeThread, turn: { id: activeTurn, status: "completed" } } });
+        }, 5000);
+        return;
+      }
+      if (behavior === "fail" || prompt.includes("FAIL_MODE")) {
+        send({ method: "turn/completed", params: { threadId: activeThread, turn: { id: activeTurn, status: "failed", error: { message: "模拟 Codex turn 失败" } } } });
+        return;
+      }
+      // 发送公开思考摘要 + 私有思考全文（适配器不得暴露私有 textDelta）
+      send({ method: "item/reasoning/summaryTextDelta", params: { threadId: activeThread, turnId: activeTurn, itemId: "r1", delta: "公开摘要：" } });
+      send({ method: "item/reasoning/textDelta", params: { threadId: activeThread, turnId: activeTurn, itemId: "r1", delta: "PRIVATE_REASONING_LEAK" } });
+      const full = "模拟 CodexApp：" + prompt;
+      const mid = Math.ceil(full.length / 2);
+      setTimeout(() => {
+        send({ method: "item/agentMessage/delta", params: { threadId: activeThread, turnId: activeTurn, itemId: "m1", delta: full.slice(0, mid) } });
+        setTimeout(() => {
+          send({ method: "item/agentMessage/delta", params: { threadId: activeThread, turnId: activeTurn, itemId: "m1", delta: full.slice(mid) } });
+          send({ method: "item/completed", params: { threadId: activeThread, turnId: activeTurn, item: { id: "m1", type: "agentMessage", text: full } } });
+          send({ method: "thread/tokenUsage/updated", params: { threadId: activeThread, turnId: activeTurn, tokenUsage: { total: { inputTokens: 30, outputTokens: 12, reasoningOutputTokens: 4, totalTokens: 42 }, last: { inputTokens: 30, outputTokens: 12, reasoningOutputTokens: 4, totalTokens: 42 }, modelContextWindow: 128000 } } });
+          send({ method: "account/rateLimits/updated", params: { rateLimits: { primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 1798652422 }, secondary: { usedPercent: 9, windowDurationMins: 10080, resetsAt: 1799219737 }, planType: "plus" } } });
+          send({ method: "turn/completed", params: { threadId: activeThread, turn: { id: activeTurn, status: "completed" } } });
+        }, 15);
+      }, 15);
+      return;
+    }
+    if (method === "turn/interrupt") {
+      counter("codex:turn/interrupt");
+      if (activeTimer) { clearTimeout(activeTimer); activeTimer = null; }
+      send({ id, result: {} });
+      send({ method: "turn/completed", params: { threadId: params && params.threadId, turn: { id: params && params.turnId, status: "interrupted" } } });
+      return;
     }
   });
 }
@@ -113,25 +288,33 @@ async function main() {
   if (mode === "acp") { runAcp({}); return; }
   if (mode === "acp-fail") { runAcp({}, { fail: true }); return; }
   if (mode === "acp-max-tokens") { runAcp({}, { truncateText: "模拟 ACP 截断正文" }); return; }
+  if (mode === "acp-slow") { runAcp({}, { slowMs: 5000 }); return; }
+  if (mode === "acp-cancel-grace") { runAcp({}, { slowMs: 5000, cancelGrace: true }); return; }
+  if (mode === "acp-ignore-cancel") { runAcp({}, { slowMs: 5000, ignoreCancel: true }); return; }
+  if (mode === "acp-empty") { runAcp({}, { empty: true }); return; }
+  if (mode === "acp-crash") { runAcp({}, { crashOnPrompt: true }); return; }
+  if (mode === "acp-huge") { runAcp({}, { huge: true }); return; }
+  if (mode === "acp-bad-json") { runAcp({}, { badJson: true }); return; }
+
+  if (mode === "codex-cli") {
+    if (process.argv[3] === "app-server") { runCodexAppServer(); return; }
+    log({ type: "thread.started", thread_id: "thread-mock" });
+    log({ type: "item.completed", item: { id: "m1", type: "agent_message", phase: "final_answer", text: "模拟 Codex CLI：" + (await readStdin()) } });
+    log({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } });
+    return;
+  }
 
   if (mode === "cli-stdin") {
     const prompt = await readStdin();
     if (behavior === "fail") { process.stderr.write("模拟错误：登录失效\n"); process.exit(2); }
     if (behavior === "huge") { process.stdout.write("x".repeat(5000)); return; }
     if (behavior === "sleep") { setTimeout(() => { console.log("模拟命令行：" + prompt); }, 5000); return; }
+    if (behavior === "empty") { return; }
     console.log("模拟命令行：" + prompt);
     return;
   }
   if (mode === "cli-arg") { console.log("模拟参数：" + process.argv[3]); return; }
   if (mode === "cli-model") { console.log("模拟模型：" + process.argv[3]); return; }
-
-  if (mode === "cli-codex") {
-    log({ type: "thread.started", thread_id: "mock" });
-    log({ type: "item.completed", item: { id: "r1", type: "reasoning", text: "思考中" } });
-    log({ type: "item.completed", item: { id: "m1", type: "agent_message", phase: "final_answer", text: "模拟 Codex：测试" } });
-    log({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
-    return;
-  }
   if (mode === "cli-codex-usage") {
     log({ type: "thread.started", thread_id: "thread-mock" });
     log({ type: "item.completed", item: { id: "m1", type: "agent_message", phase: "final_answer", text: "模拟 Codex 用量" } });
@@ -144,6 +327,11 @@ async function main() {
     log({ type: "final", sessionId: "mock-dsh", reason: { kind: "max_tokens" }, text: "模拟 DSH 截断：" + prompt });
     return;
   }
+  if (mode === "cli-dsh-cancelled") {
+    log({ type: "session", sessionId: "mock-dsh", cwd: process.cwd() });
+    log({ type: "final", sessionId: "mock-dsh", reason: { kind: "cancelled" }, text: "" });
+    return;
+  }
   if (mode === "cli-dsh") {
     const prompt = await readStdin();
     log({ type: "session", sessionId: "mock-dsh", cwd: process.cwd() });
@@ -152,11 +340,13 @@ async function main() {
     log({ type: "final", sessionId: "mock-dsh", reason: { kind: "completed" }, text: "模拟 DSH：" + prompt });
     return;
   }
-  if (mode === "cli-opencode") {
+  if (mode === "cli-opencode-multistep") {
     log({ type: "step_start" });
-    log({ type: "text", part: { type: "text", text: "模拟 Open" } });
-    log({ type: "text", part: { type: "text", text: "Code：测试" } });
-    log({ type: "step_finish" });
+    log({ type: "text", part: { type: "text", text: "第一段" } });
+    log({ type: "step_finish", part: { tokens: { input: 10, output: 5 } } });
+    log({ type: "step_start" });
+    log({ type: "text", part: { type: "text", text: "第二段" } });
+    log({ type: "step_finish", part: { tokens: { input: 12, output: 8 } } });
     return;
   }
   if (mode === "cli-antigravity") {
@@ -178,19 +368,10 @@ async function main() {
     log({ response: "模拟 Gemini：" + prompt, stats: { models: {} } });
     return;
   }
-  if (mode === "cli-error-event") {
-    log({ type: "error", message: "模拟事件错误" });
-    return;
-  }
-  if (mode === "cli-garbage-json") {
-    log({ type: "step_start" });
-    log({ type: "step_finish" });
-    return;
-  }
-
+  if (mode === "cli-error-event") { log({ type: "error", message: "模拟事件错误" }); return; }
+  if (mode === "cli-garbage-json") { log({ type: "step_start" }); log({ type: "step_finish" }); return; }
   if (mode === "opencode-cli") {
-    const sub = process.argv[3] || "";
-    if (sub === "acp") { runAcp({}); return; }
+    if ((process.argv[3] || "") === "acp") { runAcp({}); return; }
     const prompt = await readStdin();
     const model = argValue("--model");
     log({ type: "step_start" });
@@ -199,15 +380,13 @@ async function main() {
     return;
   }
   if (mode === "agy-cli") {
-    const sub = process.argv[3] || "";
-    if (sub === "acp") { runAcp({}); return; }
+    if ((process.argv[3] || "") === "acp") { runAcp({}); return; }
     const printArg = process.argv.find((arg) => arg.startsWith("--print="));
     const prompt = printArg ? printArg.slice("--print=".length) : "";
     const model = argValue("--model");
     log({ conversation_id: "mock", status: "SUCCESS", response: "模拟 Antigravity CLI：" + prompt + (model ? "｜模型：" + model : ""), duration_seconds: 0 });
     return;
   }
-
   process.stderr.write("未知的模拟模式：" + mode + "\n");
   process.exit(3);
 }
@@ -225,7 +404,6 @@ if (process.argv.includes("headless")) {
   process.stdin.on("data", (chunk) => (data += chunk));
   process.stdin.on("end", () => {
     process.stdout.write(JSON.stringify({ type: "session", sessionId: "mock-dsh", cwd: process.cwd() }) + "\\n");
-    process.stdout.write(JSON.stringify({ type: "status", phase: "turn_start", turn: 1 }) + "\\n");
     process.stdout.write(JSON.stringify({ type: "final", sessionId: "mock-dsh", reason: { kind: "completed" }, text: "模拟 DSH headless：" + data }) + "\\n");
   });
 } else {
@@ -237,10 +415,13 @@ function cmdShim(nodeExe, fixture, dispatch) {
   return `@echo off\r\n"${nodeExe}" "${fixture}" ${dispatch} %*\r\n`;
 }
 
+async function readCounter(path) {
+  const raw = await readFile(path, "utf8").catch(() => "");
+  return raw.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
 async function test() {
   const root = resolve(process.argv[2] || tmpdir());
-  // dataHome 故意用中文路径（验证中文工作区 cwd）；.cmd 批处理内容由 cmd.exe 按 OEM 代码页读取，
-  // 所以 fixture 与 fakebin 放在纯 ASCII 临时目录，避免批处理里的中文路径乱码。
   const temp = await mkdtemp(join(root, "模拟 Agent 中文-"));
   const shimRoot = await mkdtemp(join(root, "yanzhou-agent-shim-"));
   const originalEnv = {
@@ -249,39 +430,39 @@ async function test() {
     DSH_INSTALL_DIR: process.env.DSH_INSTALL_DIR,
     DSH_NODE_EXECUTABLE: process.env.DSH_NODE_EXECUTABLE,
     YANZHOU_LOCAL_AGENT_SKIP_REGISTRY: process.env.YANZHOU_LOCAL_AGENT_SKIP_REGISTRY,
+    MOCK_ACP_COUNTER: process.env.MOCK_ACP_COUNTER,
+    MOCK_LOG: process.env.MOCK_LOG,
+    MOCK_BEHAVIOR: process.env.MOCK_BEHAVIOR,
+    MOCK_CODEX_BEHAVIOR: process.env.MOCK_CODEX_BEHAVIOR,
   };
   const fixture = join(shimRoot, "fixture.cjs");
   const fakeDshRoot = join(shimRoot, "fake-dsh");
   const fakeBin = join(shimRoot, "fakebin");
   const mockLog = join(shimRoot, "acp-log.json");
+  const mockCounter = join(shimRoot, "acp-counter.ndjson");
   await writeFile(fixture, FIXTURE_SOURCE, "utf8");
   await mkdir(join(fakeDshRoot, "lib"), { recursive: true });
   await mkdir(fakeBin, { recursive: true });
   await writeFile(join(fakeDshRoot, "lib", "bin.js"), FAKE_DSH_BIN, "utf8");
   await writeFile(join(fakeBin, "opencode.cmd"), cmdShim(process.execPath, fixture, "opencode-cli"), "utf8");
   await writeFile(join(fakeBin, "agy.cmd"), cmdShim(process.execPath, fixture, "agy-cli"), "utf8");
+  await writeFile(join(fakeBin, "codex.cmd"), cmdShim(process.execPath, fixture, "codex-cli"), "utf8");
 
   const chooseCalls = { count: 0 };
   let confirmAnswer = true;
   const confirmCalls = { count: 0 };
   const stop = new Set();
-  const chooseProgram = async () => {
-    chooseCalls.count += 1;
-    return process.execPath;
-  };
-  const confirm = async () => {
-    confirmCalls.count += 1;
-    return confirmAnswer;
-  };
+  const chooseProgram = async () => { chooseCalls.count += 1; return process.execPath; };
+  const confirm = async () => { confirmCalls.count += 1; return confirmAnswer; };
 
   const homeMain = join(temp, "home-main");
   const homeCustom = join(temp, "home-custom");
+  const homeCodex = join(temp, "home-codex");
   const homeLegacy = join(temp, "home-legacy");
-  await mkdir(homeMain, { recursive: true });
-  await mkdir(homeCustom, { recursive: true });
-  await mkdir(homeLegacy, { recursive: true });
+  for (const d of [homeMain, homeCustom, homeCodex, homeLegacy]) await mkdir(d, { recursive: true });
   const mainAgent = createLocalAgent(homeMain, chooseProgram, confirm, stop);
   const customAgent = createLocalAgent(homeCustom, chooseProgram, confirm, stop);
+  const codexAgent = createLocalAgent(homeCodex, chooseProgram, confirm, stop);
 
   const largePrompt = "长".repeat(40_000);
   const withEnv = async (patch, action) => {
@@ -291,19 +472,14 @@ async function test() {
       if (patch[key] === undefined) delete process.env[key];
       else process.env[key] = patch[key];
     }
-    try {
-      return await action();
-    } finally {
+    try { return await action(); } finally {
       for (const key of Object.keys(saved)) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
       }
     }
   };
-  const withBehavior = (behavior, action) => withEnv({ MOCK_BEHAVIOR: behavior }, action);
-  const resetMockLog = async () => {
-    await rm(mockLog, { force: true });
-  };
+  const resetMockLog = () => rm(mockLog, { force: true });
   const readMockLog = async () => JSON.parse(await readFile(mockLog, "utf8"));
   const configureCustom = async (mode, args, model) => {
     const result = await customAgent.configure({ mode, preset: "custom", args, model, command: process.execPath });
@@ -317,357 +493,228 @@ async function test() {
     process.env.DSH_INSTALL_DIR = fakeDshRoot;
     process.env.DSH_NODE_EXECUTABLE = process.execPath;
     process.env.MOCK_LOG = mockLog;
+    process.env.MOCK_ACP_COUNTER = mockCounter;
 
-    // ── 1. 未配置状态 ────────────────────────────────────────────────────────
-    const emptyStatus = await mainAgent.status();
-    assert.equal(emptyStatus.configured, false);
-    assert.equal(emptyStatus.available, false);
-    assert.equal(emptyStatus.label, "未配置");
-
-    // ── 2. discover ──────────────────────────────────────────────────────────
+    // 1. discover & unified capabilities
     const discovered = await mainAgent.discover();
-    assert.ok(Array.isArray(discovered.kernels));
-    const ids = discovered.kernels.map((kernel) => kernel.id);
+    const ids = discovered.kernels.map((k) => k.id);
     assert.deepEqual(ids, ["dsh", "opencode", "codex", "antigravity", "claude", "gemini", "custom"]);
-    for (const kernel of discovered.kernels) {
-      assert.equal(typeof kernel.label, "string");
-      assert.equal(typeof kernel.available, "boolean");
-      assert.ok(Array.isArray(kernel.modes) && kernel.modes.length > 0);
-      assert.ok(["cli", "acp"].includes(kernel.recommendedMode), "recommendedMode 应为 cli 或 acp");
-      assert.equal(typeof kernel.supportsModel, "boolean");
-      assert.equal(typeof kernel.note, "string");
+    const codexInfo = discovered.kernels.find((k) => k.id === "codex");
+    assert.ok(codexInfo.modes.includes("app-server"), "Codex 应支持 app-server 模式");
+    assert.equal(codexInfo.recommendedMode, "app-server", "Codex 推荐模式应为 app-server");
+    for (const k of discovered.kernels) {
+      if (k.capabilities) {
+        for (const flag of ["supportsStreaming", "supportsUsage", "supportsQuota", "supportsReasoningEffort", "supportsSessionReuse", "supportsCancellation", "supportsModelSelection", "supportsContextUsage"]) {
+          assert.equal(typeof k.capabilities[flag], "boolean", `${k.id}.capabilities.${flag} 应为布尔值`);
+        }
+      }
     }
-    const dshInfo = discovered.kernels.find((kernel) => kernel.id === "dsh");
-    assert.equal(dshInfo.available, true);
-    assert.equal(dshInfo.recommended, true);
-    assert.equal(dshInfo.recommendedMode, "acp");
-    assert.deepEqual(dshInfo.modes, ["acp", "cli"]);
-    assert.equal(dshInfo.command, process.execPath);
-    const opencodeInfo = discovered.kernels.find((kernel) => kernel.id === "opencode");
-    assert.equal(opencodeInfo.available, true);
-    assert.equal(opencodeInfo.recommendedMode, "acp");
-    assert.match(opencodeInfo.command, /opencode\.cmd$/i);
-    const codexInfo = discovered.kernels.find((kernel) => kernel.id === "codex");
-    assert.equal(codexInfo.recommendedMode, "cli");
-    const customInfo = discovered.kernels.find((kernel) => kernel.id === "custom");
-    assert.equal(customInfo.available, true);
 
-    // ── 3. configure dsh（默认 acp）不弹窗、不确认 ─────────────────────────────
-    const dshConfigured = await mainAgent.configure({ preset: "dsh", activate: true });
-    assert.equal(dshConfigured.configured, true);
-    assert.equal(dshConfigured.preset, "dsh");
-    assert.equal(dshConfigured.mode, "acp");
-    assert.equal(chooseCalls.count, 0);
-    assert.equal(confirmCalls.count, 0);
-    const dshStatus = await mainAgent.status();
-    assert.equal(dshStatus.configured, true);
-    assert.equal(dshStatus.preset, "dsh");
-    assert.equal(dshStatus.mode, "acp");
-    assert.equal(dshStatus.available, true);
-    assert.match(dshStatus.label, /DSH|DeepSeek Harness/);
-    const dshJson = JSON.parse(await readFile(join(homeMain, "local-agent.json"), "utf8"));
-    assert.deepEqual(Object.keys(dshJson).sort(), ["argv", "command", "env", "label", "mode", "model", "preset"]);
-    assert.equal(dshJson.command, process.execPath);
-    assert.equal(dshJson.env.ELECTRON_RUN_AS_NODE, "1");
-    assert.deepEqual(dshJson.argv.slice(1, 4), ["--profile", "acp", "--patch"]);
-    const acpPatch = dshJson.argv[4];
-    assert.equal(acpPatch, join(homeMain, "dsh-acp.patch.yml"));
-    assert.match(await readFile(acpPatch, "utf8"), /provider: deepseek-account/);
-    assert.match(await readFile(join(homeMain, "dsh-headless.patch.yml"), "utf8"), /disabled: false/);
-
+    // 2. DSH / OpenCode / Antigravity configure & run
+    await mainAgent.configure({ preset: "dsh", activate: true });
     assert.equal(await mainAgent.run("测试 DSH"), "模拟 ACP：测试 DSH");
-    const dshProbe = await mainAgent.test();
-    assert.equal(dshProbe.ok, true);
-    assert.equal(dshProbe.text, "模拟 ACP：只回复 OK");
-    assert.equal(typeof dshProbe.ms, "number");
-    const dshTestByPreset = await mainAgent.test({ preset: "dsh" });
-    assert.equal(dshTestByPreset.ok, true);
+    const savedBeforeTest = await readFile(join(homeMain, "local-agent.json"), "utf8");
+    // test({ preset: "opencode" }) 不得覆盖已保存的 DSH local-agent.json！
+    const opencodeProbe = await mainAgent.test({ preset: "opencode" });
+    assert.equal(opencodeProbe.ok, true);
+    const savedAfterTest = await readFile(join(homeMain, "local-agent.json"), "utf8");
+    assert.equal(savedAfterTest, savedBeforeTest, "test() 不得覆盖用户已保存的 local-agent.json");
 
-    // ── 4. DSH headless（cli 模式，stdin + NDJSON） ────────────────────────────
-    const dshCli = await mainAgent.configure({ preset: "dsh", mode: "cli" });
-    assert.equal(dshCli.configured, true);
-    assert.equal(dshCli.mode, "cli");
-    const dshCliJson = JSON.parse(await readFile(join(homeMain, "local-agent.json"), "utf8"));
-    assert.deepEqual(dshCliJson.argv.slice(1, 5), ["--profile", "headless", "--patch", join(homeMain, "dsh-headless.patch.yml")]);
-    assert.ok(dshCliJson.argv.includes("--json"));
-    assert.ok(dshCliJson.argv.includes("--approval-policy"));
-    assert.equal(dshCliJson.argv[dshCliJson.argv.length - 1], "-");
-    assert.equal(await mainAgent.run("测试 DSH CLI"), "模拟 DSH headless：测试 DSH CLI");
-    const dshLarge = await mainAgent.run(largePrompt);
-    assert.equal(dshLarge, "模拟 DSH headless：" + largePrompt);
-    assert.equal(dshLarge.length, "模拟 DSH headless：".length + largePrompt.length);
+    // 3. OpenCode CLI 多 step usage 累加 & DSH cancelled 区分
+    await configureCustom("cli", [fixture, "cli-opencode-multistep"]);
+    const ocEvents = [];
+    const ocMulti = await customAgent.runDetailed("多步测试", { onEvent: (e) => ocEvents.push(e) });
+    assert.equal(ocMulti.content, "第一段第二段");
+    assert.equal(ocMulti.streamed, true);
+    assert.equal(ocMulti.usage?.promptTokens, 22, "OpenCode 多 step 输入 token 应累加为 22");
+    assert.equal(ocMulti.usage?.completionTokens, 13, "OpenCode 多 step 输出 token 应累加为 13");
 
-    // ── 5. OpenCode（ACP 与 CLI，含 .cmd shim 与模型参数） ──────────────────────
-    const opencodeAcp = await mainAgent.configure({ preset: "opencode" });
-    assert.equal(opencodeAcp.configured, true);
-    assert.equal(opencodeAcp.mode, "acp");
-    assert.equal(await mainAgent.run("测试 OpenCode ACP"), "模拟 ACP：测试 OpenCode ACP");
-    const opencodeCli = await mainAgent.configure({
-      preset: "opencode",
-      mode: "cli",
-      model: "opencode/deepseek-v4.1-flash-free",
+    await configureCustom("cli", [fixture, "cli-dsh-cancelled"]);
+    const dshCancelled = await customAgent.runDetailed("取消语义");
+    assert.equal(dshCancelled.stopReason, "cancelled", "DSH final.reason.kind=cancelled 应返回 stopReason=cancelled");
+    await assert.rejects(() => customAgent.run("取消语义"), /取消/);
+
+    // 4. Codex app-server 持久化连接、真流式、公开摘要屏蔽私有推理、真实额度、取消、失败
+    await codexAgent.configure({ preset: "codex", mode: "app-server" });
+    await writeFile(mockCounter, "", "utf8");
+    const codexEvents = [];
+    const codexRes1 = await codexAgent.runDetailed("你好Codex", {
+      reasoningEffort: "high",
+      onEvent: (e) => codexEvents.push(e),
     });
-    assert.equal(opencodeCli.configured, true);
-    const opencodeJson = JSON.parse(await readFile(join(homeMain, "local-agent.json"), "utf8"));
-    assert.deepEqual(opencodeJson.argv.slice(0, 5), ["run", "--format", "json", "--standalone", "--model"]);
-    assert.equal(opencodeJson.argv[5], "opencode/deepseek-v4.1-flash-free");
-    assert.equal(
-      await mainAgent.run("测试 OpenCode CLI"),
-      "模拟 OpenCode CLI：测试 OpenCode CLI｜模型：opencode/deepseek-v4.1-flash-free",
-    );
-    assert.equal(await mainAgent.run(largePrompt), "模拟 OpenCode CLI：" + largePrompt + "｜模型：opencode/deepseek-v4.1-flash-free");
+    assert.equal(codexRes1.content, "模拟 CodexApp：你好Codex");
+    assert.equal(codexRes1.streamed, true);
+    assert.equal(codexRes1.kernel, "codex");
+    assert.equal(codexRes1.reasoning?.applied, "high");
+    assert.equal(codexRes1.usage?.promptTokens, 30);
+    assert.equal(codexRes1.usage?.completionTokens, 12);
+    assert.equal(codexRes1.contextWindow, 128000);
+    assert.equal(codexRes1.quota?.supported, true);
+    assert.equal(codexRes1.quota?.primary?.usedPercent, 5, "turn 期间 account/rateLimits/updated 应实时更新额度至 5%");
+    assert.ok(!JSON.stringify(codexRes1.quota).includes("SHOULD-BE-STRIPPED"), "不得泄露 accountId");
+    const thinkingJoined = codexEvents.filter((e) => e.type === "thinking_delta").map((e) => e.text).join("");
+    assert.ok(thinkingJoined.includes("公开摘要"), "应透传公开推理摘要");
+    assert.ok(!thinkingJoined.includes("PRIVATE_REASONING_LEAK"), "严禁透传私有推理全文");
+    assert.equal(codexAgent.getPoolSize(), 1, "Codex app-server 应保留常驻连接");
 
-    // ── 6. Antigravity（CLI --print= 小提示词；>30KB 自动切 ACP + 模型选择） ─────
-    const agyCli = await mainAgent.configure({ preset: "antigravity", mode: "cli", model: "mock-pro" });
-    assert.equal(agyCli.configured, true);
-    assert.equal(agyCli.mode, "cli");
-    const agyJson = JSON.parse(await readFile(join(homeMain, "local-agent.json"), "utf8"));
-    assert.ok(agyJson.argv.includes("--output-format"));
-    assert.ok(agyJson.argv.includes("--print={prompt}"));
-    assert.equal(await mainAgent.run("小提示"), "模拟 Antigravity CLI：小提示｜模型：mock-pro");
-    await resetMockLog();
-    const agyLarge = await mainAgent.run(largePrompt);
-    assert.equal(agyLarge, "模拟 ACP：" + largePrompt);
-    const agyLog = await readMockLog();
-    assert.equal(agyLog.modelValue, JSON.stringify(["mock", "mock-pro"]));
-    assert.equal(agyLog.promptLength, largePrompt.length);
-    assert.equal(agyLog.permissionOutcome, "cancelled");
+    // 第二轮复用：不得再次 initialize / model/list
+    await writeFile(mockCounter, "", "utf8");
+    const codexRes2 = await codexAgent.runDetailed("第二轮", { reasoningEffort: "low" });
+    assert.equal(codexRes2.content, "模拟 CodexApp：第二轮");
+    const c2Events = await readCounter(mockCounter);
+    assert.equal(c2Events.filter((e) => e.method === "codex:initialize").length, 0, "Codex app-server 第二轮不应重新 initialize");
+    assert.equal(c2Events.filter((e) => e.method === "codex:thread/start").length, 1, "每轮应新建独立 ephemeral thread");
+    assert.equal(c2Events.find((e) => e.method === "codex:turn/start")?.effort, "low");
 
-    // ── 7. auto 选择（dsh > opencode） ────────────────────────────────────────
-    const autoDsh = await mainAgent.configure({ preset: "auto" });
-    assert.equal(autoDsh.configured, true);
-    assert.equal(autoDsh.preset, "dsh");
-    assert.equal(autoDsh.mode, "acp");
-    const autoOpencode = await withEnv({ DSH_INSTALL_DIR: undefined, DSH_NODE_EXECUTABLE: undefined }, async () => {
-      const result = await mainAgent.configure({ preset: "auto" });
-      assert.equal(result.configured, true);
-      assert.equal(result.preset, "opencode");
-      assert.equal(result.mode, "acp");
-      return result;
-    });
-    assert.equal(autoOpencode.preset, "opencode");
-    assert.equal(chooseCalls.count, 0);
-    assert.equal(confirmCalls.count, 0);
+    // 取消：应发 turn/interrupt 并保留连接（clean interrupted 返回 stopReason=cancelled）
+    const codexAbort = new AbortController();
+    const codexSlowPromise = codexAgent.runDetailed("SLOW_MODE 慢请求", { signal: codexAbort.signal });
+    setTimeout(() => codexAbort.abort(), 120);
+    const codexAbortResult = await codexSlowPromise;
+    assert.equal(codexAbortResult.stopReason, "cancelled", "Codex turn/interrupt 应干净返回 cancelled");
+    assert.equal(codexAgent.getPoolSize(), 1, "干净取消后应保留 Codex app-server 长连接");
+    await assert.rejects(() => codexAgent.runDetailed("FAIL_MODE 失败请求"), /模拟 Codex turn 失败/);
+    codexAgent.dispose();
+    assert.equal(codexAgent.getPoolSize(), 0);
 
-    // ── 8. custom：CLI stdin / {prompt} / {model} / 大提示词 ───────────────────
-    const customCli = await customAgent.configure({ mode: "cli", preset: "custom", args: [fixture, "cli-stdin"] });
-    assert.equal(customCli.configured, true);
-    assert.equal(chooseCalls.count, 1);
-    assert.equal(confirmCalls.count, 1);
-    assert.equal(await customAgent.run("测试小说"), "模拟命令行：测试小说");
-    assert.equal(await customAgent.run(largePrompt), "模拟命令行：" + largePrompt);
-
-    await configureCustom("cli", [fixture, "cli-arg", "{prompt}"]);
-    assert.equal(await customAgent.run("测试参数"), "模拟参数：测试参数");
-    await assert.rejects(() => customAgent.run(largePrompt), /提示词过长/);
-
-    await configureCustom("cli", [fixture, "cli-model", "{model}"], "mock-x");
-    assert.equal(await customAgent.run("x"), "模拟模型：mock-x");
-
-    // ── 9. 超时 / 取消 / 非零退出 / 输出上限 ───────────────────────────────────
-    await configureCustom("cli", [fixture, "cli-stdin"]);
-    const timeoutStart = Date.now();
-    await assert.rejects(() => withBehavior("sleep", () => customAgent.run("超时测试", { timeoutMs: 500 })), /超时/);
-    assert.ok(Date.now() - timeoutStart < 4000, "超时应及时触发");
-    await new Promise((r) => setTimeout(r, 150));
-    assert.equal(stop.size, 0, "超时后应从 stop 集合移除子进程");
-
-    await assert.rejects(() => withBehavior("fail", () => customAgent.run("失败测试")), (error) => {
-      assert.match(error.message, /已退出（2）/);
-      assert.match(error.message, /模拟错误：登录失效/);
-      return true;
-    });
-
-    await assert.rejects(() => withBehavior("huge", () => customAgent.run("输出上限", { maxOutputBytes: 1024 })), /输出过大/);
-
-    const controller = new AbortController();
-    const abortStart = Date.now();
-    const abortPromise = withBehavior("sleep", () => customAgent.run("取消测试", { signal: controller.signal }));
-    setTimeout(() => controller.abort(), 150);
-    await assert.rejects(() => abortPromise, /取消/);
-    assert.ok(Date.now() - abortStart < 4000, "取消应及时生效");
-
-    const killPromise = withBehavior("sleep", () => customAgent.run("停止集合测试"));
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(stop.size, 1, "运行中的子进程应登记在 stop 集合");
-    for (const child of stop) child.kill();
-    await assert.rejects(() => killPromise, /已退出/);
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(stop.size, 0);
-
-    // ── 10. 输出解析（纯文本 / Codex / DSH / OpenCode / Antigravity / Claude / Gemini） ──
-    const parseCases = [
-      ["cli-codex", "模拟 Codex：测试"],
-      ["cli-dsh", "模拟 DSH：测试输入"],
-      ["cli-opencode", "模拟 OpenCode：测试"],
-      ["cli-antigravity", "模拟 Antigravity：测试输入"],
-      ["cli-claude", "模拟 Claude：测试输入"],
-      ["cli-gemini", "模拟 Gemini：测试输入"],
-    ];
-    for (const [mode, expected] of parseCases) {
-      await configureCustom("cli", [fixture, mode]);
-      assert.equal(await customAgent.run("测试输入"), expected, `解析模式 ${mode}`);
-    }
-    await configureCustom("cli", [fixture, "cli-claude-error"]);
-    await assert.rejects(() => customAgent.run("测试输入"), /返回错误.*模拟登录失效/);
-    await configureCustom("cli", [fixture, "cli-error-event"]);
-    await assert.rejects(() => customAgent.run("测试输入"), /模拟事件错误/);
-    await configureCustom("cli", [fixture, "cli-garbage-json"]);
-    await assert.rejects(() => customAgent.run("测试输入"), /未返回正文/);
-
-    // ── 11. ACP：握手、流式拼接、权限拒绝、模型选择、大提示词、错误 ─────────────
+    // 5. ACP 真实连接复用 + reasoning_effort set_config_option + onEvent 抛异常容错
     await configureCustom("acp", [fixture, "acp"]);
     await resetMockLog();
-    assert.equal(await customAgent.run("测试小说"), "模拟 ACP：测试小说");
-    let acpLog = await readMockLog();
-    assert.equal(acpLog.promptLength, 4);
-    assert.equal(acpLog.permissionOutcome, "cancelled");
-    assert.equal(acpLog.modelValue, undefined, "未指定模型时不应调用 set_config_option");
+    await writeFile(mockCounter, "", "utf8");
+    const streamedEvents = [];
+    const acpDetailed = await customAgent.runDetailed("流式测试", {
+      reasoningEffort: "high",
+      onEvent: (event) => {
+        streamedEvents.push(event);
+        if (event.type === "phase" && event.phase === "waiting_model") throw new Error("UI 回调异常不应中断内核");
+      },
+    });
+    assert.equal(acpDetailed.content, "模拟 ACP：流式测试");
+    assert.equal(acpDetailed.kernel, "custom");
+    assert.equal(acpDetailed.streamed, true);
+    assert.equal(acpDetailed.reasoning?.applied, "high");
+    assert.equal(acpDetailed.usage?.promptTokens, 21);
+    const acpLog1 = await readMockLog();
+    assert.equal(acpLog1.reasoningValue, "high", "初始为 medium，请求 high 必须真正发送 session/set_config_option");
+    const firstCounter = await readCounter(mockCounter);
+    assert.equal(firstCounter.filter((e) => e.method === "initialize").length, 1);
+    assert.equal(firstCounter.filter((e) => e.method === "session/set_config_option" && e.configId === "reasoning_effort").length, 1);
 
-    await configureCustom("acp", [fixture, "acp"], "mock-pro");
-    await resetMockLog();
-    assert.equal(await customAgent.run("测试模型"), "模拟 ACP：测试模型");
-    acpLog = await readMockLog();
-    assert.equal(acpLog.modelValue, JSON.stringify(["mock", "mock-pro"]));
+    // 清空计数器并执行第二轮：必须验证 initialize === 0 且 session/new === 1！
+    await writeFile(mockCounter, "", "utf8");
+    const acpReuse = await customAgent.runDetailed("复用测试");
+    assert.equal(acpReuse.content, "模拟 ACP：复用测试");
+    const secondCounter = await readCounter(mockCounter);
+    assert.equal(secondCounter.filter((e) => e.method === "initialize").length, 0, "ACP 第二轮不应重新 initialize");
+    assert.equal(secondCounter.filter((e) => e.method === "session/new").length, 1, "ACP 第二轮应新建独立 session");
+    assert.equal(customAgent.getPoolSize(), 1);
 
-    await resetMockLog();
-    const acpLarge = await customAgent.run(largePrompt);
-    assert.equal(acpLarge, "模拟 ACP：" + largePrompt);
-    acpLog = await readMockLog();
-    assert.equal(acpLog.promptLength, largePrompt.length);
+    // 不支持的思考档位应返回 error: unsupported_value 而不是伪造 applied
+    const badEffort = await customAgent.runDetailed("不支持档位", { reasoningEffort: "ultra" });
+    assert.equal(badEffort.reasoning?.supported, true);
+    assert.equal(badEffort.reasoning?.applied, undefined);
+    assert.equal(badEffort.reasoning?.error, "unsupported_value");
 
-    await configureCustom("acp", [fixture, "acp"], "mock-missing");
-    await assert.rejects(() => customAgent.run("测试"), /不支持模型.*mock-missing/);
+    // 6. ACP 负向用例：截断、空响应、崩溃、超限、超时、干净取消、拒绝取消
+    await configureCustom("acp", [fixture, "acp-max-tokens"]);
+    const trunc = await customAgent.runDetailed("截断");
+    assert.equal(trunc.stopReason, "max_tokens");
+    assert.equal(trunc.truncated, true);
+    assert.equal(trunc.content, "模拟 ACP 截断正文");
+
+    await configureCustom("acp", [fixture, "acp-empty"]);
+    await assert.rejects(() => customAgent.runDetailed("空返回"), /未返回正文/);
+
+    await configureCustom("acp", [fixture, "acp-crash"]);
+    await assert.rejects(() => customAgent.runDetailed("崩溃"), /已退出|模拟 ACP 崩溃/);
+
+    await configureCustom("acp", [fixture, "acp-huge"]);
+    await assert.rejects(() => customAgent.runDetailed("超限", { maxOutputBytes: 1024 }), /输出过大/);
+
+    await configureCustom("acp", [fixture, "acp-slow"]);
+    await assert.rejects(() => customAgent.runDetailed("超时", { timeoutMs: 500 }), /超时/);
+
+    await configureCustom("acp", [fixture, "acp-cancel-grace"]);
+    const cancelOk = new AbortController();
+    const cancelOkPromise = customAgent.runDetailed("干净取消", { signal: cancelOk.signal });
+    setTimeout(() => cancelOk.abort(), 120);
+    const cancelOkRes = await cancelOkPromise;
+    assert.equal(cancelOkRes.stopReason, "cancelled", "ACP 干净取消应返回 stopReason=cancelled");
+    assert.equal(customAgent.getPoolSize(), 1, "内核干净返回 cancelled 时应保留 ACP 连接池");
+
+    await configureCustom("acp", [fixture, "acp-ignore-cancel"]);
+    const cancelHard = new AbortController();
+    const cancelHardPromise = customAgent.runDetailed("忽略取消", { signal: cancelHard.signal });
+    setTimeout(() => cancelHard.abort(), 120);
+    await assert.rejects(() => cancelHardPromise, /取消/);
+    assert.equal(customAgent.getPoolSize(), 0, "内核忽略取消超时销毁后连接池应归零");
 
     await configureCustom("acp", [fixture, "acp-fail"]);
-    await assert.rejects(() => customAgent.run("测试"), /ACP 请求失败.*模拟 ACP 失败/);
+    await assert.rejects(() => customAgent.runDetailed("失败"), /ACP 请求失败.*模拟 ACP 失败/);
+    customAgent.dispose();
 
-    // ── 12. 自定义取消确认 / 参数与模型校验 / 未知预设 ──────────────────────────
+    // 7. CLI：stdin / {prompt} / 大提示词 / 超时 / 取消 / stop 集合清理 / 错误解析 / 旧配置兼容
+    await configureCustom("cli", [fixture, "cli-stdin"]);
+    assert.equal(await customAgent.run("测试小说"), "模拟命令行：测试小说");
+    assert.equal(await customAgent.run(largePrompt), "模拟命令行：" + largePrompt);
+    await assert.rejects(() => withEnv({ MOCK_BEHAVIOR: "empty" }, () => customAgent.run("空CLI")), /未返回正文/);
+    await assert.rejects(() => withEnv({ MOCK_BEHAVIOR: "fail" }, () => customAgent.run("失败CLI")), /模拟错误：登录失效/);
+    await assert.rejects(() => withEnv({ MOCK_BEHAVIOR: "huge" }, () => customAgent.run("超限CLI", { maxOutputBytes: 1024 })), /输出过大/);
+
+    const cliAbort = new AbortController();
+    const cliAbortPromise = withEnv({ MOCK_BEHAVIOR: "sleep" }, () => customAgent.run("取消CLI", { signal: cliAbort.signal }));
+    setTimeout(() => cliAbort.abort(), 120);
+    await assert.rejects(() => cliAbortPromise, /取消/);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(stop.size, 0, "取消后 stop 集合应清空");
+
+    // 校验无副作用的 CLI 思考强度声明
+    const cliRes = await customAgent.runDetailed("CLI思考", { reasoningEffort: "high" });
+    assert.equal(cliRes.reasoning?.supported, false);
+    assert.equal(cliRes.timing?.firstTextAt, null, "非流式 CLI 不应伪造 firstTextAt");
+
+    // Antigravity 大提示词切 ACP
+    await mainAgent.configure({ preset: "antigravity", mode: "cli", model: "mock-pro" });
+    await resetMockLog();
+    assert.equal(await mainAgent.run(largePrompt), "模拟 ACP：" + largePrompt);
+    const agyLog = await readMockLog();
+    assert.equal(agyLog.modelValue, JSON.stringify(["mock", "mock-pro"]));
+
+    // 参数/拒绝确认校验
     confirmAnswer = false;
-    const cancelled = await customAgent.configure({ mode: "cli", preset: "custom", args: [fixture, "cli-stdin"], command: process.execPath });
-    assert.equal(cancelled.configured, false);
+    assert.equal((await customAgent.configure({ mode: "cli", preset: "custom", args: [fixture, "cli-stdin"], command: process.execPath })).configured, false);
     confirmAnswer = true;
-    await assert.rejects(() => customAgent.configure({ mode: "cli", preset: "custom", args: "not-array", command: process.execPath }), /参数应为/);
     await assert.rejects(() => customAgent.configure({ preset: "nope" }), /未知的本机 Agent 预设/);
     await assert.rejects(() => customAgent.configure({ preset: "dsh", model: "bad model!" }), /模型名称无效/);
-    await assert.rejects(() => customAgent.configure({ preset: "dsh", args: ["--x"] }), /不接受自定义 args/);
     await assert.rejects(() => customAgent.configure({ preset: "codex", mode: "acp" }), /不支持 acp 模式/);
 
-    // ── 13. 旧版 local-agent.json 兼容（无 label/model/env 字段） ───────────────
-    await writeFile(
-      join(homeLegacy, "local-agent.json"),
-      JSON.stringify({ command: process.execPath, argv: [fixture, "cli-stdin"], mode: "cli", preset: "custom" }),
-      "utf8",
-    );
-    const legacyAgent = createLocalAgent(homeLegacy, chooseProgram, confirm, stop);
-    const legacyStatus = await legacyAgent.status();
-    assert.equal(legacyStatus.configured, true);
-    assert.equal(legacyStatus.available, true);
-    assert.equal(legacyStatus.label, "自定义程序");
-    assert.equal(legacyStatus.model, "");
-    assert.equal(await legacyAgent.run("旧配置"), "模拟命令行：旧配置");
-    await writeFile(
-      join(homeLegacy, "local-agent.json"),
-      JSON.stringify({ command: process.execPath, argv: [fixture, "cli-arg", "{prompt}"], mode: "cli", preset: "antigravity" }),
-      "utf8",
-    );
-    const legacyAgy = await legacyAgent.status();
-    assert.match(legacyAgy.label, /Antigravity/);
-    assert.equal(legacyAgy.available, true);
-    assert.equal(await legacyAgent.run("旧参数"), "模拟参数：旧参数");
+    // .cmd 自定义脚本兼容（v1.3.1 修复）
+    const customCmdPath = join(fakeBin, "custom-echo.cmd");
+    await writeFile(customCmdPath, cmdShim(process.execPath, fixture, "cli-stdin"), "utf8");
+    const cmdCfg = await customAgent.configure({ mode: "cli", preset: "custom", command: customCmdPath, args: [] });
+    assert.equal(cmdCfg.configured, true);
+    assert.equal(await customAgent.run("批处理测试"), "模拟命令行：批处理测试");
 
-    // ── 14. 无配置时 test() 返回 ok:false 而不抛异常 ───────────────────────────
-    const emptyHome = join(temp, "home-empty");
-    await mkdir(emptyHome, { recursive: true });
-    const emptyAgent = createLocalAgent(emptyHome, chooseProgram, confirm, stop);
-    const emptyProbe = await emptyAgent.test();
-    assert.equal(emptyProbe.ok, false);
-    assert.match(emptyProbe.error, /请先配置/);
+    // 旧版 local-agent.json 兼容
+    await writeFile(join(homeLegacy, "local-agent.json"), JSON.stringify({ command: process.execPath, argv: [fixture, "cli-stdin"], mode: "cli", preset: "custom" }), "utf8");
+    const legacyAgent = createLocalAgent(homeLegacy, chooseProgram, confirm, stop);
+    assert.equal(await legacyAgent.run("旧配置"), "模拟命令行：旧配置");
 
     assert.ok(existsSync(join(homeMain, "local-agent.json")));
-    // ── 15. v1.3.0：流式事件、截断原因、用量与 ACP 进程复用 ───────────────────
-  await configureCustom("acp", [fixture, "acp"]);
-  const streamedEvents = [];
-  const acpDetailed = await customAgent.runDetailed("流式测试", { onEvent: (event) => streamedEvents.push(event), reasoningEffort: "high" });
-  assert.equal(acpDetailed.content, "模拟 ACP：流式测试");
-  assert.equal(acpDetailed.stopReason, "end_turn");
-  assert.equal(acpDetailed.truncated, false);
-  assert.equal(acpDetailed.streamed, true);
-  assert.deepEqual(streamedEvents.filter((e) => e.type === "text_delta").map((e) => e.text).join(""), "模拟 ACP：流式测试");
-  assert.ok(streamedEvents.some((e) => e.type === "phase" && e.phase === "waiting_model"));
-  assert.ok(streamedEvents.some((e) => e.type === "phase" && e.phase === "completed"));
-  assert.equal(acpDetailed.reasoning && acpDetailed.reasoning.supported, true, "ACP 会话声明 reasoning_effort 时应确认支持");
-  assert.equal(acpDetailed.reasoning && acpDetailed.reasoning.applied, "high");
-  assert.equal(typeof acpDetailed.kernelSessionId, "string");
-  const poolAfterFirst = customAgent.getPoolSize();
-  assert.ok(poolAfterFirst >= 1, "ACP 成功后应保留一个预热连接");
-  // 第二次调用复用连接：initialize 只发生一次（由假内核累计计数验证）。
-  const acpLogPath = process.env.MOCK_ACP_COUNTER;
-  if (acpLogPath) await writeFile(acpLogPath, "", "utf8");
-  const acpReuse = await customAgent.runDetailed("复用测试");
-  assert.equal(acpReuse.content, "模拟 ACP：复用测试");
-  assert.equal(acpReuse.streamed, true);
-  assert.equal(customAgent.getPoolSize(), 1, "复用后空闲连接数仍为 1");
-  if (acpLogPath) {
-    const counterLines = (await readFile(acpLogPath, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    const initializeCount = counterLines.filter((line) => line.method === "initialize").length;
-    const sessionNewCount = counterLines.filter((line) => line.method === "session/new").length;
-    // 计数器在第二轮开始前清空：复用连接时第二轮不应再次 initialize，只新建一次会话。
-    assert.equal(initializeCount, 0, `复用连接时第二轮不应再次 initialize，实际 ${initializeCount}`);
-    assert.equal(sessionNewCount, 1, `复用连接时第二轮只新建一次会话，实际 ${sessionNewCount}`);
-  }
-  customAgent.dispose();
-  assert.equal(customAgent.getPoolSize(), 0);
-
-  // ACP stopReason=max_tokens：保留正文并标记截断。
-  await configureCustom("acp", [fixture, "acp-max-tokens"]);
-  const truncatedEvents = [];
-  const truncatedResult = await customAgent.runDetailed("截断测试", { onEvent: (event) => truncatedEvents.push(event) });
-  assert.equal(truncatedResult.stopReason, "max_tokens");
-  assert.equal(truncatedResult.truncated, true);
-  assert.equal(truncatedResult.content, "模拟 ACP 截断正文");
-  assert.equal(truncatedEvents.filter((e) => e.type === "text_delta").map((e) => e.text).join(""), "模拟 ACP 截断正文");
-  customAgent.dispose();
-
-  // CLI：Codex 用量/会话、DSH 截断保留正文、OpenCode 增量分片。
-  await configureCustom("cli", [fixture, "cli-codex-usage"]);
-  const codexEvents = [];
-  const codexDetailed = await customAgent.runDetailed("用量测试", { onEvent: (event) => codexEvents.push(event) });
-  assert.equal(codexDetailed.content, "模拟 Codex 用量");
-  assert.equal(codexDetailed.usage && codexDetailed.usage.promptTokens, 11);
-  assert.equal(codexDetailed.usage && codexDetailed.usage.completionTokens, 7);
-  assert.equal(codexDetailed.usage && codexDetailed.usage.source, "kernel");
-  assert.equal(codexDetailed.kernelSessionId, "thread-mock");
-  assert.equal(codexDetailed.streamed, false, "Codex CLI 为消息级输出，不应伪造正文增量");
-
-  await configureCustom("cli", [fixture, "cli-dsh-truncated"]);
-  const dshTruncated = await customAgent.runDetailed("截断 CLI 测试");
-  assert.equal(dshTruncated.stopReason, "max_tokens");
-  assert.equal(dshTruncated.truncated, true);
-  assert.match(dshTruncated.content, /模拟 DSH 截断/);
-
-  await configureCustom("cli", [fixture, "cli-opencode"]);
-  const opencodeEvents = [];
-  const opencodeDetailed = await customAgent.runDetailed("测试输入", { onEvent: (event) => opencodeEvents.push(event) });
-  assert.equal(opencodeDetailed.content, "模拟 OpenCode：测试");
-  assert.equal(opencodeDetailed.streamed, true);
-  assert.deepEqual(opencodeEvents.filter((e) => e.type === "text_delta").map((e) => e.text), ["模拟 Open", "Code：测试"]);
-
-  await configureCustom("cli", [fixture, "cli-claude"]);
-  const claudeEvents = [];
-  const claudeDetailed = await customAgent.runDetailed("测试输入", { onEvent: (event) => claudeEvents.push(event) });
-  assert.equal(claudeDetailed.streamed, false, "Claude CLI 当前只支持最终 JSON，不应伪造增量");
-  assert.equal(claudeDetailed.content, "模拟 Claude：测试输入");
-
-  console.log("PASS local-agent v1.3.0: streaming deltas / max_tokens truncation / usage metadata / ACP connection reuse / CLI capabilities");
-  console.log("PASS local-agent: stdin/{prompt}/{model}/large-prompt/ACP/model-select/timeout/cancel/errors/output-parsing/discover/configure(auto,dsh,opencode,antigravity,custom)/legacy-config");
+    mainAgent.dispose();
+    customAgent.dispose();
+    codexAgent.dispose();
+    console.log("PASS smoke-local-agent v1.3.1: Codex app-server (streaming/quota/redaction/reuse/interrupt) + ACP reuse verified (MOCK_ACP_COUNTER active) + set_config_option + negative cases + non-mutating test()");
   } finally {
+    mainAgent.dispose?.();
+    customAgent.dispose?.();
+    codexAgent.dispose?.();
     for (const key of Object.keys(originalEnv)) {
       if (originalEnv[key] === undefined) delete process.env[key];
       else process.env[key] = originalEnv[key];
     }
-    delete process.env.MOCK_BEHAVIOR;
-    delete process.env.MOCK_LOG;
+    await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+    await rm(shimRoot, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

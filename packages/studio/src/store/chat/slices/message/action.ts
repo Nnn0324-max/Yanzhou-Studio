@@ -82,6 +82,7 @@ function formatUserMessageForDisplay(text: string, attachments: ReadonlyArray<Ch
 
 export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions> = (set, get) => {
   const sendingChatSessions = new Set<string>();
+  const sendingProductionKeys = new Set<string>();
   const abortPreviousChatRound = (nextSessionId: string | null): void => {
     const previousSessionId = get().activeSessionId;
     if (!previousSessionId || previousSessionId === nextSessionId) return;
@@ -89,14 +90,38 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     void get().abortSession(previousSessionId, "chat");
   };
 
+  const rememberBookSession = (
+    prev: Record<string, string> | undefined,
+    bookId: string | null | undefined,
+    sessionId: string | null,
+  ): Record<string, string> | undefined => {
+    if (!bookId || !sessionId) return prev;
+    if (prev?.[bookId] === sessionId) return prev;
+    return { ...(prev ?? {}), [bookId]: sessionId };
+  };
+
   return {
     activateSession: (sessionId) => {
       abortPreviousChatRound(sessionId);
-      set({ activeSessionId: sessionId });
+      set((state) => ({
+        activeSessionId: sessionId,
+        lastSessionIdByBook: rememberBookSession(
+          state.lastSessionIdByBook,
+          sessionId ? state.sessions[sessionId]?.bookId : null,
+          sessionId,
+        ),
+      }));
     },
 
     focusSession: (sessionId) => {
-      set({ activeSessionId: sessionId });
+      set((state) => ({
+        activeSessionId: sessionId,
+        lastSessionIdByBook: rememberBookSession(
+          state.lastSessionIdByBook,
+          sessionId ? state.sessions[sessionId]?.bookId : null,
+          sessionId,
+        ),
+      }));
     },
 
   setSessionPlayMode: (sessionId, playMode) => {
@@ -219,7 +244,20 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       };
     }),
 
-  setSelectedModel: (model, service) => set({ selectedModel: model, selectedService: service }),
+  setSelectedModel: (model, service) => {
+    const prevModel = get().selectedModel;
+    const prevService = get().selectedService;
+    set({ selectedModel: model, selectedService: service });
+    if (prevModel !== model || prevService !== service) {
+      const runStore = useRunStatusStore.getState();
+      const sessions = get().sessions;
+      for (const sid of Object.keys(runStore.runs)) {
+        if (!sessions[sid]?.isChatStreaming) {
+          runStore.clear(sid);
+        }
+      }
+    }
+  },
 
   loadSessionList: async (bookId) => {
     const query = bookId === null ? "null" : encodeURIComponent(bookId);
@@ -425,6 +463,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         const nextBookId = detail.bookId ?? runtime?.bookId ?? null;
         const baseMessages = runtime?.messages.length ? runtime.messages : messages;
         const nextMessages = task ? mergeTaskExecution(baseMessages, task.execution) : baseMessages;
+        const keepStreaming = Boolean(taskRunning || runtime?.isChatStreaming || runtime?.stream);
         return {
           sessions: {
             ...state.sessions,
@@ -441,7 +480,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
               playMode: detail.playMode ?? runtime?.playMode,
               title: detail.title ?? runtime?.title ?? null,
               messages: nextMessages,
-              isStreaming: taskRunning,
+              isStreaming: keepStreaming,
             },
           },
           sessionIdsByBook: {
@@ -460,18 +499,20 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
 
       if (taskRunning && task) {
         const current = get().sessions[detailSessionId];
-        current?.stream?.close();
-        const streamEs = new EventSource(`/api/v1/events?sessionId=${encodeURIComponent(detailSessionId)}`);
-        set((state) => ({
-          sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: streamEs, isStreaming: true })),
-        }));
-        attachSessionStreamListeners({
-          sessionId: detailSessionId,
-          streamTs: task.execution.startedAt,
-          streamEs,
-          set,
-          get,
-        });
+        // 若请求飞行期间已开启聊天流或新流，绝不关闭现有 EventSource。
+        if (!current?.stream) {
+          const streamEs = new EventSource(`/api/v1/events?sessionId=${encodeURIComponent(detailSessionId)}`);
+          set((state) => ({
+            sessions: updateSession(state.sessions, detailSessionId, () => ({ stream: streamEs, isStreaming: true })),
+          }));
+          attachSessionStreamListeners({
+            sessionId: detailSessionId,
+            streamTs: task.execution.startedAt,
+            streamEs,
+            set,
+            get,
+          });
+        }
       }
     } catch (error) {
       // 读取失败要显式提示，避免打开会话后只看到一片空白。
@@ -508,18 +549,32 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     };
 
     if (!get().selectedModel) {
+      const noModelMsg = tr("请先选择一个模型", "Select a model first");
       get().addUserMessage(sessionId, formatUserMessageForDisplay(userInstruction, attachments));
-      get().addErrorMessage(sessionId, tr("请先选择一个模型", "Select a model first"));
+      get().addErrorMessage(sessionId, noModelMsg);
       rememberFailedSend();
+      useRunStatusStore.getState().finish(sessionId, "error", noModelMsg);
       return;
     }
+    const productionLockKey = isProductionTaskSend ? `${sessionId}:${options?.requestedIntent ?? "prod"}` : null;
     if (!isProductionTaskSend) {
       if (sendingChatSessions.has(sessionId)) return;
       sendingChatSessions.add(sessionId);
+    } else if (productionLockKey) {
+      if (sendingProductionKeys.has(productionLockKey)) return;
+      sendingProductionKeys.add(productionLockKey);
     }
     const activeTurnId = nanoid();
     const releaseChatLock = () => {
       if (!isProductionTaskSend) sendingChatSessions.delete(sessionId);
+      else if (productionLockKey) sendingProductionKeys.delete(productionLockKey);
+    };
+    const isTurnStaleOrCancelled = (): boolean => {
+      const rt = get().sessions[sessionId];
+      if (!rt) return true;
+      if (rt.cancelledTurns?.includes(activeTurnId)) return true;
+      if (!isProductionTaskSend && rt.activeTurnId && rt.activeTurnId !== activeTurnId) return true;
+      return false;
     };
     // 在任何 await 之前同步置位流式状态：双击/连按 Enter 时第二次调用会被
     // 顶部的 isChatStreaming 检查挡住，草稿会话也不会重复 POST /sessions。
@@ -544,6 +599,10 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ sessionId, bookId: session.bookId, sessionKind, playMode }),
         });
+        if (isTurnStaleOrCancelled()) {
+          releaseChatLock();
+          return;
+        }
         // 落盘成功：把 isDraft 翻成 false，同时把 sessionId 追加进 sessionIdsByBook
         // 让侧边栏现在才看到这条会话。
         set((state) => ({
@@ -582,13 +641,12 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
     set((state) => ({
       input: "",
       activeSessionId: sessionId,
+      lastSessionIdByBook: rememberBookSession(state.lastSessionIdByBook, activeBookId ?? session.bookId, sessionId),
     }));
 
     get().addUserMessage(sessionId, formatUserMessageForDisplay(userInstruction, attachments));
-    // 单连接原则：任务恢复流等旧连接先关掉，换成本轮的新连接。
-    // 运行中的任务卡不受影响——新连接建立时服务端会重放 running 快照，
-    // 任务日志（log）与收尾（tool:end）都按 execution id 匹配，与 streamTs 无关。
-    session.stream?.close();
+    // 单连接原则：读取最新 stream 再关闭，避免误关飞行期间替换进来的新连接。
+    get().sessions[sessionId]?.stream?.close();
     const streamEs = new EventSource(`/api/v1/events?sessionId=${encodeURIComponent(sessionId)}`);
     set((state) => ({
       sessions: updateSession(state.sessions, sessionId, () => ({ stream: streamEs })),
@@ -610,6 +668,23 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         streamEs.addEventListener("error", done, { once: true });
         window.setTimeout(done, 400);
       });
+    }
+
+    if (isTurnStaleOrCancelled()) {
+      const rt = get().sessions[sessionId];
+      if (rt?.stream === streamEs) {
+        const taskInFlight = hasAnyInFlightExecution(rt.messages);
+        if (!taskInFlight) streamEs.close();
+        set((state) => ({
+          sessions: updateSession(state.sessions, sessionId, () => ({
+            isChatStreaming: false,
+            isStreaming: taskInFlight,
+            stream: taskInFlight ? streamEs : null,
+          })),
+        }));
+      }
+      releaseChatLock();
+      return;
     }
 
     try {
@@ -643,23 +718,35 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
       }
       if (data?.cancelled) {
         useRunStatusStore.getState().finish(sessionId, "cancelled", data.response);
+        return;
       } else if (data?.meta) {
         const source = data.meta.usage?.source;
+        const usageSource = source === "kernel" || source === "actual"
+          ? "actual" as const
+          : source === "estimated"
+            ? "estimated" as const
+            : undefined;
         useRunStatusStore.getState().mergeMeta(sessionId, {
           ...(data.meta.model ? { model: data.meta.model } : {}),
           ...(data.meta.service ? { service: data.meta.service } : {}),
+          ...(data.meta.kernel ? { kernel: data.meta.kernel } : {}),
+          ...(data.meta.kernelSessionId ? { kernelSessionId: data.meta.kernelSessionId } : {}),
+          ...(data.meta.contextWindow !== undefined ? { contextWindow: data.meta.contextWindow } : {}),
           ...(data.meta.usage?.promptTokens !== undefined ? { promptTokens: data.meta.usage.promptTokens } : {}),
           ...(data.meta.usage?.completionTokens !== undefined ? { completionTokens: data.meta.usage.completionTokens } : {}),
           ...(data.meta.usage?.totalTokens !== undefined ? { totalTokens: data.meta.usage.totalTokens } : {}),
-          ...(source === "kernel" || source === "actual" ? { usageSource: "actual" as const } : source === "estimated" ? { usageSource: "estimated" as const } : {}),
+          ...(usageSource ? { usageSource } : {}),
           ...(data.meta.stopReason ? { stopReason: data.meta.stopReason } : {}),
-          ...(data.meta.truncated ? { truncated: true } : {}),
+          truncated: Boolean(data.meta.truncated),
           ...(data.meta.requestedReasoningEffort || data.meta.reasoning?.requested
             ? { reasoningRequested: data.meta.requestedReasoningEffort ?? data.meta.reasoning?.requested }
             : {}),
           ...(data.meta.reasoning?.applied ? { reasoningApplied: data.meta.reasoning.applied } : {}),
           ...(typeof data.meta.reasoning?.supported === "boolean" ? { reasoningSupported: data.meta.reasoning.supported } : {}),
           ...(data.meta.reasoning?.options ? { reasoningOptions: data.meta.reasoning.options } : {}),
+          ...(data.meta.reasoning?.error ? { reasoningError: data.meta.reasoning.error } : {}),
+          ...(data.meta.quota ? { quota: data.meta.quota } : {}),
+          ...(data.meta.timing ? { timing: data.meta.timing } : {}),
         });
         if (data.meta.truncated) {
           notify({
@@ -723,6 +810,7 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
         // 用户中途主动停止（abortSession）会先把 isChatStreaming 置回 false：
         // 那不算失败，不记录重试。
         if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+        return;
       } else if (finalContent) {
         if (hasStream) {
           get().finalizeStream(sessionId, streamTs, finalContent, toolCall);
@@ -766,15 +854,23 @@ export const createMessageSlice: StateCreator<ChatStore, [], [], MessageActions>
           get().addErrorMessage(sessionId, emptyMessage);
           // 空响应同样算这轮失败；用户主动停止的轮 isChatStreaming 已是 false，不记录。
           if (get().sessions[sessionId]?.isChatStreaming) rememberFailedSend();
+          useRunStatusStore.getState().finish(sessionId, "error", emptyMessage);
+          return;
         }
       }
-      if (useRunStatusStore.getState().runs[sessionId]?.phase !== "cancelled") {
+      const currentPhase = useRunStatusStore.getState().runs[sessionId]?.phase;
+      if (currentPhase !== "cancelled" && currentPhase !== "error") {
         useRunStatusStore.getState().finish(sessionId, "completed");
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorLike = error as { status?: number; cancelled?: boolean; code?: string } | null;
       // 从“创作现场”停止任务或其它途径中止时，服务端可能以 409 返回已取消的响应；
       // SSE 的 agent:aborted 已把本轮标记为“已取消”，这里不再把它显示成失败。
+      if (errorLike?.cancelled === true || (errorLike?.status === 409 && /cancel|abort|取消|停止/i.test(errorMessage))) {
+        useRunStatusStore.getState().finish(sessionId, "cancelled", errorMessage);
+        return;
+      }
       if (useRunStatusStore.getState().runs[sessionId]?.phase === "cancelled") return;
       const runtimeNow = get().sessions[sessionId];
       if (runtimeNow?.cancelledTurns?.includes(activeTurnId) || (runtimeNow && runtimeNow.activeTurnId !== activeTurnId && !runtimeNow.isChatStreaming)) {

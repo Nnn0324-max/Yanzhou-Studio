@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import { gzipSync } from "node:zlib";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   StateManager,
@@ -151,16 +151,19 @@ import {
   LOCAL_AGENT_SERVICE_ID,
   isLocalAgentServiceId,
   type LocalAgent,
+  type LocalAgentDiagnostics,
   type LocalAgentKernelInfo,
   type LocalAgentStatus,
 } from "./local-agent.js";
 import {
   deleteStudioTaskSnapshot,
   findStudioTaskSnapshot,
+  getPendingTaskWritesCount,
   isActiveStudioTaskStatus,
   listStudioTaskSnapshots,
   loadStudioTaskSnapshot,
   saveStudioTaskSnapshot,
+  type StudioTaskArtifact,
   type StudioTaskExecution,
   type StudioTaskRequest,
   type StudioTaskSnapshot,
@@ -696,13 +699,13 @@ async function normalizeAgentAttachments(
     if (parsed.buffer.byteLength > MAX_AGENT_ATTACHMENT_BYTES) {
       throw new ApiError(413, "ATTACHMENT_TOO_LARGE", `${filename} exceeds ${MAX_AGENT_ATTACHMENT_BYTES} bytes`);
     }
-    await mkdir(uploadDir, { recursive: true });
     const storedName = `${Date.now()}-${index + 1}-${filename}`;
     const storedPath = join(uploadDir, storedName);
-    await writeFile(storedPath, parsed.buffer);
     const relPath = toPosixPath(relative(root, storedPath));
 
     if (mimeType.startsWith("image/")) {
+      await mkdir(uploadDir, { recursive: true });
+      await writeFile(storedPath, parsed.buffer);
       out.push({
         id: payload.id || `${Date.now()}-${index}`,
         filename,
@@ -722,6 +725,8 @@ async function normalizeAgentAttachments(
       if (text.length > MAX_AGENT_ATTACHMENT_TEXT_CHARS) {
         throw new ApiError(413, "ATTACHMENT_TEXT_TOO_LARGE", `${filename} is too large to inject without semantic compaction`);
       }
+      await mkdir(uploadDir, { recursive: true });
+      await writeFile(storedPath, parsed.buffer);
       out.push({
         id: payload.id || `${Date.now()}-${index}`,
         filename,
@@ -733,6 +738,8 @@ async function normalizeAgentAttachments(
       continue;
     }
 
+    await mkdir(uploadDir, { recursive: true });
+    await writeFile(storedPath, parsed.buffer);
     out.push({
       id: payload.id || `${Date.now()}-${index}`,
       filename,
@@ -1135,12 +1142,12 @@ interface CollectedToolExec {
   tool: string;
   agent?: string;
   label: string;
-  status: "running" | "completed" | "error" | "cancelled";
+  status: "running" | "cancelling" | "completed" | "error" | "cancelled";
   args?: Record<string, unknown>;
   result?: string;
   details?: unknown;
   error?: string;
-  stages?: Array<{ label: string; status: "pending" | "completed" }>;
+  stages?: Array<{ label: string; status: "pending" | "active" | "completed"; startedAt?: number; completedAt?: number }>;
   logs?: string[];
   startedAt: number;
   completedAt?: number;
@@ -1152,10 +1159,31 @@ interface CollectedToolExec {
   reasoningEffort?: string;
   usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source: "actual" | "estimated" };
   truncated?: boolean;
+  stopReason?: string;
   saveStatus?: "pending" | "saving" | "saved" | "failed";
   checkpoint?: { readonly at: number; readonly label: string; readonly bookId?: string; readonly chaptersWritten?: number };
   request?: StudioTaskRequest;
-  artifacts?: ReadonlyArray<{ readonly kind: "outline" | "characters" | "world" | "volume" | "chapter" | "diff" | "other"; readonly title: string; readonly chapterNumber?: number; readonly state: "generating" | "candidate" | "saved"; readonly chars?: number; readonly updatedAt: number }>;
+  artifacts?: ReadonlyArray<StudioTaskArtifact>;
+}
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function normalizeTaskUsage(raw: unknown): CollectedToolExec["usage"] | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const promptTokens = typeof rec.promptTokens === "number" && Number.isFinite(rec.promptTokens) ? rec.promptTokens : undefined;
+  const completionTokens = typeof rec.completionTokens === "number" && Number.isFinite(rec.completionTokens) ? rec.completionTokens : undefined;
+  const totalTokens = typeof rec.totalTokens === "number" && Number.isFinite(rec.totalTokens) ? rec.totalTokens : undefined;
+  if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return undefined;
+  const source: "actual" | "estimated" = rec.source === "estimated" ? "estimated" : "actual";
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    source,
+  };
 }
 
 class ConfirmedActionExecutionError extends Error {
@@ -1252,6 +1280,8 @@ async function executeConfirmedProductionAction(args: {
   readonly taskId: string;
   readonly sourceRequestId?: string;
   readonly signal: AbortSignal;
+  readonly broadcast: (event: string, data: unknown) => void;
+  readonly onPreviewText?: (text: string) => void;
   readonly onTaskChange: (exec: CollectedToolExec) => Promise<void>;
 }): Promise<CollectedToolExec> {
   const lang = args.language ?? "zh";
@@ -1576,6 +1606,8 @@ async function executeConfirmedProductionAction(args: {
     throw new ApiError(400, "UNSUPPORTED_CONFIRMED_ACTION", `Unsupported confirmed action: ${args.requestedIntent}`);
   }
 
+  const nowStart = Date.now();
+  const stageLabels = agent ? pipelineStages(agent, lang) : undefined;
   const exec: CollectedToolExec = {
     id,
     tool: tool.name,
@@ -1583,8 +1615,12 @@ async function executeConfirmedProductionAction(args: {
     label: resolveToolLabel(tool.name, agent, lang),
     status: "running",
     args: params,
-    stages: agent ? pipelineStages(agent, lang)?.map(label => ({ label, status: "pending" as const })) : undefined,
-    startedAt: Date.now(),
+    stages: stageLabels?.map((label, idx) => ({
+      label,
+      status: idx === 0 ? "active" as const : "pending" as const,
+      ...(idx === 0 ? { startedAt: nowStart } : {}),
+    })),
+    startedAt: nowStart,
   };
 
   await args.onTaskChange(exec);
@@ -1592,7 +1628,7 @@ async function executeConfirmedProductionAction(args: {
   // background: true 标明这是后台生产任务的工具启动（聊天轮工具不带）。
   // free-text 命中写章启发式时前端在发送时无法预知这轮会按任务执行，
   // 收到这个标记后把该轮从聊天轮重分类为任务轮。
-  broadcast("tool:start", {
+  args.broadcast("tool:start", {
     sessionId: args.streamSessionId,
     id,
     tool: tool.name,
@@ -1609,20 +1645,46 @@ async function executeConfirmedProductionAction(args: {
       args.signal,
       (partialResult: unknown) => {
         const progress = toolResultText(partialResult, lang);
-        if (progress) exec.logs = [...(exec.logs ?? []), progress].slice(-80);
+        if (progress) {
+          exec.logs = [...(exec.logs ?? []), progress].slice(-80);
+          args.onPreviewText?.(progress);
+        }
         void args.onTaskChange(exec).catch(() => undefined);
       },
     );
+    if (args.signal.aborted) {
+      throw new Error("Task aborted");
+    }
+    const rawResult = result as {
+      isError?: boolean;
+      details?: Record<string, unknown>;
+    } | null | undefined;
+    const details = rawResult?.details && typeof rawResult.details === "object" ? rawResult.details : undefined;
+    const normalizedUsage = normalizeTaskUsage(details?.usage ?? details?.tokenUsage);
+    if (normalizedUsage) exec.usage = normalizedUsage;
+    if (details?.truncated === true) exec.truncated = true;
+    if (typeof details?.stopReason === "string" && details.stopReason) exec.stopReason = details.stopReason;
+    if (typeof details?.kernel === "string" && details.kernel) exec.kernel = details.kernel;
+    const appliedReasoning = typeof details?.appliedReasoningEffort === "string"
+      ? details.appliedReasoningEffort
+      : (typeof details?.reasoningEffort === "string" ? details.reasoningEffort : undefined);
+    if (appliedReasoning) exec.reasoningEffort = appliedReasoning;
     // 工具可以在结果里带 isError=true 表示"执行完成但结果需要人工处理"
     //（如写章完成但审稿未通过）：任务卡按错误态展示，请求仍按成功返回结果文本。
-    const resultIsError = Boolean((result as { isError?: boolean } | null | undefined)?.isError);
+    const resultIsError = Boolean(rawResult?.isError);
+    const finishedAt = Date.now();
     exec.status = resultIsError ? "error" : "completed";
-    exec.completedAt = Date.now();
+    exec.completedAt = finishedAt;
     exec.result = toolResultText(result, lang);
-    exec.details = (result as { details?: unknown } | undefined)?.details;
-    exec.stages = exec.stages?.map(stage => ({ ...stage, status: "completed" as const }));
+    exec.details = details;
+    exec.stages = exec.stages?.map((stage) => ({
+      ...stage,
+      status: "completed" as const,
+      startedAt: stage.startedAt ?? exec.startedAt,
+      completedAt: stage.completedAt ?? finishedAt,
+    }));
     await args.onTaskChange(exec);
-    broadcast("tool:end", {
+    args.broadcast("tool:end", {
       sessionId: args.streamSessionId,
       id,
       tool: tool.name,
@@ -1642,7 +1704,7 @@ async function executeConfirmedProductionAction(args: {
     exec.completedAt = Date.now();
     exec.error = finalMessage;
     await args.onTaskChange(exec);
-    broadcast("tool:end", {
+    args.broadcast("tool:end", {
       sessionId: args.streamSessionId,
       id,
       tool: tool.name,
@@ -1662,16 +1724,11 @@ interface StudioBookListSummary {
   readonly [key: string]: unknown;
 }
 
-// --- Event bus for SSE ---
+// --- Event bus types ---
 
-type EventHandler = (event: string, data: unknown) => void;
-const subscribers = new Set<EventHandler>();
-const bookCreateStatus = new Map<string, { status: "creating" | "error"; error?: string }>();
+type EventHandler = (event: string, data: unknown, seq?: number) => void;
 /** 本机 Agent 调用的异步上下文：把内核阶段事件关联回会话/任务（并发调用互不串扰）。 */
 const localAgentPhaseContext = new AsyncLocalStorage<{ readonly sessionId?: string; readonly taskId?: string; readonly bookId?: string }>();
-
-// 内存缓存：service -> 模型列表 + 更新时间戳；避免每次 sidebar 挂载时都打真实 LLM /models
-const modelListCache = new Map<string, { models: Array<{ id: string; name: string }>; at: number }>();
 
 interface ServiceConfigEntry {
   service: string;
@@ -1716,28 +1773,9 @@ interface ServiceProbeResult {
   error?: string;
 }
 
-function broadcast(event: string, data: unknown): void {
-  for (const handler of subscribers) {
-    handler(event, data);
-  }
-  // 书架摘要缓存跟随作品写入事件失效：任何会新增/删除章节或作品的广播
-  // 都让摘要在下一次读取时重新核对磁盘，而不是依赖前端猜。
-  if (BOOK_MUTATION_EVENTS.has(event)) {
-    const bookId = data && typeof data === "object" && typeof (data as { bookId?: unknown }).bookId === "string"
-      ? (data as { bookId: string }).bookId
-      : undefined;
-    for (const hook of bookSummaryInvalidationHooks) {
-      try {
-        hook(bookId);
-      } catch {
-        /* 缓存失效失败不影响事件分发。 */
-      }
-    }
-  }
-}
-
 const BOOK_MUTATION_EVENTS = new Set([
   "book:created",
+  "book:updated",
   "book:deleted",
   "write:complete",
   "chapter:deleted",
@@ -1748,8 +1786,11 @@ const BOOK_MUTATION_EVENTS = new Set([
   "fanfic:refresh:complete",
   "rewrite:complete",
   "revise:complete",
+  "foundation:revised",
+  "repair-state:complete",
+  "resync:complete",
+  "style:complete",
 ]);
-const bookSummaryInvalidationHooks = new Set<(bookId?: string) => void>();
 
 function deriveBookIdFromTitle(title: string): string {
   return title
@@ -1805,7 +1846,10 @@ async function loadStudioBookListSummary(
   bookId: string,
 ): Promise<StudioBookListSummary> {
   const book = await state.loadBookConfig(bookId);
-  const nextChapter = await state.getNextChapterNumber(bookId);
+  const readOnlyFn = (state as { getNextChapterNumberReadOnly?: (id: string) => Promise<number> }).getNextChapterNumberReadOnly;
+  const nextChapter = typeof readOnlyFn === "function"
+    ? await readOnlyFn.call(state, bookId)
+    : await state.getNextChapterNumber(bookId);
   return { ...book, chaptersWritten: nextChapter - 1 };
 }
 
@@ -2666,22 +2710,22 @@ async function localAgentStatusSafe(localAgent?: LocalAgent): Promise<LocalAgent
   }
 }
 
-async function localAgentDiscoverSafe(localAgent?: LocalAgent): Promise<LocalAgentKernelInfo[]> {
+async function localAgentDiscoverSafe(localAgent?: LocalAgent, refresh = false): Promise<LocalAgentKernelInfo[]> {
   if (!localAgent?.discover) return [];
   try {
-    const discovered = await localAgent.discover();
+    const discovered = await localAgent.discover(refresh ? { refresh: true } : undefined);
     return Array.isArray(discovered?.kernels) ? [...discovered.kernels] : [];
   } catch {
     return [];
   }
 }
 
-async function probeLocalAgent(localAgent?: LocalAgent): Promise<{ ok: boolean; text?: string; error?: string }> {
+async function probeLocalAgent(localAgent?: LocalAgent, candidate?: Record<string, unknown>): Promise<{ ok: boolean; text?: string; error?: string; timing?: unknown; capabilities?: unknown; quota?: unknown }> {
   if (!localAgent) {
     return { ok: false, error: "本机 Agent 仅在 Windows 桌面版可用。" };
   }
   try {
-    if (localAgent.test) return await localAgent.test();
+    if (localAgent.test) return await localAgent.test(candidate);
     const status = await localAgent.status();
     if (!status.configured) return { ok: false, error: "请先选择并启用本机 Agent 内核。" };
     const text = await localAgent.run("只回复：OK");
@@ -2745,9 +2789,10 @@ function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined,
   if (!localAgent) return;
 
   app.get("/api/v1/local-agent", async (c) => {
+    const refresh = c.req.query("refresh") === "1";
     const [status, kernels, raw] = await Promise.all([
       localAgentStatusSafe(localAgent),
-      localAgentDiscoverSafe(localAgent),
+      localAgentDiscoverSafe(localAgent, refresh),
       loadRawConfig(root).catch(() => ({} as Record<string, unknown>)),
     ]);
     const llm = (raw.llm as Record<string, unknown> | undefined) ?? {};
@@ -2762,11 +2807,27 @@ function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined,
 
   app.put("/api/v1/local-agent", async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const prevStatus = await localAgentStatusSafe(localAgent);
     try {
       const result = await localAgent.configure(body) as { configured?: boolean } | undefined;
       if (!result?.configured) return c.json({ ...(result ?? {}), configured: false, activated: false });
       const activate = body.activate !== false;
-      if (activate) await activateLocalAgentService(root);
+      if (activate) {
+        try {
+          await activateLocalAgentService(root);
+        } catch (activateError) {
+          // 激活失败时回滚本机 Agent 配置，避免内存与 inkos.json 状态分叉。
+          if (prevStatus.configured) {
+            await localAgent.configure({
+              preset: prevStatus.preset,
+              mode: prevStatus.mode,
+              model: prevStatus.model,
+              command: prevStatus.command,
+            }).catch(() => undefined);
+          }
+          throw activateError;
+        }
+      }
       const status = await localAgentStatusSafe(localAgent);
       return c.json({ ...result, configured: true, activated: activate, status });
     } catch (error) {
@@ -2781,17 +2842,11 @@ function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined,
 
   app.post("/api/v1/local-agent/test", async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-    try {
-      if (body.preset || body.mode) {
-        const configInput = { ...body };
-        delete configInput.activate;
-        const result = await localAgent.configure(configInput) as { configured?: boolean } | undefined;
-        if (!result?.configured) return c.json({ ok: false, error: "未选择可用的本机 Agent 内核。" }, 400);
-      }
-    } catch (error) {
-      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400);
-    }
-    const probe = await probeLocalAgent(localAgent);
+    // 非破坏性探测：不再调用 localAgent.configure()，避免测试候选内核覆盖当前已启用配置。
+    const candidate = { ...body };
+    delete candidate.activate;
+    const hasCandidate = Object.keys(candidate).length > 0;
+    const probe = await probeLocalAgent(localAgent, hasCandidate ? candidate : undefined);
     return c.json(probe, probe.ok ? 200 : 400);
   });
 
@@ -2816,6 +2871,145 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   const app = new Hono();
   const state = new StateManager(root);
   let cachedConfig = initialConfig;
+  const serverStartedAt = Date.now();
+  const subscribers = new Set<EventHandler>();
+  const bookCreateStatus = new Map<string, { status: "creating" | "error"; error?: string }>();
+  const modelListCache = new Map<string, { models: Array<{ id: string; name: string }>; at: number }>();
+  const bookSummaryInvalidationHooks = new Set<(bookId?: string) => void>();
+  let sseEventSeq = 0;
+  let apiTotalRequests = 0;
+  let apiInFlight = 0;
+  let activeChatTurns = 0;
+  const apiRecentErrors: Array<{ readonly at: number; readonly method: string; readonly path: string; readonly status: number; readonly code?: string }> = [];
+  const activeBookOperations = new Map<string, string>();
+  const livePreviewBuffers = new Map<string, {
+    text: string;
+    updatedAt: number;
+    lastBroadcastAt: number;
+    timer?: ReturnType<typeof setTimeout>;
+    title?: string;
+    chapterNumber?: number;
+  }>();
+  const MAX_LIVE_PREVIEW_CHARS = 64 * 1024;
+  const MAX_LIVE_PREVIEW_TASKS = 50;
+  const MAX_DELETED_SESSION_IDS = 2000;
+  const MAX_LAST_TASK_BROADCAST_ENTRIES = 500;
+  let disposed = false;
+
+  const broadcast = (event: string, data: unknown): void => {
+    sseEventSeq += 1;
+    const seq = sseEventSeq;
+    for (const handler of [...subscribers]) {
+      try {
+        (handler as (ev: string, payload: unknown, id?: number) => void)(event, data, seq);
+      } catch {
+        // 单个订阅者异常不影响其他连接。
+      }
+    }
+    // 书架摘要缓存跟随作品写入事件失效：任何会新增/删除章节或作品的广播
+    // 都让摘要在下一次读取时重新核对磁盘，而不是依赖前端猜。
+    if (BOOK_MUTATION_EVENTS.has(event)) {
+      const bookId = data && typeof data === "object" && typeof (data as { bookId?: unknown }).bookId === "string"
+        ? (data as { bookId: string }).bookId
+        : undefined;
+      for (const hook of bookSummaryInvalidationHooks) {
+        try {
+          hook(bookId);
+        } catch {
+          /* 缓存失效失败不影响事件分发。 */
+        }
+      }
+    }
+  };
+
+  const emitTaskPreview = (taskId: string, force = false): void => {
+    const entry = livePreviewBuffers.get(taskId);
+    if (!entry) return;
+    const now = Date.now();
+    const doEmit = () => {
+      entry.lastBroadcastAt = Date.now();
+      entry.timer = undefined;
+      broadcast("task:preview", {
+        taskId,
+        text: entry.text,
+        chars: entry.text.length,
+        updatedAt: entry.updatedAt,
+        ...(entry.title ? { title: entry.title } : {}),
+        ...(entry.chapterNumber ? { chapterNumber: entry.chapterNumber } : {}),
+      });
+    };
+    if (force || now - entry.lastBroadcastAt >= 150) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+      doEmit();
+      return;
+    }
+    if (!entry.timer) {
+      const delay = Math.max(16, 150 - (now - entry.lastBroadcastAt));
+      entry.timer = setTimeout(doEmit, delay);
+      entry.timer.unref?.();
+    }
+  };
+
+  const appendLivePreview = (taskId: string, delta: string, meta?: { readonly title?: string; readonly chapterNumber?: number }): void => {
+    if (!delta) return;
+    let entry = livePreviewBuffers.get(taskId);
+    if (!entry) {
+      if (livePreviewBuffers.size >= MAX_LIVE_PREVIEW_TASKS) {
+        const oldestKey = livePreviewBuffers.keys().next().value;
+        if (oldestKey) {
+          const evicted = livePreviewBuffers.get(oldestKey);
+          if (evicted?.timer) clearTimeout(evicted.timer);
+          livePreviewBuffers.delete(oldestKey);
+        }
+      }
+      entry = { text: "", updatedAt: Date.now(), lastBroadcastAt: 0 };
+      livePreviewBuffers.set(taskId, entry);
+    }
+    entry.text = (entry.text + delta).slice(-MAX_LIVE_PREVIEW_CHARS);
+    entry.updatedAt = Date.now();
+    if (meta?.title) entry.title = meta.title;
+    if (meta?.chapterNumber) entry.chapterNumber = meta.chapterNumber;
+    emitTaskPreview(taskId, false);
+  };
+
+  const schedulePreviewCleanup = (taskId: string): void => {
+    const entry = livePreviewBuffers.get(taskId);
+    if (!entry) return;
+    emitTaskPreview(taskId, true);
+    const timer = setTimeout(() => {
+      const current = livePreviewBuffers.get(taskId);
+      if (current?.timer) clearTimeout(current.timer);
+      livePreviewBuffers.delete(taskId);
+    }, 30 * 60 * 1000);
+    timer.unref?.();
+  };
+
+  const readBookChaptersWrittenSafe = async (bookId: string | undefined): Promise<number | undefined> => {
+    if (!bookId || !isSafeBookId(bookId)) return undefined;
+    try {
+      const readOnlyFn = (state as { getNextChapterNumberReadOnly?: (id: string) => Promise<number> }).getNextChapterNumberReadOnly;
+      if (typeof readOnlyFn === "function") {
+        return Math.max(0, (await readOnlyFn.call(state, bookId)) - 1);
+      }
+      const files = await readdir(join(state.bookDir(bookId), "chapters"));
+      const nums = new Set<number>();
+      for (const file of files) {
+        const match = file.match(/^(\d+)[_-]?(.*?)\.md$/);
+        if (!match) continue;
+        const n = Number.parseInt(match[1]!, 10);
+        if (Number.isInteger(n) && n > 0) nums.add(n);
+      }
+      let contiguous = 0;
+      while (nums.has(contiguous + 1)) contiguous += 1;
+      return contiguous;
+    } catch {
+      return undefined;
+    }
+  };
+
   // 统一日志：所有模块共用同一份环形缓冲 + NDJSON 历史，/logs 与 SSE 读同一来源。
   const logStore = createStudioLogStore({ root });
   const logStoreReady = logStore.init();
@@ -2842,6 +3036,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const agent = overrides.localAgent!;
         const ctx = localAgentPhaseContext.getStore();
         const emit = (event: { readonly type: string; readonly text?: string; readonly phase?: string; readonly label?: string }) => {
+          if (event.type === "text_delta" && event.text && ctx?.taskId) {
+            appendLivePreview(ctx.taskId, event.text);
+          }
           if (event.type === "phase") {
             const label = event.label ?? event.phase ?? "处理中";
             broadcast("agent:phase", {
@@ -2866,7 +3063,21 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         };
         try {
           if (typeof agent.runDetailed === "function") {
-            return await agent.runDetailed(prompt, { signal, maxTokens, reasoningEffort, sessionKey, onEvent: emit });
+            const { timing, ...rest } = await agent.runDetailed(prompt, { signal, maxTokens, reasoningEffort, sessionKey, onEvent: emit });
+            return {
+              ...rest,
+              ...(timing
+                ? {
+                    timing: {
+                      startedAt: timing.startedAt,
+                      firstEventAt: timing.firstEventAt ?? null,
+                      firstTextAt: timing.firstTextAt ?? null,
+                      completedAt: timing.completedAt,
+                      durationMs: timing.durationMs,
+                    },
+                  }
+                : {}),
+            };
           }
           // 兼容旧桌面端（v1.2.x）：只有 run(prompt,{signal})。
           const content = await agent.run(prompt, { signal, ...(reasoningEffort ? { reasoningEffort } : {}) });
@@ -2893,19 +3104,24 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // 与对话确认任务共用同一套任务快照与创作现场。
   const activeOperationTasks = new Map<string, AbortController>();
   const lastTaskBroadcastAt = new Map<string, number>();
-  const taskMetaBySession = new Map<string, Partial<StudioTaskExecution>>();
+  const taskMetaById = new Map<string, Partial<StudioTaskExecution>>();
   const isTaskLive = (taskId: string): boolean => activeConfirmedTasks.has(taskId) || activeOperationTasks.has(taskId);
   // 确认式生产任务的单任务名额（sessionId → taskId）。原来的检查是"await 读快照
   // → 之后才 set controller"的 check-then-act：两个并发确认请求都能通过检查，
   // 双任务同时启动、快照互相覆盖。这里在任何 await 之前同步占位，占位失败的
   // 请求直接 409；任务结束（成功/失败）后在 finally 释放。
-  // 值记 taskId：controller 注册与首次快照持久化之间有多个 await 间隙，删除/
-  // 中止在这个窗口内从磁盘读不到快照，必须先经内存 sessionId → taskId →
-  // controller 找到刚启动的任务。
   const reservedProductionSessions = new Map<string, string>();
-  // 已删除会话的 sessionId：删除会话时中止其生产任务，任务随后的错误持久化
-  // 不能把快照文件重新写回来（给已删除的会话"还魂"）。同名会话重新创建时移除标记。
+  // 已删除会话的 sessionId（FIFO 有界集合）：删除会话时中止其生产任务，任务随后的
+  // 错误持久化不能把快照文件重新写回来。同名会话重新创建时移除标记。
   const deletedSessionIds = new Set<string>();
+  const markSessionDeleted = (sessionId: string): void => {
+    if (deletedSessionIds.has(sessionId)) return;
+    if (deletedSessionIds.size >= MAX_DELETED_SESSION_IDS) {
+      const oldest = deletedSessionIds.values().next().value;
+      if (oldest) deletedSessionIds.delete(oldest);
+    }
+    deletedSessionIds.add(sessionId);
+  };
 
   // 已删除会话不再追加 transcript 消息：appendManualSessionMessages 底层的
   // appendTranscriptEvents 是 mkdir + appendFile，会把已删除会话的 sessions
@@ -2924,10 +3140,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   const broadcastTaskUpdate = (snapshot: StudioTaskSnapshot, force = false): void => {
     const now = Date.now();
-    const last = lastTaskBroadcastAt.get(snapshot.execution.id) ?? 0;
+    const taskId = snapshot.execution.id;
+    const last = lastTaskBroadcastAt.get(taskId) ?? 0;
     const terminal = !isActiveStudioTaskStatus(snapshot.execution.status);
     if (!force && !terminal && now - last < 350) return;
-    lastTaskBroadcastAt.set(snapshot.execution.id, now);
+    if (terminal) {
+      lastTaskBroadcastAt.delete(taskId);
+    } else {
+      if (lastTaskBroadcastAt.size >= MAX_LAST_TASK_BROADCAST_ENTRIES) {
+        const oldest = lastTaskBroadcastAt.keys().next().value;
+        if (oldest) lastTaskBroadcastAt.delete(oldest);
+      }
+      lastTaskBroadcastAt.set(taskId, now);
+    }
     broadcast("task:update", snapshot);
   };
 
@@ -2939,7 +3164,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     extra?: { readonly bookId?: string; readonly bookTitle?: string; readonly executionMeta?: Partial<StudioTaskExecution> },
   ): Promise<void> => {
     if (deletedSessionIds.has(sessionId)) return;
-    const meta = { ...(taskMetaBySession.get(sessionId) ?? {}), ...(extra?.executionMeta ?? {}) };
+    const meta = { ...(taskMetaById.get(exec.id) ?? {}), ...(extra?.executionMeta ?? {}) };
     const snapshot: StudioTaskSnapshot = {
       version: 1,
       sessionId,
@@ -2949,8 +3174,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       ...(extra?.bookTitle ? { bookTitle: extra.bookTitle } : {}),
       updatedAt: Date.now(),
       execution: {
-        ...exec,
         ...meta,
+        ...exec,
+        ...(meta.request && !exec.request ? { request: meta.request } : {}),
+        ...(meta.model && !exec.model ? { model: meta.model } : {}),
+        ...(meta.service && !exec.service ? { service: meta.service } : {}),
+        ...(meta.reasoningEffort && !exec.reasoningEffort ? { reasoningEffort: meta.reasoningEffort } : {}),
         ...(exec.stages ? { stages: exec.stages.map((stage) => ({ ...stage })) } : {}),
         ...(exec.logs ? { logs: [...exec.logs] } : {}),
       },
@@ -3062,17 +3291,33 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     await next();
   });
 
-  // API 请求日志：2xx GET 记 debug（避免刷屏），写操作记 info，4xx 记 warn，5xx 记 error。
-  // SSE 长连接与日志轮询自身不记，防止自我放大。
+  // API 请求日志与诊断指标：2xx GET 记 debug（避免刷屏），写操作记 info，4xx 记 warn，5xx 记 error。
+  // SSE 长连接与日志/诊断轮询自身不记日志，防止自我放大。
   app.use("/api/v1/*", async (c, next) => {
     const requestPath = c.req.path;
-    if (requestPath === "/api/v1/events" || requestPath === "/api/v1/logs") {
-      await next();
-      return;
+    const isTelemetry = requestPath === "/api/v1/events" || requestPath === "/api/v1/logs" || requestPath === "/api/v1/diagnostics";
+    if (!isTelemetry) {
+      apiTotalRequests += 1;
+      apiInFlight += 1;
     }
     const started = Date.now();
-    await next();
+    try {
+      await next();
+    } finally {
+      if (!isTelemetry) apiInFlight = Math.max(0, apiInFlight - 1);
+    }
+    if (isTelemetry) return;
     const status = c.res.status;
+    if (status >= 400) {
+      apiRecentErrors.push({
+        at: Date.now(),
+        method: c.req.method,
+        path: requestPath,
+        status,
+        code: `HTTP_${status}`,
+      });
+      if (apiRecentErrors.length > 50) apiRecentErrors.splice(0, apiRecentErrors.length - 50);
+    }
     const level: LogLevel = status >= 500 ? "error" : status >= 400 ? "warn" : c.req.method === "GET" ? "debug" : "info";
     recordLog({
       level,
@@ -3190,53 +3435,174 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Books ---
 
   registerLocalAgentRoutes(app, overrides.localAgent, root);
+
+  const sanitizeQuota = (raw: unknown): Record<string, unknown> => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { supported: false, reason: "内核未提供" };
+    }
+    const rec = { ...(raw as Record<string, unknown>) };
+    // Never leak account identifiers or secrets in quota payloads.
+    delete rec.accountId;
+    delete rec.email;
+    delete rec.token;
+    delete rec.apiKey;
+    return rec;
+  };
+
+  app.get("/api/v1/diagnostics", async (c) => {
+    const mem = process.memoryUsage();
+    const logStats = logStore.stats();
+    const snapshotsResult = await listStudioTaskSnapshots(root).catch(() => ({ snapshots: [] as ReadonlyArray<StudioTaskSnapshot>, errors: [] }));
+    let agentStatus: LocalAgentStatus | null = null;
+    let agentDiag: LocalAgentDiagnostics | null = null;
+    if (overrides.localAgent) {
+      agentStatus = await localAgentStatusSafe(overrides.localAgent);
+      if (typeof overrides.localAgent.getDiagnostics === "function") {
+        try {
+          agentDiag = await overrides.localAgent.getDiagnostics();
+        } catch {
+          agentDiag = null;
+        }
+      }
+    }
+    return c.json({
+      ok: !disposed,
+      instanceId: logStore.instanceId,
+      uptimeMs: Math.max(0, Date.now() - serverStartedAt),
+      timestamp: Date.now(),
+      tasks: {
+        active: activeConfirmedTasks.size + activeOperationTasks.size,
+        confirmed: activeConfirmedTasks.size,
+        operations: activeOperationTasks.size,
+        totalSnapshots: snapshotsResult.snapshots.length,
+      },
+      agent: {
+        configured: Boolean(agentStatus?.configured),
+        preset: agentStatus?.preset ?? null,
+        mode: agentStatus?.mode ?? null,
+        poolSize: agentDiag?.poolSize ?? 0,
+        activeChildren: agentDiag?.activeChildren ?? 0,
+        pids: agentDiag?.pids ?? [],
+        lastTiming: agentDiag?.lastTiming ?? agentStatus?.lastTiming ?? null,
+        recentLatencies: agentDiag?.recentLatencies ?? [],
+      },
+      sse: {
+        subscribers: subscribers.size,
+        eventSeq: sseEventSeq,
+      },
+      api: {
+        totalRequests: apiTotalRequests,
+        recentErrors: apiRecentErrors.slice(),
+        inFlight: apiInFlight,
+        queueLengths: {
+          logPending: logStats.pending,
+          taskWrites: getPendingTaskWritesCount(),
+        },
+      },
+      logs: {
+        ringSize: logStats.entries,
+        writeErrors: logStats.writeErrors,
+        persisted: logStats.persisted,
+      },
+      memory: {
+        rssMb: Math.round((mem.rss / (1024 * 1024)) * 100) / 100,
+        heapUsedMb: Math.round((mem.heapUsed / (1024 * 1024)) * 100) / 100,
+        heapTotalMb: Math.round((mem.heapTotal / (1024 * 1024)) * 100) / 100,
+      },
+    });
+  });
+
   app.get("/api/v1/model-status", async (c) => {
     try {
+      const refresh = c.req.query("refresh") === "1";
       const raw = await loadRawConfig(root).catch(() => ({} as Record<string, unknown>));
       const llm = (raw.llm as Record<string, unknown> | undefined) ?? {};
       const service = c.req.query("service") || (typeof llm.service === "string" ? llm.service : "") || (typeof llm.provider === "string" ? llm.provider : "");
       const model = c.req.query("model") || (typeof llm.defaultModel === "string" ? llm.defaultModel : "") || (typeof llm.model === "string" ? llm.model : "");
       const isLocal = service === LOCAL_AGENT_SERVICE_ID;
       if (!isLocal) {
+        const services = normalizeServiceConfig(llm.services);
+        const entry = services.find((item) => serviceConfigKey(item) === service);
+        const streamEnabled = entry?.stream ?? (typeof llm.stream === "boolean" ? llm.stream : false);
         return c.json({
           service,
           model,
           isLocalAgent: false,
           kernel: null,
+          activeMode: streamEnabled ? "stream" : "non-stream",
           capabilities: {
-            streaming: "delta",
+            streaming: streamEnabled ? "delta" : "final",
             reasoningEffort: { supported: false, options: [], note: "当前模型通道未提供思考强度参数" },
             usage: "kernel",
             quota: "not_provided",
           },
-          quota: { supported: false, reason: "内核未提供" },
+          quota: { supported: false, reason: "服务商未提供" },
           checkedAt: Date.now(),
         });
       }
-      const [status, kernels] = await Promise.all([
-        localAgentStatusSafe(overrides.localAgent),
-        localAgentDiscoverSafe(overrides.localAgent),
-      ]);
+      const status = await localAgentStatusSafe(overrides.localAgent);
+      // 轻量轮询不重复触发 discover（Windows 下会启动 reg.exe）；仅 refresh=1 时重新扫描。
+      const kernels = refresh ? await localAgentDiscoverSafe(overrides.localAgent, true) : [];
       const kernel = kernels.find((item) => item.id === status.preset) ?? null;
+      let rawQuota: unknown = status.quota;
+      if (!rawQuota && typeof overrides.localAgent?.getQuota === "function") {
+        try {
+          rawQuota = await Promise.resolve(overrides.localAgent.getQuota(refresh ? { refresh: true } : undefined));
+        } catch {
+          rawQuota = undefined;
+        }
+      }
+      let probedCaps: LocalAgentStatus["capabilities"] | undefined = status.capabilities;
+      if (refresh && typeof overrides.localAgent?.probeCapabilities === "function") {
+        try {
+          probedCaps = await Promise.resolve(overrides.localAgent.probeCapabilities({
+            preset: status.preset,
+            mode: status.mode,
+            model: model || status.model,
+          }));
+        } catch {
+          probedCaps = status.capabilities;
+        }
+      }
+      const reasoningOptions = status.reasoningOptions
+        ?? probedCaps?.reasoningEffort?.options
+        ?? kernel?.reasoningOptions
+        ?? kernel?.reasoningEffort?.options
+        ?? [];
+      const reasoningDefault = status.reasoningDefault
+        ?? probedCaps?.reasoningEffort?.default
+        ?? kernel?.reasoningDefault;
+      const models = status.models ?? probedCaps?.models ?? kernel?.models ?? [];
       return c.json({
         service,
         model: model || status.model || "auto",
         isLocalAgent: true,
+        activeMode: status.mode ?? null,
+        reasoningOptions,
+        reasoningDefault: reasoningDefault ?? null,
+        models,
+        lastTiming: status.lastTiming ?? null,
         kernel: {
           id: status.preset,
           label: status.label,
           mode: status.mode,
+          version: status.version ?? kernel?.version,
           available: status.available,
           configured: status.configured,
           model: status.model,
         },
         capabilities: {
-          streaming: kernel?.streaming ?? "unknown",
-          reasoningEffort: kernel?.reasoningEffort ?? { supported: false, options: [], note: "内核未提供" },
-          usage: kernel?.usage ?? "unknown",
-          quota: kernel?.quota ?? "not_provided",
+          streaming: probedCaps?.streaming ?? kernel?.streaming ?? "unknown",
+          reasoningEffort: probedCaps?.reasoningEffort ?? kernel?.reasoningEffort ?? {
+            supported: reasoningOptions.length > 0,
+            options: reasoningOptions,
+            ...(reasoningDefault ? { default: reasoningDefault } : {}),
+            note: reasoningOptions.length > 0 ? undefined : "内核未提供",
+          },
+          usage: probedCaps?.usage ?? kernel?.usage ?? "unknown",
+          quota: probedCaps?.quota ?? kernel?.quota ?? "not_provided",
         },
-        quota: { supported: false, reason: "内核未提供" },
+        quota: sanitizeQuota(rawQuota),
         checkedAt: Date.now(),
       });
     } catch (error) {
@@ -3244,7 +3610,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     }
   });
   if (overrides.desktop) {
-    app.get("/api/v1/desktop/activity", (c) => c.json({ busy: activeConfirmedTasks.size > 0 }));
+    app.get("/api/v1/desktop/activity", (c) => c.json({
+      busy: activeConfirmedTasks.size > 0
+        || activeOperationTasks.size > 0
+        || activeChatTurns > 0
+        || Boolean(schedulerInstance?.isRunning),
+    }));
   }
 
   // --- 创作现场：统一任务查询 / 停止 / 重试 / 实时产物预览 ---
@@ -3268,23 +3639,51 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     return undefined;
   };
 
-  const readBoundedText = async (filePath: string, maxChars: number): Promise<{ readonly content: string; readonly chars: number; readonly truncated: boolean } | null> => {
+  const readBoundedText = async (filePath: string, maxChars: number): Promise<{ readonly content: string; readonly chars: number; readonly truncated: boolean; readonly mtimeMs: number } | null> => {
     try {
-      const raw = await readFile(filePath, "utf8");
+      const [raw, info] = await Promise.all([readFile(filePath, "utf8"), stat(filePath)]);
       const chars = raw.length;
+      let content = raw;
+      if (chars > maxChars) {
+        const headChars = Math.max(200, Math.floor(maxChars * 0.25));
+        const tailChars = Math.max(200, maxChars - headChars - 20);
+        content = `${raw.slice(0, headChars)}\n\n…（中间已省略）…\n\n${raw.slice(-tailChars)}`;
+      }
       return {
-        content: chars > maxChars ? raw.slice(-maxChars) : raw,
+        content,
         chars,
         truncated: chars > maxChars,
+        mtimeMs: info.mtimeMs,
       };
     } catch {
       return null;
     }
   };
 
+  const listRoleMarkdownFiles = async (rolesDir: string): Promise<Array<{ readonly label: string; readonly path: string }>> => {
+    const out: Array<{ readonly label: string; readonly path: string }> = [];
+    const subdirs = ["主要角色", "次要角色", "major", "minor"];
+    for (const sub of subdirs) {
+      const dir = join(rolesDir, sub);
+      const entries = await readdir(dir).catch(() => [] as string[]);
+      for (const name of entries) {
+        if (!name.endsWith(".md")) continue;
+        out.push({ label: name.replace(/\.md$/i, "").replace(/[_-]+/g, " "), path: join(dir, name) });
+      }
+    }
+    const flatEntries = await readdir(rolesDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of flatEntries) {
+      if (entry.isFile() && entry.name.endsWith(".md")) {
+        out.push({ label: entry.name.replace(/\.md$/i, "").replace(/[_-]+/g, " "), path: join(rolesDir, entry.name) });
+      }
+    }
+    return out.slice(0, 12);
+  };
+
   const deriveTaskPhase = (task: StudioTaskSnapshot, lang: StudioLanguage): string => {
     const execution = task.execution;
     if (execution.phase) return execution.phase;
+    if (execution.status === "cancelling") return pick(lang, "正在停止", "Stopping");
     if (execution.status === "completed") return pick(lang, "已完成", "Completed");
     if (execution.status === "cancelled") return pick(lang, "已取消", "Cancelled");
     if (execution.status === "error") return pick(lang, "执行失败", "Failed");
@@ -3316,61 +3715,90 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         // 建书任务尚未落盘时没有 book.json，属于正常的生成中状态。
       }
 
-      const world = await readBoundedText(join(bookDir, "story", "story_bible.md"), 6000);
-      if (world) {
-        artifacts.push({
-          kind: "world",
-          title: pick(lang, "世界观设定", "World bible"),
-          state: "saved",
-          content: world.content,
-          chars: world.chars,
-          truncated: world.truncated,
-          updatedAt: generatedAt,
-        });
+      const { isNewLayoutBook } = await import("@actalk/inkos-core");
+      const newLayout = await isNewLayoutBook(bookDir).catch(() => false);
+      const storyFrame = await readBoundedText(join(bookDir, "story", "outline", "story_frame.md"), 8000);
+      const volumeMap = await readBoundedText(join(bookDir, "story", "outline", "volume_map.md"), 8000);
+      const legacyOutline = !volumeMap ? await readBoundedText(join(bookDir, "story", "volume_outline.md"), 8000) : null;
+
+      if (!newLayout) {
+        const world = await readBoundedText(join(bookDir, "story", "story_bible.md"), 6000);
+        if (world) {
+          const title = pick(lang, "世界观设定", "World bible");
+          artifacts.push({
+            id: `world:${title}`,
+            kind: "world",
+            title,
+            state: "saved",
+            content: world.content,
+            chars: world.chars,
+            truncated: world.truncated,
+            updatedAt: world.mtimeMs,
+          });
+        }
       }
-      const outline = (await readBoundedText(join(bookDir, "story", "outline", "story_frame.md"), 8000))
-        ?? (await readBoundedText(join(bookDir, "story", "volume_outline.md"), 8000));
-      if (outline) {
+      if (storyFrame) {
+        const title = pick(lang, "故事框架", "Story frame");
         artifacts.push({
+          id: `outline:${title}`,
           kind: "outline",
-          title: pick(lang, "故事大纲", "Story outline"),
+          title,
           state: "saved",
-          content: outline.content,
-          chars: outline.chars,
-          truncated: outline.truncated,
-          updatedAt: generatedAt,
+          content: storyFrame.content,
+          chars: storyFrame.chars,
+          truncated: storyFrame.truncated,
+          updatedAt: storyFrame.mtimeMs,
         });
       }
-      const rolesDir = join(bookDir, "story", "roles");
-      const roleFiles = await readdir(rolesDir).catch(() => [] as string[]);
-      for (const file of roleFiles.filter((name) => name.endsWith(".md")).slice(0, 8)) {
-        const role = await readBoundedText(join(rolesDir, file), 1800);
+      const outlineMap = volumeMap ?? legacyOutline;
+      if (outlineMap) {
+        const title = pick(lang, "分卷大纲", "Volume map");
+        artifacts.push({
+          id: `outline:${title}`,
+          kind: "outline",
+          title,
+          state: "saved",
+          content: outlineMap.content,
+          chars: outlineMap.chars,
+          truncated: outlineMap.truncated,
+          updatedAt: outlineMap.mtimeMs,
+        });
+      }
+
+      const roleFiles = await listRoleMarkdownFiles(join(bookDir, "story", "roles"));
+      for (const roleFile of roleFiles) {
+        const role = await readBoundedText(roleFile.path, 1800);
         if (!role) continue;
         artifacts.push({
-          kind: "characters",
-          title: file.replace(/\.md$/i, "").replace(/[_-]+/g, " "),
+          id: `character:${roleFile.label}`,
+          kind: "character",
+          title: roleFile.label,
           state: "saved",
           content: role.content,
           chars: role.chars,
           truncated: role.truncated,
-          updatedAt: generatedAt,
+          updatedAt: role.mtimeMs,
         });
       }
 
       const chaptersDir = join(bookDir, "chapters");
       const files = await readdir(chaptersDir).catch(() => [] as string[]);
       const chapterFiles = files
-        .map((name) => ({ name, match: name.match(/^(\d+)_.*\.md$/) }))
+        .map((name) => ({ name, match: name.match(/^(\d+)[_-]?(.*?)\.md$/) }))
         .filter((item): item is { name: string; match: RegExpMatchArray } => Boolean(item.match))
         .map((item) => ({ name: item.name, number: Number.parseInt(item.match[1]!, 10) }))
         .filter((item) => Number.isInteger(item.number) && item.number > 0)
         .sort((a, b) => a.number - b.number);
-      chaptersWritten = chapterFiles.length;
+      const contiguousNums = new Set(chapterFiles.map((item) => item.number));
+      let contiguous = 0;
+      while (contiguousNums.has(contiguous + 1)) contiguous += 1;
+      chaptersWritten = contiguous > 0 ? contiguous : chapterFiles.length;
       for (const chapterFile of chapterFiles.slice(-2)) {
         const body = await readBoundedText(join(chaptersDir, chapterFile.name), 9000);
         if (!body) continue;
         const heading = body.content.match(/^#\s+(.+)$/m)?.[1]?.trim();
         artifacts.push({
+          id: `chapter:${chapterFile.number}`,
           kind: "chapter",
           title: heading || pick(lang, `第 ${chapterFile.number} 章`, `Chapter ${chapterFile.number}`),
           chapterNumber: chapterFile.number,
@@ -3378,20 +3806,36 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           content: body.content,
           chars: body.chars,
           truncated: body.truncated,
-          updatedAt: generatedAt,
+          updatedAt: body.mtimeMs,
         });
       }
     }
 
-    // 生成中的候选状态：只展示真实进度（来自 llm:progress / 本地 Agent 事件），
-    // 不伪造百分比；已落盘章节仍单独显示为“已保存”。
-    if (running) {
+    // 保留任务快照中已记录的 diff / 候选产物。
+    for (const savedArtifact of execution.artifacts ?? []) {
+      const normalizedKind = savedArtifact.kind === "characters" ? "character" : savedArtifact.kind;
+      const artifactId = savedArtifact.id ?? `${normalizedKind}:${savedArtifact.chapterNumber ?? savedArtifact.title}`;
+      if (artifacts.some((existing) => existing.id === artifactId)) continue;
       artifacts.unshift({
+        ...savedArtifact,
+        id: artifactId,
+        kind: normalizedKind,
+      });
+    }
+
+    // 生成中的候选状态：优先返回真实流式预览缓冲文本，绝不伪造百分比。
+    const liveBuffer = livePreviewBuffers.get(execution.id);
+    if (running || (liveBuffer && liveBuffer.text.length > 0 && execution.status !== "completed")) {
+      const title = liveBuffer?.title ?? execution.phase ?? pick(lang, "正在生成候选稿", "Generating candidate");
+      artifacts.unshift({
+        id: `other:${liveBuffer?.chapterNumber ?? "live"}`,
         kind: "other",
-        title: execution.phase ?? pick(lang, "正在生成候选稿", "Generating candidate"),
-        state: "generating",
-        chars: execution.progress?.totalChars ?? 0,
-        updatedAt: execution.progress?.updatedAt ?? execution.startedAt,
+        title,
+        state: running ? "generating" : "candidate",
+        content: liveBuffer?.text ?? "",
+        chars: liveBuffer ? liveBuffer.text.length : (execution.progress?.totalChars ?? 0),
+        updatedAt: liveBuffer?.updatedAt ?? execution.progress?.updatedAt ?? execution.startedAt,
+        ...(liveBuffer?.chapterNumber ? { chapterNumber: liveBuffer.chapterNumber } : {}),
       });
     }
 
@@ -3421,10 +3865,20 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     try {
       const { snapshots, errors } = await listStudioTaskSnapshots(root);
       const lang = await currentProjectLanguage();
-      const reconciled = await Promise.all(snapshots.slice(0, 80).map((snapshot) => reconcileTaskSnapshot(snapshot)));
+      // 对账所有仍处于活跃态的快照（不仅限于前 80 条），避免更早的遗留 running 任务永远卡死。
+      const activeIndices = snapshots
+        .map((snapshot, idx) => (isActiveStudioTaskStatus(snapshot.execution.status) && !isTaskLive(snapshot.execution.id) ? idx : -1))
+        .filter((idx) => idx >= 0);
+      const reconciledAll = [...snapshots];
+      if (activeIndices.length > 0) {
+        const updates = await Promise.all(activeIndices.map((idx) => reconcileTaskSnapshot(snapshots[idx]!)));
+        activeIndices.forEach((snapshotIdx, i) => {
+          reconciledAll[snapshotIdx] = updates[i]!;
+        });
+      }
       const summaries = await bookSummaryCache.listBooks().catch(() => ({ books: [] as ReadonlyArray<{ id: string; title: string }> }));
       const titles = new Map(summaries.books.map((book) => [book.id, book.title]));
-      const tasks = reconciled.map((task) => {
+      const tasks = reconciledAll.slice(0, 80).map((task) => {
         const bookId = resolveTaskBookId(task);
         const bookTitle = taskBookTitleFromRequest(task) ?? (bookId ? titles.get(bookId) : undefined);
         return {
@@ -3437,6 +3891,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       });
       return c.json({
         tasks,
+        total: reconciledAll.length,
         ...(errors.length > 0 ? { errors } : {}),
         serverTime: Date.now(),
       });
@@ -3480,10 +3935,32 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
       const task = await reconcileTaskSnapshot(found);
       const controller = activeConfirmedTasks.get(task.execution.id) ?? activeOperationTasks.get(task.execution.id);
-      let abortedSession = false;
-      if (controller) controller.abort();
-      if (!task.sessionId.startsWith("op:")) abortedSession = abortAgentSession(root, task.sessionId);
       const bookId = resolveTaskBookId(task);
+      if (!controller) {
+        recordLog({
+          level: "info",
+          module: "task",
+          source: "task",
+          taskId: task.execution.id,
+          sessionId: task.sessionId,
+          ...(bookId ? { bookId } : {}),
+          message: "任务当前未在本进程运行，未执行停止。",
+        });
+        return c.json({ ok: false, stopped: false, message: "任务当前未在运行，可能已经结束。" }, 409);
+      }
+      // 仅中止目标任务控制器，绝不调用 abortAgentSession 误杀同会话里的无关聊天轮。
+      const cancellingSnapshot: StudioTaskSnapshot = {
+        ...task,
+        updatedAt: Date.now(),
+        execution: {
+          ...task.execution,
+          status: "cancelling",
+          phase: "正在停止",
+        },
+      };
+      await saveStudioTaskSnapshot(root, cancellingSnapshot);
+      broadcastTaskUpdate(cancellingSnapshot, true);
+      controller.abort();
       recordLog({
         level: "info",
         module: "task",
@@ -3491,12 +3968,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         taskId: task.execution.id,
         sessionId: task.sessionId,
         ...(bookId ? { bookId } : {}),
-        message: controller ? "已请求停止任务。" : "任务当前未在本进程运行，未执行停止。",
+        message: "已请求停止任务。",
       });
-      if (!controller) {
-        return c.json({ ok: false, stopped: false, abortedSession, message: "任务当前未在运行，可能已经结束。" }, 409);
-      }
-      return c.json({ ok: true, stopped: true, abortedSession });
+      return c.json({ ok: true, stopped: true, status: "cancelling" });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: { code: "TASK_STOP_FAILED", message: `停止任务失败：${message}` } }, 500);
@@ -3506,6 +3980,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.post("/api/v1/tasks/:id/retry", async (c) => {
     const id = c.req.param("id");
     try {
+      const bodyInput = await c.req.json<{ mode?: unknown }>().catch(() => ({} as { mode?: unknown }));
+      const retryMode: "retry" | "resume" = bodyInput.mode === "resume" ? "resume" : "retry";
       const found = await findStudioTaskSnapshot(root, id);
       if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
       const task = await reconcileTaskSnapshot(found);
@@ -3516,9 +3992,28 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const bookId = resolveTaskBookId(task);
       const tool = task.execution.tool;
 
+      // 同步检查书级占用锁：在返回 202 前直接拦截并发操作并返回 409。
+      if (bookId && activeBookOperations.has(bookId)) {
+        return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${bookId}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+      }
+
       // 书级操作（写下一章/草稿/修订/重写）按原参数重放对应接口。
       if (tool === "write_next" || tool === "draft" || tool === "revise" || tool === "rewrite") {
         if (!bookId) return c.json({ error: { code: "TASK_NOT_RETRYABLE", message: "缺少作品 ID，无法重试该任务。" } }, 409);
+        if (retryMode === "resume" && (tool === "write_next" || tool === "draft")) {
+          const prevChapters = task.execution.checkpoint?.chaptersWritten;
+          const currentChapters = await readBookChaptersWrittenSafe(bookId);
+          if (typeof prevChapters === "number" && typeof currentChapters === "number" && currentChapters > prevChapters) {
+            return c.json({
+              ok: true,
+              skipped: true,
+              mode: "resume",
+              bookId,
+              chaptersWritten: currentChapters,
+              message: "检查点后已有新章节写入，已跳过重复执行。",
+            }, 200);
+          }
+        }
         const payload = (request?.actionPayload ?? {}) as Record<string, unknown>;
         let target = "";
         let body: Record<string, unknown> = {};
@@ -3545,12 +4040,15 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           if (!response.ok) {
             const text = await response.text().catch(() => "");
             recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, bookId, code: "TASK_RETRY_REJECTED", message: `重试请求被拒绝（${response.status}）：${text.slice(0, 200)}` });
+            broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, bookId, error: text.slice(0, 300) });
           }
         }).catch((error: unknown) => {
-          recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, bookId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${error instanceof Error ? error.message : String(error)}` });
+          const message = error instanceof Error ? error.message : String(error);
+          recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, bookId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${message}` });
+          broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, bookId, error: message });
         });
-        recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, bookId, phase: "重试", message: `从检查点重新执行 ${tool}。` });
-        return c.json({ accepted: true, mode: "operation", bookId }, 202);
+        recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, bookId, phase: retryMode === "resume" ? "继续执行" : "重试", message: `从检查点重新执行 ${tool}。` });
+        return c.json({ accepted: true, mode: "operation", retryMode, bookId }, 202);
       }
 
       // 对话确认式生产任务：使用原会话与原参数重新调用 /agent。
@@ -3560,6 +4058,26 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       if (reservedProductionSessions.has(task.sessionId)) {
         return c.json({ error: { code: "TASK_ALREADY_RUNNING", message: "该会话已有生产任务在运行，请等待完成或先停止。" } }, 409);
       }
+      let actionPayload = request.actionPayload;
+      if (retryMode === "resume" && request.requestedIntent === "write_next" && bookId) {
+        const writeNext = (actionPayload as { writeNext?: { chapterCount?: number } } | undefined)?.writeNext;
+        const requestedCount = typeof writeNext?.chapterCount === "number" ? writeNext.chapterCount : 1;
+        const baselineChapters = task.execution.checkpoint?.chaptersWritten;
+        const currentChapters = await readBookChaptersWrittenSafe(bookId);
+        if (typeof baselineChapters === "number" && typeof currentChapters === "number") {
+          const writtenSince = Math.max(0, currentChapters - baselineChapters);
+          const remaining = requestedCount - writtenSince;
+          if (remaining <= 0) {
+            return c.json({ ok: true, skipped: true, mode: "resume", bookId, chaptersWritten: currentChapters, message: "目标章节已全部写入，无需重复执行。" }, 200);
+          }
+          if (writtenSince > 0) {
+            actionPayload = {
+              ...(actionPayload as Record<string, unknown>),
+              writeNext: { ...writeNext, chapterCount: remaining },
+            };
+          }
+        }
+      }
       const payload = {
         instruction: request.instruction,
         activeBookId: request.bookId,
@@ -3567,9 +4085,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         sessionKind: request.sessionKind,
         actionSource: request.actionSource ?? "button",
         requestedIntent: request.requestedIntent,
-        actionPayload: request.actionPayload,
+        actionPayload,
         requestedSkills: request.requestedSkills,
         disabledSkills: request.disabledSkills,
+        ...(request.model ? { model: request.model } : {}),
+        ...(request.service ? { service: request.service } : {}),
+        ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
         clientRequestId: randomUUID(),
       };
       const replay = Promise.resolve(app.request("http://localhost/api/v1/agent", {
@@ -3588,15 +4109,15 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${message}` });
         broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, error: message });
       });
-      recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, phase: "重试", message: "从检查点重新执行创作任务。" });
-      return c.json({ accepted: true, mode: "agent", sessionId: task.sessionId }, 202);
+      recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, phase: retryMode === "resume" ? "继续执行" : "重试", message: "从检查点重新执行创作任务。" });
+      return c.json({ accepted: true, mode: "agent", retryMode, sessionId: task.sessionId }, 202);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: { code: "TASK_RETRY_FAILED", message: `重试任务失败：${message}` } }, 500);
     }
   });
 
-  // 书级异步操作（写下一章 / 草稿 / 修订 / 重写）跟踪为同一套任务快照，
+  // 书级异步操作（写下一章 / 草稿 / 修订 / 重写 / 建书）跟踪为同一套任务快照，
   // 让“创作现场”可以查看进度、停止、重试并从检查点恢复。
   const runTrackedOperation = async (spec: {
     readonly id: string;
@@ -3610,14 +4131,34 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     readonly instruction?: string;
     readonly actionPayload?: unknown;
     readonly args?: Record<string, unknown>;
-    readonly stages?: ReadonlyArray<{ label: string; status: "pending" | "completed" }>;
+    readonly stages?: ReadonlyArray<{ label: string; status: "pending" | "active" | "completed"; startedAt?: number; completedAt?: number }>;
     readonly model?: string;
     readonly service?: string;
+    readonly reasoningEffort?: string;
     readonly onProgressSink?: (sink: (progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) => void;
-    readonly run: (signal: AbortSignal) => Promise<string | { readonly text?: string; readonly checkpointLabel?: string }>;
+    readonly run: (signal: AbortSignal) => Promise<string | {
+      readonly text?: string;
+      readonly checkpointLabel?: string;
+      readonly chaptersWritten?: number;
+      readonly usage?: CollectedToolExec["usage"];
+      readonly truncated?: boolean;
+      readonly stopReason?: string;
+      readonly reasoningEffort?: string;
+      readonly artifacts?: ReadonlyArray<StudioTaskArtifact>;
+    }>;
   }): Promise<{ readonly status: "completed" | "error" | "cancelled"; readonly resultText?: string; readonly error?: string }> => {
+    if (activeBookOperations.has(spec.bookId)) {
+      return { status: "error", error: `作品 "${spec.bookId}" 已有任务正在执行，请稍后再试。` };
+    }
     const controller = new AbortController();
     activeOperationTasks.set(spec.id, controller);
+    activeBookOperations.set(spec.bookId, spec.id);
+    const startTime = Date.now();
+    const initialStages = spec.stages?.map((stage, idx) => ({
+      ...stage,
+      status: idx === 0 && stage.status === "pending" ? "active" as const : stage.status,
+      ...(idx === 0 ? { startedAt: stage.startedAt ?? startTime } : {}),
+    }));
     const exec: CollectedToolExec = {
       id: spec.id,
       tool: spec.tool,
@@ -3625,9 +4166,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       label: spec.label,
       status: "running",
       ...(spec.args ? { args: spec.args } : {}),
-      ...(spec.stages ? { stages: spec.stages.map((stage) => ({ ...stage })) } : {}),
-      startedAt: Date.now(),
-      logs: [],
+      ...(initialStages ? { stages: initialStages } : {}),
+      startedAt: startTime,
+      logs: [`${spec.label}已开始`],
       request: {
         sessionId: spec.sessionId,
         bookId: spec.bookId,
@@ -3635,9 +4176,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         requestedIntent: spec.requestedIntent,
         ...(spec.actionPayload ? { actionPayload: spec.actionPayload } : {}),
         ...(spec.instruction ? { instruction: spec.instruction.slice(0, 12000) } : {}),
+        ...(spec.model ? { model: spec.model } : {}),
+        ...(spec.service ? { service: spec.service } : {}),
+        ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
       },
       ...(spec.model ? { model: spec.model } : {}),
       ...(spec.service ? { service: spec.service } : {}),
+      ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
       saveStatus: "saving",
     };
     let lastPersistAt = 0;
@@ -3653,6 +4198,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         ...exec,
         ...(exec.stages ? { stages: exec.stages.map((stage) => ({ ...stage })) } : {}),
         ...(exec.logs ? { logs: [...exec.logs] } : {}),
+        ...(exec.artifacts ? { artifacts: [...exec.artifacts] } : {}),
       },
     });
     const persist = async (force = false): Promise<void> => {
@@ -3666,8 +4212,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         elapsedMs: progress.elapsedMs ?? 0,
         updatedAt: Date.now(),
       };
-      if (progress.status === "streaming") exec.phase = "正在生成正文";
-      else if (progress.status === "thinking") exec.phase = "等待模型";
+      const nextPhase = progress.status === "streaming"
+        ? "正在生成正文"
+        : (progress.status === "thinking" ? "等待模型" : exec.phase);
+      if (nextPhase && nextPhase !== exec.phase) {
+        exec.phase = nextPhase;
+        exec.logs = [...(exec.logs ?? []), nextPhase].slice(-80);
+      }
       const now = Date.now();
       if (now - lastPersistAt > 900 && !progressPersistTimer) {
         lastPersistAt = now;
@@ -3677,7 +4228,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         }, 50);
       }
     });
-    await persist(true);
+    void persist(true).catch(() => undefined);
     recordLog({
       level: "info",
       module: "task",
@@ -3689,18 +4240,42 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       message: `${spec.label}已开始。`,
     });
     try {
-      const output = await spec.run(controller.signal);
+      const output = await localAgentPhaseContext.run(
+        { sessionId: spec.sessionId, taskId: spec.id, bookId: spec.bookId },
+        () => spec.run(controller.signal),
+      );
+      if (controller.signal.aborted) {
+        throw new Error("Task aborted");
+      }
       const text = typeof output === "string" ? output : output.text ?? "";
+      const finishedAt = Date.now();
       exec.status = "completed";
-      exec.completedAt = Date.now();
+      exec.completedAt = finishedAt;
       exec.result = text || "已完成。";
       exec.saveStatus = "saved";
       exec.phase = "已完成";
-      exec.stages = exec.stages?.map((stage) => ({ ...stage, status: "completed" as const }));
+      exec.logs = [...(exec.logs ?? []), exec.result].slice(-80);
+      exec.stages = exec.stages?.map((stage) => ({
+        ...stage,
+        status: "completed" as const,
+        startedAt: stage.startedAt ?? exec.startedAt,
+        completedAt: stage.completedAt ?? finishedAt,
+      }));
+      if (typeof output === "object") {
+        if (output.usage) exec.usage = output.usage;
+        if (output.truncated !== undefined) exec.truncated = output.truncated;
+        if (output.stopReason) exec.stopReason = output.stopReason;
+        if (output.reasoningEffort) exec.reasoningEffort = output.reasoningEffort;
+        if (output.artifacts) exec.artifacts = output.artifacts;
+      }
+      const chaptersWritten = (typeof output === "object" && typeof output.chaptersWritten === "number")
+        ? output.chaptersWritten
+        : await readBookChaptersWrittenSafe(spec.bookId);
       exec.checkpoint = {
-        at: Date.now(),
+        at: finishedAt,
         label: (typeof output === "object" && output.checkpointLabel) || "已写入磁盘",
         bookId: spec.bookId,
+        ...(typeof chaptersWritten === "number" ? { chaptersWritten } : {}),
       };
       await persist(true);
       recordLog({
@@ -3717,13 +4292,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return { status: "completed", resultText: exec.result };
     } catch (error) {
       const cancelled = controller.signal.aborted;
+      const finishedAt = Date.now();
       exec.status = cancelled ? "cancelled" : "error";
-      exec.completedAt = Date.now();
+      exec.completedAt = finishedAt;
       exec.error = cancelled
         ? "任务已停止，已经写入的章节与状态文件保留在作品中，可从检查点重新执行。"
         : (error instanceof Error ? error.message : String(error));
       exec.phase = cancelled ? "已取消" : "执行失败";
+      exec.logs = [...(exec.logs ?? []), exec.error].slice(-80);
       if (!cancelled) exec.saveStatus = "failed";
+      const chaptersWritten = await readBookChaptersWrittenSafe(spec.bookId);
+      exec.checkpoint = {
+        at: finishedAt,
+        label: cancelled ? "已停止时的最后状态" : "失败前的最后状态",
+        bookId: spec.bookId,
+        ...(typeof chaptersWritten === "number" ? { chaptersWritten } : {}),
+      };
       await persist(true).catch(() => undefined);
       recordLog({
         level: cancelled ? "info" : "error",
@@ -3741,32 +4325,80 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } finally {
       if (progressPersistTimer) clearTimeout(progressPersistTimer);
       activeOperationTasks.delete(spec.id);
+      if (activeBookOperations.get(spec.bookId) === spec.id) {
+        activeBookOperations.delete(spec.bookId);
+      }
+      schedulePreviewCleanup(spec.id);
     }
   };
 
-  // 桌面版章节编辑草稿（自动保存 / 恢复 / 丢弃）。作品正文仍以章节文件为准。
+  // 桌面版章节编辑草稿（自动保存 / 恢复 / 丢弃）。兼容旧纯文本草稿和新 JSON 元数据草稿。
   app.all("/api/v1/desktop/drafts/:id/:num", async (c) => {
     const { id, num } = c.req.param();
     if (!isSafeBookId(id) || !/^[1-9][0-9]{0,5}$/.test(num)) return c.json({ error: "章节编号无效。" }, 400);
     const draft = join(root, ".inkos", "desktop-drafts", id, `${num}.md`);
+    const metaFile = `${draft}.meta.json`;
     if (c.req.method === "GET") {
-      const content = await readFile(draft, "utf8").catch(() => null);
-      return c.json({ content });
+      try {
+        const content = await readFile(draft, "utf8");
+        let meta: { baseSha256?: string | null; savedAt?: number | null } = {};
+        try {
+          const parsed = JSON.parse(await readFile(metaFile, "utf8")) as { baseSha256?: unknown; savedAt?: unknown };
+          meta = {
+            baseSha256: typeof parsed.baseSha256 === "string" ? parsed.baseSha256 : null,
+            savedAt: typeof parsed.savedAt === "number" ? parsed.savedAt : null,
+          };
+        } catch (metaErr) {
+          if ((metaErr as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+            meta = { baseSha256: null, savedAt: null };
+          }
+        }
+        return c.json({
+          content,
+          baseSha256: meta.baseSha256 ?? null,
+          savedAt: meta.savedAt ?? null,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+          return c.json({ content: null, baseSha256: null, savedAt: null });
+        }
+        return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      }
     }
     if (c.req.method === "DELETE") {
-      await rm(draft, { force: true });
+      await Promise.all([
+        rm(draft, { force: true }),
+        rm(metaFile, { force: true }),
+      ]);
       return c.json({ ok: true });
     }
     if (c.req.method === "PUT") {
-      const { content } = await c.req.json<{ content?: unknown }>();
+      const body = await c.req.json<{ content?: unknown; baseSha256?: unknown }>().catch(() => ({} as { content?: unknown; baseSha256?: unknown }));
+      const { content } = body;
       if (typeof content !== "string" || Buffer.byteLength(content) > 2_000_000) {
         return c.json({ error: "草稿内容无效或过大。" }, 400);
       }
+      const savedAt = Date.now();
+      const baseSha256 = typeof body.baseSha256 === "string" && body.baseSha256.trim()
+        ? body.baseSha256.trim()
+        : sha256Hex(content);
       const temporary = `${draft}.${randomUUID()}.tmp`;
-      await mkdir(join(draft, ".."), { recursive: true });
-      await writeFile(temporary, content, "utf8");
-      await rename(temporary, draft);
-      return c.json({ ok: true });
+      const metaTemporary = `${metaFile}.${randomUUID()}.tmp`;
+      let draftMoved = false;
+      let metaMoved = false;
+      try {
+        await mkdir(join(draft, ".."), { recursive: true });
+        await writeFile(temporary, content, "utf8");
+        await rename(temporary, draft);
+        draftMoved = true;
+        await writeFile(metaTemporary, JSON.stringify({ baseSha256, savedAt }), "utf8");
+        await rename(metaTemporary, metaFile);
+        metaMoved = true;
+      } finally {
+        if (!draftMoved) await rm(temporary, { force: true }).catch(() => undefined);
+        if (!metaMoved) await rm(metaTemporary, { force: true }).catch(() => undefined);
+      }
+      return c.json({ ok: true, savedAt, baseSha256 });
     }
     return c.notFound();
   });
@@ -3791,7 +4423,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     try {
       const book = await state.loadBookConfig(id);
       const chapters = await state.loadChapterIndex(id);
-      const nextChapter = await state.getNextChapterNumber(id);
+      const readOnlyFn = (state as { getNextChapterNumberReadOnly?: (bookId: string) => Promise<number> }).getNextChapterNumberReadOnly;
+      const nextChapter = typeof readOnlyFn === "function"
+        ? await readOnlyFn.call(state, id)
+        : await state.getNextChapterNumber(id);
       return c.json({ book, chapters, nextChapter });
     } catch {
       return c.json({ error: `Book "${id}" not found` }, 404);
@@ -3827,68 +4462,97 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       chapterWordCount?: number;
       targetChapters?: number;
       blurb?: string;
-    }>();
+    }>().catch(() => null);
+    if (!body || typeof body.title !== "string" || !body.title.trim()) {
+      return c.json({ error: "title is required" }, 400);
+    }
 
     const now = new Date().toISOString();
     const bookConfig = buildStudioBookConfig(body, now);
     const bookId = bookConfig.id;
     const bookDir = state.bookDir(bookId);
 
-    if (!bookId) {
+    if (!bookId || !isSafeBookId(bookId)) {
       return c.json({ error: "Could not derive a valid book id from title" }, 400);
     }
     if (await completeBookExists(bookDir)) {
       return c.json({ error: `Book "${bookId}" already exists` }, 409);
     }
+    if (bookCreateStatus.get(bookId)?.status === "creating" || activeBookOperations.has(bookId)) {
+      return c.json({ error: `Book "${bookId}" is already being created` }, 409);
+    }
 
     broadcast("book:creating", { bookId, title: body.title });
     bookCreateStatus.set(bookId, { status: "creating" });
 
-    const pipeline = new PipelineRunner(await buildPipelineConfig());
+    const lang = await currentProjectLanguage();
+    const taskId = `create-${bookId}-${randomUUID().slice(0, 8)}`;
+    const opSessionId = `op:${taskId}`;
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: bookId,
+      sessionIdForSSE: opSessionId,
+      executionIdForSSE: taskId,
+    }));
     const tools = createInteractionToolsFromDeps(pipeline, state);
-    processProjectInteractionRequest({
-      projectRoot: root,
-      request: {
-        intent: "create_book",
-        title: body.title,
-        genre: body.genre,
-        language: body.language === "en" ? "en" : body.language === "zh" ? "zh" : undefined,
-        platform: body.platform,
-        chapterWordCount: body.chapterWordCount,
-        targetChapters: body.targetChapters,
-        blurb: body.blurb,
-      },
-      tools,
-    }).then(
-      async (result: {
-        readonly session: { readonly activeBookId?: string };
-        readonly details?: Readonly<Record<string, unknown>>;
-      }) => {
-        const createdBookId = resolveCreatedBookIdFromDetails(result.details);
-        if (!createdBookId) {
-          const error = "Book creation did not produce a completed book artifact.";
+    void runTrackedOperation({
+      id: taskId,
+      sessionId: opSessionId,
+      tool: "create_book",
+      agent: "architect",
+      label: `创建作品《${body.title}》`,
+      requestedIntent: "create_book",
+      bookId,
+      bookTitle: body.title,
+      instruction: `创建作品《${body.title}》`,
+      actionPayload: { createBook: body },
+      args: { agent: "architect", title: body.title, genre: body.genre },
+      stages: (pipelineStages("architect", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+      run: async (signal) => {
+        try {
+          const result = await pipeline.runWithAgentContext({ signal }, () => processProjectInteractionRequest({
+            projectRoot: root,
+            request: {
+              intent: "create_book",
+              title: body.title,
+              genre: body.genre,
+              language: body.language === "en" ? "en" : body.language === "zh" ? "zh" : undefined,
+              platform: body.platform,
+              chapterWordCount: body.chapterWordCount,
+              targetChapters: body.targetChapters,
+              blurb: body.blurb,
+            },
+            tools,
+          })) as {
+            readonly session: { readonly activeBookId?: string };
+            readonly details?: Readonly<Record<string, unknown>>;
+          };
+          if (signal.aborted) throw new Error("Task aborted");
+          const createdBookId = resolveCreatedBookIdFromDetails(result.details);
+          if (!createdBookId) {
+            throw new Error("Book creation did not produce a completed book artifact.");
+          }
+          if (!await completeBookExists(join(root, "books", createdBookId))) {
+            throw new Error("Book creation artifact is incomplete on disk.");
+          }
+          const book = await loadStudioBookListSummary(state, createdBookId).catch(() => undefined);
+          bookCreateStatus.delete(createdBookId);
+          bookCreateStatus.delete(bookId);
+          broadcast("book:created", { bookId: createdBookId, ...(book ? { book } : {}) });
+          return { text: `作品《${body.title}》创建完成`, checkpointLabel: "书籍已创建并写入磁盘" };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
           bookCreateStatus.set(bookId, { status: "error", error });
-          broadcast("book:error", { bookId, error });
-          return;
+          throw err;
         }
-        if (!await completeBookExists(join(root, "books", createdBookId))) {
-          const error = "Book creation artifact is incomplete on disk.";
-          bookCreateStatus.set(createdBookId, { status: "error", error });
-          broadcast("book:error", { bookId: createdBookId, error });
-          return;
-        }
-        const book = await loadStudioBookListSummary(state, createdBookId).catch(() => undefined);
-        bookCreateStatus.delete(createdBookId);
-        broadcast("book:created", { bookId: createdBookId, ...(book ? { book } : {}) });
       },
-      (e: unknown) => {
-        const error = e instanceof Error ? e.message : String(e);
-        bookCreateStatus.set(bookId, { status: "error", error });
-        broadcast("book:error", { bookId, error });
-      },
-    );
+    }).then((outcome) => {
+      if (outcome.status === "completed") return;
+      const error = outcome.error ?? "建书失败";
+      bookCreateStatus.set(bookId, { status: "error", error });
+      broadcast("book:error", { bookId, error, ...(outcome.status === "cancelled" ? { cancelled: true } : {}) });
+    }).catch(ignoreRejection);
 
-    return c.json({ status: "creating", bookId });
+    return c.json({ status: "creating", bookId, taskId });
   });
 
   app.get("/api/v1/books/:id/create-status", async (c) => {
@@ -4108,11 +4772,36 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.put("/api/v1/books/:id/chapters/:num", async (c) => {
     const id = c.req.param("id");
     const num = parseInt(c.req.param("num"), 10);
-    const { content } = await c.req.json<{ content: string }>();
+    const body = await c.req.json<{ content?: unknown; expectedHash?: unknown }>().catch(() => ({} as { content?: unknown; expectedHash?: unknown }));
+    const content = typeof body.content === "string" ? body.content : "";
+    if (typeof body.content !== "string") {
+      return c.json({ error: "content must be a string" }, 400);
+    }
+    const expectedHash = typeof body.expectedHash === "string" && body.expectedHash.trim()
+      ? body.expectedHash.trim()
+      : undefined;
 
     const started = Date.now();
     const releaseLock = await state.acquireBookLock(id);
     try {
+      if (expectedHash) {
+        const chaptersDir = join(state.bookDir(id), "chapters");
+        const files = await readdir(chaptersDir).catch(() => [] as string[]);
+        const paddedNum = String(num).padStart(4, "0");
+        const match = files.find((f) => f.startsWith(paddedNum) && f.endsWith(".md"));
+        if (match) {
+          const currentContent = await readFile(join(chaptersDir, match), "utf-8");
+          const currentHash = sha256Hex(currentContent);
+          if (currentHash !== expectedHash) {
+            return c.json({
+              error: "章节内容已在其他地方被修改，请刷新对比后再保存。",
+              code: "CHAPTER_CONFLICT",
+              currentHash,
+              currentContent,
+            }, 409);
+          }
+        }
+      }
       const result = await executeEditTransaction(
         {
           bookDir: (bookId) => state.bookDir(bookId),
@@ -4127,6 +4816,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           versionSource: "manual",
         },
       );
+      const contentHash = sha256Hex(content);
       bookSummaryCache.invalidate(id);
       recordLog({
         level: "info",
@@ -4135,9 +4825,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         bookId: id,
         phase: "保存",
         durationMs: Date.now() - started,
-        message: `第 ${num} 章已保存（${typeof content === "string" ? content.length : 0} 字符）`,
+        message: `第 ${num} 章已保存（${content.length} 字符）`,
       });
-      return c.json({ ok: true, chapterNumber: num, result });
+      return c.json({ ok: true, chapterNumber: num, contentHash, result });
     } catch (e) {
       recordLog({
         level: "error",
@@ -4299,6 +4989,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/books/:id/write-next", async (c) => {
     const id = c.req.param("id");
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
     const body = await c.req.json<{ wordCount?: number }>().catch(() => ({ wordCount: undefined }));
 
     broadcast("write:start", { bookId: id });
@@ -4322,7 +5015,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       onStreamProgressExtra: (progress) => progressSink?.(progress),
     }));
     const stages = (pipelineStages("writer", lang) ?? []).map((label) => ({ label, status: "pending" as const }));
-        void runTrackedOperation({
+    void runTrackedOperation({
       id: taskId,
       sessionId: opSessionId,
       tool: "write_next",
@@ -4340,16 +5033,24 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       onProgressSink: (sink) => { progressSink = sink; },
       run: async (signal) => {
         const result = await pipeline.runWithAgentContext({ signal }, () => pipeline.writeNextChapter(id, body.wordCount));
+        if (signal.aborted) throw new Error("Task aborted");
         broadcast("write:complete", { bookId: id, chapterNumber: result.chapterNumber, status: result.status, title: result.title, wordCount: result.wordCount });
+        const resultMeta = result as typeof result & { truncated?: boolean; stopReason?: string; reasoningEffort?: string; usage?: unknown; tokenUsage?: unknown };
+        const usage = normalizeTaskUsage(resultMeta.usage ?? resultMeta.tokenUsage);
         return {
           text: `第 ${result.chapterNumber} 章已写入（${result.wordCount} 字）`,
           checkpointLabel: `第 ${result.chapterNumber} 章已写入磁盘`,
+          chaptersWritten: result.chapterNumber,
+          ...(usage ? { usage } : {}),
+          ...(resultMeta.truncated !== undefined ? { truncated: resultMeta.truncated } : {}),
+          ...(resultMeta.stopReason ? { stopReason: resultMeta.stopReason } : {}),
+          ...(resultMeta.reasoningEffort ? { reasoningEffort: resultMeta.reasoningEffort } : {}),
         };
       },
     }).then((outcome) => {
       if (outcome.status === "error") broadcast("write:error", { bookId: id, error: outcome.error ?? "写下一章失败" });
       if (outcome.status === "cancelled") broadcast("write:error", { bookId: id, error: outcome.error ?? "已停止", cancelled: true });
-  }).catch((e) => {
+    }).catch((e) => {
       broadcast("write:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
     }).catch(ignoreRejection);
 
@@ -4358,6 +5059,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/books/:id/draft", async (c) => {
     const id = c.req.param("id");
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
     const body = await c.req.json<{ wordCount?: number; context?: string }>().catch(() => ({ wordCount: undefined, context: undefined }));
 
     broadcast("draft:start", { bookId: id });
@@ -4398,13 +5102,24 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       onProgressSink: (sink) => { progressSink = sink; },
       run: async (signal) => {
         const result = await pipeline.runWithAgentContext({ signal }, () => pipeline.writeDraft(id, body.context, body.wordCount));
+        if (signal.aborted) throw new Error("Task aborted");
         broadcast("draft:complete", { bookId: id, chapterNumber: result.chapterNumber, title: result.title, wordCount: result.wordCount });
-        return { text: `草稿第 ${result.chapterNumber} 章已生成（${result.wordCount} 字）`, checkpointLabel: `草稿第 ${result.chapterNumber} 章已写入` };
+        const resultMeta = result as typeof result & { truncated?: boolean; stopReason?: string; reasoningEffort?: string; usage?: unknown; tokenUsage?: unknown };
+        const usage = normalizeTaskUsage(resultMeta.usage ?? resultMeta.tokenUsage);
+        return {
+          text: `草稿第 ${result.chapterNumber} 章已生成（${result.wordCount} 字）`,
+          checkpointLabel: `草稿第 ${result.chapterNumber} 章已写入`,
+          chaptersWritten: result.chapterNumber,
+          ...(usage ? { usage } : {}),
+          ...(resultMeta.truncated !== undefined ? { truncated: resultMeta.truncated } : {}),
+          ...(resultMeta.stopReason ? { stopReason: resultMeta.stopReason } : {}),
+          ...(resultMeta.reasoningEffort ? { reasoningEffort: resultMeta.reasoningEffort } : {}),
+        };
       },
     }).then((outcome) => {
       if (outcome.status === "error") broadcast("draft:error", { bookId: id, error: outcome.error ?? "生成草稿失败" });
       if (outcome.status === "cancelled") broadcast("draft:error", { bookId: id, error: outcome.error ?? "已停止", cancelled: true });
-  }).catch((e) => {
+    }).catch((e) => {
       broadcast("draft:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
     }).catch(ignoreRejection);
 
@@ -4464,14 +5179,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.post("/api/v1/books/:id/repair-state/:chapter", async (c) => {
     const id = c.req.param("id");
     const chapterNum = parseInt(c.req.param("chapter"), 10);
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
+    const opKey = `repair-${randomUUID()}`;
+    activeBookOperations.set(id, opKey);
     try {
-      const pipeline = new PipelineRunner(await buildPipelineConfig());
+      const pipeline = new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: id }));
       const result = await pipeline.repairChapterState(id, chapterNum);
+      bookSummaryCache.invalidate(id);
       broadcast("repair-state:complete", { bookId: id, chapter: chapterNum });
       return c.json(result);
     } catch (e) {
       broadcast("repair-state:error", { bookId: id, chapter: chapterNum, error: String(e) });
       return c.json({ error: String(e) }, 500);
+    } finally {
+      if (activeBookOperations.get(id) === opKey) activeBookOperations.delete(id);
     }
   });
 
@@ -4481,14 +5204,27 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!feedback?.trim()) {
       return c.json({ error: "feedback is required" }, 400);
     }
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
+    const opKey = `foundation-${randomUUID()}`;
+    activeBookOperations.set(id, opKey);
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
-      const pipeline = new PipelineRunner(await buildPipelineConfig());
+      releaseLock = await state.acquireBookLock(id);
+      const pipeline = new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: id }));
       await pipeline.reviseFoundation(id, feedback.trim());
+      bookSummaryCache.invalidate(id);
       broadcast("foundation:revised", { bookId: id });
       return c.json({ ok: true });
     } catch (e) {
-      broadcast("foundation:error", { bookId: id, error: String(e) });
-      return c.json({ error: String(e) }, 500);
+      const message = e instanceof Error ? e.message : String(e);
+      broadcast("foundation:error", { bookId: id, error: message });
+      const busy = /BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message);
+      return c.json({ error: message }, busy ? 409 : 500);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
+      if (activeBookOperations.get(id) === opKey) activeBookOperations.delete(id);
     }
   });
 
@@ -4568,8 +5304,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.post("/api/v1/books/:id/chapters/:num/reject", async (c) => {
     const id = c.req.param("id");
     const num = parseInt(c.req.param("num"), 10);
-
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
+      releaseLock = await state.acquireBookLock(id);
       const index = await state.loadChapterIndex(id);
       const target = index.find((ch) => ch.number === num);
       if (!target) {
@@ -4578,6 +5315,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
       const rollbackTarget = num - 1;
       const discarded = await state.rollbackToChapter(id, rollbackTarget);
+      bookSummaryCache.invalidate(id);
+      broadcast("chapter:deleted", { bookId: id, chapterNumber: num, discarded, rolledBackTo: rollbackTarget });
       return c.json({
         ok: true,
         chapterNumber: num,
@@ -4586,7 +5325,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         discarded,
       });
     } catch (e) {
-      return c.json({ error: String(e) }, 500);
+      const message = e instanceof Error ? e.message : String(e);
+      const busy = /BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message);
+      return c.json({ error: message }, busy ? 409 : 500);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
     }
   });
 
@@ -4594,29 +5337,56 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.get("/api/v1/events", (c) => {
     return streamSSE(c, async (stream) => {
-      const handler: EventHandler = (event, data) => {
-        stream.writeSSE({ event, data: JSON.stringify(data) });
+      let closed = false;
+      let resolveDone: (() => void) | null = null;
+      const done = new Promise<void>((resolveWait) => {
+        resolveDone = resolveWait;
+      });
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        subscribers.delete(handler);
+        clearInterval(keepAlive);
+        resolveDone?.();
+      };
+      const sendSafe = async (payload: { event: string; data: string; id?: string }): Promise<void> => {
+        if (closed) return;
+        try {
+          await stream.writeSSE(payload);
+        } catch {
+          cleanup();
+        }
+      };
+      const handler: EventHandler = (event, data, seq?: number) => {
+        if (closed) return;
+        try {
+          void sendSafe({
+            event,
+            data: JSON.stringify(data),
+            ...(typeof seq === "number" ? { id: String(seq) } : {}),
+          });
+        } catch {
+          cleanup();
+        }
       };
       subscribers.add(handler);
-      await stream.writeSSE({ event: "ping", data: "" });
+      await sendSafe({ event: "ping", data: "" });
       const sessionId = c.req.query("sessionId");
-      if (sessionId) {
-        const task = await loadReconciledTaskSnapshot(sessionId);
-        if (task) await stream.writeSSE({ event: "task:snapshot", data: JSON.stringify(task) });
+      if (sessionId && !closed) {
+        const task = await loadReconciledTaskSnapshot(sessionId).catch(() => null);
+        if (task && !closed) await sendSafe({ event: "task:snapshot", data: JSON.stringify(task) });
       }
 
       // Keep alive
       const keepAlive = setInterval(() => {
-        stream.writeSSE({ event: "ping", data: "" });
+        void sendSafe({ event: "ping", data: "" });
       }, 30000);
+      keepAlive.unref?.();
 
-      stream.onAbort(() => {
-        subscribers.delete(handler);
-        clearInterval(keepAlive);
-      });
+      stream.onAbort(cleanup);
 
-      // Block until aborted
-      await new Promise(() => {});
+      // Block until aborted or write failure
+      await done;
     });
   });
 
@@ -5128,7 +5898,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     }
     const refresh = c.req.query("refresh") === "1";
     const secrets = await loadSecrets(root);
-    const apiKey = c.req.query("apiKey") || secrets.services[service]?.apiKey || "";
+    // 安全要求：不再接受 URL 查询参数中的 apiKey，避免密钥进入访问日志或浏览器历史。
+    const apiKey = secrets.services[service]?.apiKey || "";
     const configuredEntry = await resolveConfiguredServiceEntry(root, service);
     const configuredModels = configuredEntry?.models ?? [];
 
@@ -5506,6 +6277,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         nextSeq: result.nextSeq,
         truncated: result.truncated,
         persisted: result.persisted,
+        instanceId: result.instanceId,
         stats: {
           ring: logStore.stats().entries,
           writeErrors: logStore.stats().writeErrors,
@@ -5773,7 +6545,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const sessionId = c.req.param("sessionId");
     // 先标记删除，再中止任务：任务被中止后的错误持久化会检查这个标记，
     // 不会把已删除会话的快照文件重建出来。
-    deletedSessionIds.add(sessionId);
+    markSessionDeleted(sessionId);
     const controller = await findRunningTaskController(sessionId);
     controller?.abort();
     await Promise.all([
@@ -5795,24 +6567,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   });
 
   app.post("/api/v1/agent", async (c) => {
-    const {
-      instruction,
-      activeBookId,
-      sessionId: reqSessionId,
-      clientRequestId: reqClientRequestId,
-      sessionKind: reqSessionKind,
-      actionSource: reqActionSource,
-      requestedIntent: reqRequestedIntent,
-      actionPayload: reqActionPayload,
-      requestedSkills: reqRequestedSkills,
-      disabledSkills: reqDisabledSkills,
-      attachments: reqAttachments,
-      playMode: reqPlayMode,
-      model: reqModel,
-      service: reqService,
-      reasoningEffort: reqReasoningEffort,
-    } = await c.req.json<{
-      instruction: string;
+    const rawBody = await c.req.json<{
+      instruction?: unknown;
       activeBookId?: string;
       sessionId?: string;
       clientRequestId?: unknown;
@@ -5826,15 +6582,41 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       playMode?: string;
       model?: string;
       service?: string;
-      reasoningEffort?: string;
-    }>();
-    const sessionId = reqSessionId;
-    if (!instruction?.trim()) {
+      reasoningEffort?: unknown;
+    }>().catch(() => null);
+    if (!rawBody || typeof rawBody !== "object") {
+      return c.json({ error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } }, 400);
+    }
+    const {
+      instruction: rawInstruction,
+      activeBookId,
+      sessionId: reqSessionId,
+      clientRequestId: reqClientRequestId,
+      sessionKind: reqSessionKind,
+      actionSource: reqActionSource,
+      requestedIntent: reqRequestedIntent,
+      actionPayload: reqActionPayload,
+      requestedSkills: reqRequestedSkills,
+      disabledSkills: reqDisabledSkills,
+      attachments: reqAttachments,
+      playMode: reqPlayMode,
+      model: reqModel,
+      service: reqService,
+      reasoningEffort: rawReasoningEffort,
+    } = rawBody;
+    const instruction = typeof rawInstruction === "string" ? rawInstruction : "";
+    const sessionId = typeof reqSessionId === "string" ? reqSessionId.trim() : "";
+    if (!instruction.trim()) {
       return c.json({ error: "No instruction provided" }, 400);
     }
-    if (!sessionId?.trim()) {
+    if (!sessionId || sessionId.includes("/") || sessionId.includes("\\") || sessionId.includes("..") || sessionId.includes("\0")) {
       throw new ApiError(400, "SESSION_ID_REQUIRED", "sessionId is required");
     }
+    const reqReasoningEffort = rawReasoningEffort === undefined || rawReasoningEffort === null || rawReasoningEffort === ""
+      ? undefined
+      : (typeof rawReasoningEffort === "string" && /^[a-z0-9_-]{1,32}$/i.test(rawReasoningEffort.trim())
+          ? rawReasoningEffort.trim().toLowerCase()
+          : (() => { throw new ApiError(400, "INVALID_REASONING_EFFORT", "Invalid reasoningEffort"); })());
     const sourceRequestId = typeof reqClientRequestId === "string" && reqClientRequestId.trim()
       ? reqClientRequestId.trim().slice(0, 128)
       : undefined;
@@ -5849,14 +6631,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const actionPayload = normalizeStudioActionPayload(reqActionPayload);
     const requestedSkills = normalizeStudioSkillIdList(reqRequestedSkills, "requestedSkills");
     const disabledSkills = normalizeStudioSkillIdList(reqDisabledSkills, "disabledSkills");
-    const attachments = await normalizeAgentAttachments(root, sessionId, reqAttachments);
     const playMode = normalizeStudioPlayMode(reqPlayMode);
 
-    broadcast("agent:start", { instruction, activeBookId, sessionId, actionSource, requestedIntent, requestedSkills, attachments: attachments.length });
-    broadcast("agent:phase", { sessionId, phase: "received", label: "已接收请求", at: Date.now() });
-
     try {
-      // Load config + create LLM client (pipeline created after model resolution)
+      // 先校验会话、书籍与占用锁，再落盘附件并广播 agent:start / agent:phase。
       const config = await loadCurrentProjectConfig({ requireApiKey: false });
       const client = createLLMClient(config.llm);
 
@@ -5883,6 +6661,26 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         reqSessionKind,
         bookSession.sessionKind ?? (agentBookId ? "book" : "chat"),
       );
+      const confirmedIntentPreview = requestedIntent && isConfirmedProductionAction(actionSource, requestedIntent)
+        ? requestedIntent
+        : undefined;
+      if (confirmedIntentPreview && reservedProductionSessions.has(bookSession.sessionId)) {
+        const busyMessage = pick(
+          language,
+          "当前会话已有一个生产任务在运行，请等它完成，或先用停止按钮结束它，再发起新任务。",
+          "A production task is already running in this session. Wait for it to finish, or stop it first, then start a new task.",
+        );
+        return c.json({ error: { code: "PRODUCTION_TASK_ALREADY_RUNNING", message: busyMessage }, response: busyMessage }, 409);
+      }
+      let activeBookConfig: { readonly language?: string } | null = null;
+      if (agentBookId && sessionKind !== "interactive-film-authoring") {
+        try {
+          activeBookConfig = await state.loadBookConfig(agentBookId);
+        } catch {
+          throw new ApiError(404, "BOOK_NOT_FOUND", `Book not found: ${agentBookId}`);
+        }
+      }
+      const attachments = await normalizeAgentAttachments(root, sessionId, reqAttachments);
       if (bookSession.sessionKind !== sessionKind || (playMode && bookSession.playMode !== playMode)) {
         const updatedSession = await createAndPersistBookSession(
           root,
@@ -5893,14 +6691,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         );
         bookSession = updatedSession;
       }
-      let activeBookConfig: { readonly language?: string } | null = null;
-      if (agentBookId && sessionKind !== "interactive-film-authoring") {
-        try {
-          activeBookConfig = await state.loadBookConfig(agentBookId);
-        } catch {
-          throw new ApiError(404, "BOOK_NOT_FOUND", `Book not found: ${agentBookId}`);
-        }
-      }
+      const requestScope = sourceRequestId ? { requestId: sourceRequestId } : {};
+      broadcast("agent:start", { instruction, activeBookId, sessionId, actionSource, requestedIntent, requestedSkills, attachments: attachments.length, ...requestScope });
+      broadcast("agent:phase", { sessionId, phase: "received", label: "已接收请求", at: Date.now(), ...requestScope });
       const configLanguage = config.language === "en" ? "en" : "zh";
       const bookLanguage = activeBookConfig?.language === "en" ? "en" : activeBookConfig?.language === "zh" ? "zh" : undefined;
       const requestedLanguage = actionPayload?.shortRun?.language ?? actionPayload?.createBook?.language;
@@ -6061,13 +6854,16 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             ...(disabledSkills ? { disabledSkills } : {}),
             language: surfaceLanguage,
             instruction: instruction.slice(0, 12000),
+            model: reqModel ?? config.llm.model,
+            service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
+            ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
           },
           model: reqModel ?? config.llm.model,
           service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
           ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
           saveStatus: "pending",
         };
-        taskMetaBySession.set(bookSession.sessionId, initialMeta);
+        taskMetaById.set(confirmedTaskId, initialMeta);
       }
       const buildAgentMeta = (extra?: {
         readonly stopReason?: string;
@@ -6075,6 +6871,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         readonly usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source?: string };
         readonly reasoning?: { readonly requested?: string; readonly supported: boolean; readonly applied?: string; readonly options?: ReadonlyArray<string>; readonly error?: string };
         readonly timing?: unknown;
+        readonly kernel?: string;
+        readonly kernelSessionId?: string;
+        readonly quota?: unknown;
+        readonly contextWindow?: number;
       }) => ({
         model: reqModel ?? config.llm.model,
         service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
@@ -6084,6 +6884,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         ...(extra?.usage ? { usage: extra.usage } : {}),
         ...(extra?.reasoning ? { reasoning: extra.reasoning } : {}),
         ...(extra?.timing ? { timing: extra.timing } : {}),
+        ...(extra?.kernel ? { kernel: extra.kernel } : {}),
+        ...(extra?.kernelSessionId ? { kernelSessionId: extra.kernelSessionId } : {}),
+        ...(extra?.quota ? { quota: sanitizeQuota(extra.quota) } : {}),
+        ...(typeof extra?.contextWindow === "number" ? { contextWindow: extra.contextWindow } : {}),
       });
 
       const pipeline = new PipelineRunner(await buildPipelineConfig({
@@ -6189,6 +6993,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             taskId,
             sourceRequestId,
             signal: taskController.signal,
+            broadcast,
+            onPreviewText: (text) => appendLivePreview(taskId, `${text}\n`),
             onTaskChange: (taskExec) => {
               liveTaskExec = taskExec;
               return persistConfirmedTask(
@@ -6204,6 +7010,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             },
             ...(playMode ? { playMode } : {}),
           }));
+
+          if (taskController.signal.aborted) {
+            throw new Error("Task aborted");
+          }
 
           let createdBookId: string | null = null;
           if (exec.status === "completed") {
@@ -6232,9 +7042,15 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
                 sessionId: bookSession.sessionId,
                 ...(book ? { book } : {}),
               });
+              const chaptersWritten = await readBookChaptersWrittenSafe(createdBookId);
               await persistConfirmedTask(bookSession.sessionId, confirmedIntent, {
                 ...exec,
-                checkpoint: { at: Date.now(), label: "书籍已创建并写入磁盘", bookId: createdBookId },
+                checkpoint: {
+                  at: Date.now(),
+                  label: "书籍已创建并写入磁盘",
+                  bookId: createdBookId,
+                  ...(typeof chaptersWritten === "number" ? { chaptersWritten } : {}),
+                },
                 saveStatus: "saved",
               }, sourceRequestId, { bookId: createdBookId, bookTitle: book?.title ?? taskBookTitle }).catch(() => undefined);
             }
@@ -6258,7 +7074,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             details: { toolExecutions: [exec] },
             meta: buildAgentMeta({
               ...(exec.truncated ? { truncated: true } : {}),
+              ...(exec.stopReason ? { stopReason: exec.stopReason } : {}),
               ...(exec.usage ? { usage: exec.usage } : {}),
+              ...(exec.kernel ? { kernel: exec.kernel } : {}),
+              ...(exec.reasoningEffort ? { reasoning: { requested: reqReasoningEffort, supported: true, applied: exec.reasoningEffort } } : {}),
             }),
             session: {
               sessionId: bookSession.sessionId,
@@ -6330,6 +7149,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         } finally {
           activeConfirmedTasks.delete(taskId);
           reservedProductionSessions.delete(reservedSessionId);
+          taskMetaById.delete(taskId);
+          schedulePreviewCleanup(taskId);
         }
       }
 
@@ -6345,123 +7166,172 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 生产工具（提示词只是软约束）。
       const backgroundTask = await findActiveRunningTask(bookSession.sessionId);
       const collectedToolExecs: CollectedToolExec[] = [];
-      broadcast("agent:phase", { sessionId: streamSessionId, phase: "preparing_context", label: "正在准备上下文与工具", at: Date.now() });
-      const result = await localAgentPhaseContext.run({ sessionId: streamSessionId, bookId: agentBookId ?? undefined }, () => runAgentSession(
-        {
-          model,
-          apiKey: agentApiKey,
-          pipeline,
-          ...(backgroundTask
-            ? {
-                backgroundTaskContext: buildRunningTaskContextBlock(backgroundTask, surfaceLanguage),
-                suppressProductionTools: true,
-              }
-            : {}),
-          projectRoot: root,
-          bookId: agentBookId,
-          sessionKind,
-          playMode,
-          actionSource,
-          requestedIntent,
-          actionPayload,
-          requestedSkills,
-          disabledSkills,
-          attachments,
-          sessionId: bookSession.sessionId,
-          language: surfaceLanguage,
-          ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
-          onContextCompression: (event) => {
-            broadcast("context:compression", {
-              sessionId: streamSessionId,
-              ...event,
-            });
-          },
-          onEvent: (event) => {
-            if (event.type === "message_update") {
-              const ame = event.assistantMessageEvent;
-              if (ame.type === "text_delta") {
-                broadcast("draft:delta", { sessionId: streamSessionId, text: ame.delta });
-              } else if (ame.type === "thinking_delta") {
-                broadcast("thinking:delta", { sessionId: streamSessionId, text: (ame as any).delta });
-              } else if (ame.type === "thinking_start") {
-                broadcast("thinking:start", { sessionId: streamSessionId });
-              } else if (ame.type === "thinking_end") {
-                broadcast("thinking:end", { sessionId: streamSessionId });
-              }
-            }
-            if (event.type === "tool_execution_start") {
-              const args = event.args as Record<string, unknown> | undefined;
-              const agent = event.toolName === "sub_agent" ? (args?.agent as string | undefined) : undefined;
-              const stages = agent ? (pipelineStages(agent, language) ?? []) : [];
-
-              collectedToolExecs.push({
-                id: event.toolCallId,
-                tool: event.toolName,
-                agent,
-                label: resolveToolLabel(event.toolName, agent, language),
-                status: "running",
-                args,
-                stages: stages.length > 0
-                  ? stages.map(l => ({ label: l, status: "pending" as const }))
-                  : undefined,
-                startedAt: Date.now(),
+      broadcast("agent:phase", { sessionId: streamSessionId, phase: "preparing_context", label: "正在准备上下文与工具", at: Date.now(), ...requestScope });
+      const turnStartedAt = Date.now();
+      let firstDeltaAt: number | undefined;
+      activeChatTurns += 1;
+      let result: Awaited<ReturnType<typeof runAgentSession>>;
+      try {
+        result = await localAgentPhaseContext.run({ sessionId: streamSessionId, bookId: agentBookId ?? undefined }, () => runAgentSession(
+          {
+            model,
+            apiKey: agentApiKey,
+            pipeline,
+            ...(backgroundTask
+              ? {
+                  backgroundTaskContext: buildRunningTaskContextBlock(backgroundTask, surfaceLanguage),
+                  suppressProductionTools: true,
+                }
+              : {}),
+            projectRoot: root,
+            bookId: agentBookId,
+            sessionKind,
+            playMode,
+            actionSource,
+            requestedIntent,
+            actionPayload,
+            requestedSkills,
+            disabledSkills,
+            attachments,
+            sessionId: bookSession.sessionId,
+            language: surfaceLanguage,
+            ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
+            onContextCompression: (event) => {
+              broadcast("context:compression", {
+                sessionId: streamSessionId,
+                ...requestScope,
+                ...event,
               });
-
-              if (!agentBookId && event.toolName === "sub_agent" && agent === "architect") {
-                const bookId = resolveArchitectBookIdFromArgs(args);
-                if (bookId) {
-                  const title = typeof args?.title === "string" && args.title.trim()
-                    ? args.title.trim()
-                    : bookId;
-                  bookCreateStatus.set(bookId, { status: "creating" });
-                  broadcast("book:creating", { bookId, title, sessionId: streamSessionId });
+            },
+            onEvent: (event) => {
+              if (event.type === "message_update") {
+                const ame = event.assistantMessageEvent;
+                if (ame.type === "text_delta") {
+                  if (firstDeltaAt === undefined) firstDeltaAt = Date.now();
+                  broadcast("draft:delta", { sessionId: streamSessionId, text: ame.delta, ...requestScope });
+                } else if (ame.type === "thinking_delta") {
+                  broadcast("thinking:delta", { sessionId: streamSessionId, text: (ame as any).delta, ...requestScope });
+                } else if (ame.type === "thinking_start") {
+                  broadcast("thinking:start", { sessionId: streamSessionId, ...requestScope });
+                } else if (ame.type === "thinking_end") {
+                  broadcast("thinking:end", { sessionId: streamSessionId, ...requestScope });
                 }
               }
+              if (event.type === "tool_execution_start") {
+                const args = event.args as Record<string, unknown> | undefined;
+                const agent = event.toolName === "sub_agent" ? (args?.agent as string | undefined) : undefined;
+                const stages = agent ? (pipelineStages(agent, language) ?? []) : [];
 
-              broadcast("tool:start", {
-                sessionId: streamSessionId,
-                id: event.toolCallId,
-                tool: event.toolName,
-                args,
-                stages,
-              });
-            }
-            if (event.type === "tool_execution_end") {
-              const exec = collectedToolExecs.find(t => t.id === event.toolCallId);
-              if (exec) {
-                exec.status = event.isError ? "error" : "completed";
-                exec.completedAt = Date.now();
-                exec.stages = exec.stages?.map(s => ({ ...s, status: "completed" as const }));
-                if (event.isError) exec.error = extractToolError(event.result);
-                else exec.result = summarizeToolResult(event.result);
-                exec.details = (event.result as { details?: unknown } | undefined)?.details;
-                if (
-                  event.isError &&
-                  !agentBookId &&
-                  exec.tool === "sub_agent" &&
-                  exec.agent === "architect"
-                ) {
-                  const bookId = resolveArchitectBookIdFromArgs(exec.args);
+                collectedToolExecs.push({
+                  id: event.toolCallId,
+                  tool: event.toolName,
+                  agent,
+                  label: resolveToolLabel(event.toolName, agent, language),
+                  status: "running",
+                  args,
+                  stages: stages.length > 0
+                    ? stages.map(l => ({ label: l, status: "pending" as const }))
+                    : undefined,
+                  startedAt: Date.now(),
+                });
+
+                if (!agentBookId && event.toolName === "sub_agent" && agent === "architect") {
+                  const bookId = resolveArchitectBookIdFromArgs(args);
                   if (bookId) {
-                    const error = exec.error ?? "Book creation failed";
-                    bookCreateStatus.set(bookId, { status: "error", error });
-                    broadcast("book:error", { bookId, sessionId: streamSessionId, error });
+                    const title = typeof args?.title === "string" && args.title.trim()
+                      ? args.title.trim()
+                      : bookId;
+                    bookCreateStatus.set(bookId, { status: "creating" });
+                    broadcast("book:creating", { bookId, title, sessionId: streamSessionId });
                   }
                 }
+
+                broadcast("tool:start", {
+                  sessionId: streamSessionId,
+                  id: event.toolCallId,
+                  tool: event.toolName,
+                  args,
+                  stages,
+                });
               }
-              broadcast("tool:end", {
-                sessionId: streamSessionId,
-                id: event.toolCallId,
-                tool: event.toolName,
-                result: event.result,
-                details: exec?.details,
-                isError: event.isError,
-              });
-            }
+              if (event.type === "tool_execution_end") {
+                const exec = collectedToolExecs.find(t => t.id === event.toolCallId);
+                if (exec) {
+                  exec.status = event.isError ? "error" : "completed";
+                  exec.completedAt = Date.now();
+                  exec.stages = exec.stages?.map(s => ({ ...s, status: "completed" as const }));
+                  if (event.isError) exec.error = extractToolError(event.result);
+                  else exec.result = summarizeToolResult(event.result);
+                  exec.details = (event.result as { details?: unknown } | undefined)?.details;
+                  if (
+                    event.isError &&
+                    !agentBookId &&
+                    exec.tool === "sub_agent" &&
+                    exec.agent === "architect"
+                  ) {
+                    const bookId = resolveArchitectBookIdFromArgs(exec.args);
+                    if (bookId) {
+                      const error = exec.error ?? "Book creation failed";
+                      bookCreateStatus.set(bookId, { status: "error", error });
+                      broadcast("book:error", { bookId, sessionId: streamSessionId, error });
+                    }
+                  }
+                }
+                broadcast("tool:end", {
+                  sessionId: streamSessionId,
+                  id: event.toolCallId,
+                  tool: event.toolName,
+                  result: event.result,
+                  details: exec?.details,
+                  isError: event.isError,
+                });
+              }
+            },
           },
+          instruction,
+        ));
+      } finally {
+        activeChatTurns = Math.max(0, activeChatTurns - 1);
+      }
+      const turnCompletedAt = Date.now();
+      const resultExtras = result as typeof result & {
+        readonly timing?: unknown;
+        readonly kernel?: string;
+        readonly kernelSessionId?: string;
+        readonly quota?: unknown;
+        readonly contextWindow?: number;
+      };
+      const freeTextMeta = buildAgentMeta({
+        stopReason: result.stopReason,
+        truncated: result.truncated,
+        usage: result.usage,
+        reasoning: result.reasoning,
+        timing: resultExtras.timing ?? {
+          startedAt: turnStartedAt,
+          ...(firstDeltaAt !== undefined ? { firstTextAt: firstDeltaAt } : {}),
+          completedAt: turnCompletedAt,
+          durationMs: turnCompletedAt - turnStartedAt,
         },
-        instruction,
-      ));
+        kernel: resultExtras.kernel,
+        kernelSessionId: resultExtras.kernelSessionId,
+        quota: resultExtras.quota,
+        contextWindow: resultExtras.contextWindow,
+      });
+
+      if (c.req.raw.signal.aborted || result.stopReason === "aborted") {
+        await refreshBookSessionFromTranscript().catch(() => undefined);
+        broadcast("agent:aborted", { instruction, activeBookId: agentBookId, sessionId: bookSession.sessionId, sessionKind: "chat", ...requestScope });
+        return c.json({
+          response: pick(surfaceLanguage, "已停止本轮回复。", "Stopped this response."),
+          cancelled: true,
+          meta: freeTextMeta,
+          session: {
+            sessionId: bookSession.sessionId,
+            sessionKind,
+            ...(agentBookId ? { activeBookId: agentBookId } : {}),
+          },
+        }, 409);
+      }
 
       if (result.responseText) {
         const actionExecutionError = validateAgentActionExecution({
@@ -6520,6 +7390,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           broadcast("agent:complete", { instruction, activeBookId, sessionId: bookSession.sessionId, sessionKind });
           return c.json({
             response: "",
+            meta: freeTextMeta,
             session: {
               sessionId: bookSession.sessionId,
               sessionKind,
@@ -6561,6 +7432,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           broadcast("agent:complete", { instruction, activeBookId, sessionId: bookSession.sessionId, sessionKind: responseSessionKind });
           return c.json({
             response: "",
+            meta: freeTextMeta,
             session: {
               sessionId: bookSession.sessionId,
               sessionKind: responseSessionKind,
@@ -6591,12 +7463,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
       return c.json({
         response: hasSuccessfulToolOwnedResponse(collectedToolExecs) ? "" : result.responseText,
-        meta: buildAgentMeta({
-          stopReason: result.stopReason,
-          truncated: result.truncated,
-          usage: result.usage,
-          reasoning: result.reasoning,
-        }),
+        meta: freeTextMeta,
         session: {
           sessionId: bookSession.sessionId,
           sessionKind: responseSessionKind,
@@ -6694,6 +7561,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const id = c.req.param("id");
     const chapterNum = parseInt(c.req.param("chapter"), 10);
     const bookDir = state.bookDir(id);
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
     const body = await c.req
       .json<{ mode?: string; brief?: string }>()
       .catch(() => ({ mode: "spot-fix", brief: undefined }));
@@ -6706,9 +7576,18 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const paddedNum = String(chapterNum).padStart(4, "0");
       const match = files.find((f) => f.startsWith(paddedNum) && f.endsWith(".md"));
       if (!match) return c.json({ error: "Chapter not found" }, 404);
+      const chapterFilePath = join(chaptersDir, match);
+      const beforeContent = await readFile(chapterFilePath, "utf-8").catch(() => undefined);
 
       const normalizedMode = body.mode ?? "spot-fix";
       const lang = await currentProjectLanguage();
+      let model: string | undefined;
+      let service: string | undefined;
+      try {
+        const cfg = await loadCurrentProjectConfig();
+        model = cfg.llm.model;
+        service = (cfg.llm as unknown as { service?: string }).service ?? cfg.llm.provider;
+      } catch { /* 使用默认元数据 */ }
       const taskId = `revise-${id}-${chapterNum}-${randomUUID().slice(0, 8)}`;
       const opSessionId = `op:${taskId}`;
       let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
@@ -6733,6 +7612,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         actionPayload: { chapterNumber: chapterNum, revise: { mode: normalizedMode, ...(body.brief ? { brief: body.brief } : {}) } },
         args: { bookId: id, chapter: chapterNum, mode: normalizedMode },
         stages: (pipelineStages("reviser", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+        ...(model ? { model } : {}),
+        ...(service ? { service } : {}),
         onProgressSink: (sink) => { progressSink = sink; },
         run: async (signal) => {
           result = await pipeline.runWithAgentContext({ signal }, () => pipeline.reviseDraft(
@@ -6740,8 +7621,33 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             chapterNum,
             normalizedMode as "polish" | "rewrite" | "rework" | "spot-fix" | "anti-detect",
           ));
+          if (signal.aborted) throw new Error("Task aborted");
+          const afterContent = await readFile(chapterFilePath, "utf-8").catch(() => undefined);
+          const diffArtifact: StudioTaskArtifact | undefined = beforeContent !== undefined && afterContent !== undefined
+            ? {
+                id: `diff:${chapterNum}`,
+                kind: "diff",
+                title: pick(lang, `第 ${chapterNum} 章修订对比`, `Chapter ${chapterNum} revision diff`),
+                chapterNumber: chapterNum,
+                state: "saved",
+                beforeContent,
+                afterContent,
+                chars: afterContent.length,
+                updatedAt: Date.now(),
+              }
+            : undefined;
+          const resultMeta = result as typeof result & { truncated?: boolean; stopReason?: string; reasoningEffort?: string; usage?: unknown; tokenUsage?: unknown };
+          const usage = normalizeTaskUsage(resultMeta.usage ?? resultMeta.tokenUsage);
           broadcast("revise:complete", { bookId: id, chapter: chapterNum });
-          return { text: `第 ${chapterNum} 章修订完成`, checkpointLabel: `第 ${chapterNum} 章修订稿已保存` };
+          return {
+            text: `第 ${chapterNum} 章修订完成`,
+            checkpointLabel: `第 ${chapterNum} 章修订稿已保存`,
+            ...(usage ? { usage } : {}),
+            ...(resultMeta.truncated !== undefined ? { truncated: resultMeta.truncated } : {}),
+            ...(resultMeta.stopReason ? { stopReason: resultMeta.stopReason } : {}),
+            ...(resultMeta.reasoningEffort ? { reasoningEffort: resultMeta.reasoningEffort } : {}),
+            ...(diffArtifact ? { artifacts: [diffArtifact] } : {}),
+          };
         },
       });
       if (outcome.status !== "completed" || !result) {
@@ -6963,9 +7869,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.put("/api/v1/books/:id/chapter-review-mode", async (c) => {
     const bookId = c.req.param("id");
     if (!isSafeBookId(bookId)) return c.json({ error: "Invalid book id" }, 400);
-    const { mode } = await c.req.json<{ mode?: string }>();
+    const { mode } = await c.req.json<{ mode?: string }>().catch(() => ({ mode: undefined }));
     const rawBookPath = join(root, "books", bookId, "book.json");
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
+      releaseLock = await state.acquireBookLock(bookId);
       const [projectConfig, rawBook] = await Promise.all([
         loadRawConfig(root),
         loadRawBookConfig(root, bookId),
@@ -6984,6 +7892,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         };
       }
       await writeFile(rawBookPath, JSON.stringify(rawBook, null, 2), "utf-8");
+      bookSummaryCache.invalidate(bookId);
+      broadcast("book:updated", { bookId });
       const bookMode = readBookChapterReviewMode(rawBook);
       return c.json({
         ok: true,
@@ -6991,8 +7901,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         bookMode: bookMode ?? null,
         projectMode,
       });
-    } catch {
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (/BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message)) {
+        return c.json({ error: message }, 409);
+      }
       return c.json({ error: `Book "${bookId}" not found` }, 404);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
     }
   });
 
@@ -7078,13 +7994,32 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.delete("/api/v1/books/:id", async (c) => {
     const id = c.req.param("id");
     const bookDir = state.bookDir(id);
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
-      const { rm } = await import("node:fs/promises");
+      // 中止该书籍所有正在运行的操作与确认任务，再加锁删除目录与残留草稿/任务快照。
+      const { snapshots } = await listStudioTaskSnapshots(root).catch(() => ({ snapshots: [] as ReadonlyArray<StudioTaskSnapshot>, errors: [] }));
+      const matchingTasks = snapshots.filter((snap) => resolveTaskBookId(snap) === id);
+      for (const snap of matchingTasks) {
+        const controller = activeConfirmedTasks.get(snap.execution.id) ?? activeOperationTasks.get(snap.execution.id);
+        controller?.abort();
+      }
+      const activeOpTaskId = activeBookOperations.get(id);
+      if (activeOpTaskId) activeOperationTasks.get(activeOpTaskId)?.abort();
+
+      releaseLock = await state.acquireBookLock(id);
       await rm(bookDir, { recursive: true, force: true });
+      await rm(join(root, ".inkos", "desktop-drafts", id), { recursive: true, force: true }).catch(() => undefined);
+      bookCreateStatus.delete(id);
+      bookSummaryCache.invalidate(id);
+      await Promise.all(matchingTasks.map((snap) => deleteStudioTaskSnapshot(root, snap.sessionId).catch(() => undefined)));
       broadcast("book:deleted", { bookId: id });
       return c.json({ ok: true, bookId: id });
     } catch (e) {
-      return c.json({ error: String(e) }, 500);
+      const message = e instanceof Error ? e.message : String(e);
+      const busy = /BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message);
+      return c.json({ error: message }, busy ? 409 : 500);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
     }
   });
 
@@ -7097,8 +8032,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       targetChapters?: number;
       status?: string;
       language?: string;
-    }>();
+    }>().catch(() => ({} as { chapterWordCount?: number; targetChapters?: number; status?: string; language?: string }));
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
+      releaseLock = await state.acquireBookLock(id);
       const book = await state.loadBookConfig(id);
       const updated = {
         ...book,
@@ -7109,9 +8046,15 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         updatedAt: new Date().toISOString(),
       };
       await state.saveBookConfig(id, updated);
+      bookSummaryCache.invalidate(id);
+      broadcast("book:updated", { bookId: id, book: updated });
       return c.json({ ok: true, book: updated });
     } catch (e) {
-      return c.json({ error: String(e) }, 500);
+      const message = e instanceof Error ? e.message : String(e);
+      const busy = /BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message);
+      return c.json({ error: message }, busy ? 409 : 500);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
     }
   });
 
@@ -7120,6 +8063,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.post("/api/v1/books/:id/rewrite/:chapter", async (c) => {
     const id = c.req.param("id");
     const chapterNum = parseInt(c.req.param("chapter"), 10);
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
     const body: { brief?: string } = await c.req
       .json<{ brief?: string }>()
       .catch(() => ({}));
@@ -7129,8 +8075,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       if (Object.prototype.hasOwnProperty.call(body, "brief")) {
         await saveChapterUserBrief(state.bookDir(id), chapterNum, body.brief ?? "");
       }
+      const bookDir = state.bookDir(id);
+      const chaptersDir = join(bookDir, "chapters");
+      const files = await readdir(chaptersDir).catch(() => [] as string[]);
+      const paddedNum = String(chapterNum).padStart(4, "0");
+      const match = files.find((f) => f.startsWith(paddedNum) && f.endsWith(".md"));
+      const chapterFilePath = match ? join(chaptersDir, match) : undefined;
+      const beforeContent = chapterFilePath ? await readFile(chapterFilePath, "utf-8").catch(() => undefined) : undefined;
       const book = await state.loadBookConfig(id).catch(() => null);
       const lang = await currentProjectLanguage();
+      let model: string | undefined;
+      let service: string | undefined;
+      try {
+        const cfg = await loadCurrentProjectConfig();
+        model = cfg.llm.model;
+        service = (cfg.llm as unknown as { service?: string }).service ?? cfg.llm.provider;
+      } catch { /* 使用默认元数据 */ }
       const taskId = `rewrite-${id}-${chapterNum}-${randomUUID().slice(0, 8)}`;
       const opSessionId = `op:${taskId}`;
       let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
@@ -7156,16 +8116,43 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         actionPayload: { chapterNumber: chapterNum, rewrite: { ...(body.brief ? { brief: body.brief } : {}) } },
         args: { bookId: id, chapter: chapterNum },
         stages: (pipelineStages("reviser", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+        ...(model ? { model } : {}),
+        ...(service ? { service } : {}),
         onProgressSink: (sink) => { progressSink = sink; },
         run: async (signal) => {
           result = await pipeline.runWithAgentContext({ signal }, () => pipeline.reviseDraft(id, chapterNum, "rework"));
+          if (signal.aborted) throw new Error("Task aborted");
+          const afterContent = chapterFilePath ? await readFile(chapterFilePath, "utf-8").catch(() => undefined) : undefined;
+          const diffArtifact: StudioTaskArtifact | undefined = beforeContent !== undefined && afterContent !== undefined
+            ? {
+                id: `diff:${chapterNum}`,
+                kind: "diff",
+                title: pick(lang, `第 ${chapterNum} 章重写对比`, `Chapter ${chapterNum} rewrite diff`),
+                chapterNumber: chapterNum,
+                state: "saved",
+                beforeContent,
+                afterContent,
+                chars: afterContent.length,
+                updatedAt: Date.now(),
+              }
+            : undefined;
+          const resultMeta = result as typeof result & { truncated?: boolean; stopReason?: string; reasoningEffort?: string; usage?: unknown; tokenUsage?: unknown };
+          const usage = normalizeTaskUsage(resultMeta.usage ?? resultMeta.tokenUsage);
           broadcast("rewrite:complete", {
             bookId: id,
             chapterNumber: result.chapterNumber,
             wordCount: result.wordCount,
             status: result.status,
           });
-          return { text: `第 ${chapterNum} 章重写完成（${result.wordCount} 字）`, checkpointLabel: `第 ${chapterNum} 章重写稿已保存` };
+          return {
+            text: `第 ${chapterNum} 章重写完成（${result.wordCount} 字）`,
+            checkpointLabel: `第 ${chapterNum} 章重写稿已保存`,
+            ...(usage ? { usage } : {}),
+            ...(resultMeta.truncated !== undefined ? { truncated: resultMeta.truncated } : {}),
+            ...(resultMeta.stopReason ? { stopReason: resultMeta.stopReason } : {}),
+            ...(resultMeta.reasoningEffort ? { reasoningEffort: resultMeta.reasoningEffort } : {}),
+            ...(diffArtifact ? { artifacts: [diffArtifact] } : {}),
+          };
         },
       });
       if (outcome.status !== "completed" || !result) {
@@ -7185,15 +8172,24 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const body: { brief?: string } = await c.req
       .json<{ brief?: string }>()
       .catch(() => ({}));
-
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
+    const opKey = `resync-${randomUUID()}`;
+    activeBookOperations.set(id, opKey);
     try {
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         externalContext: body.brief,
+        bookIdForSettings: id,
       }));
       const result = await pipeline.resyncChapterArtifacts(id, chapterNum);
+      bookSummaryCache.invalidate(id);
+      broadcast("resync:complete", { bookId: id, chapter: chapterNum });
       return c.json(result);
     } catch (e) {
       return c.json({ error: String(e) }, 500);
+    } finally {
+      if (activeBookOperations.get(id) === opKey) activeBookOperations.delete(id);
     }
   });
 
@@ -7355,18 +8351,28 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/books/:id/style/import", async (c) => {
     const id = c.req.param("id");
-    const { text, sourceName } = await c.req.json<{ text: string; sourceName: string }>();
+    const { text, sourceName } = await c.req.json<{ text: string; sourceName: string }>().catch(() => ({ text: "", sourceName: "unknown" }));
     if (!text?.trim()) return c.json({ error: "text is required" }, 400);
+    if (activeBookOperations.has(id)) {
+      return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${id}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+    }
 
     broadcast("style:start", { bookId: id });
+    let releaseLock: (() => Promise<void>) | undefined;
     try {
-      const pipeline = new PipelineRunner(await buildPipelineConfig());
+      releaseLock = await state.acquireBookLock(id);
+      const pipeline = new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: id }));
       const result = await pipeline.generateStyleGuide(id, text, sourceName ?? "unknown");
+      bookSummaryCache.invalidate(id);
       broadcast("style:complete", { bookId: id });
       return c.json({ ok: true, result });
     } catch (e) {
-      broadcast("style:error", { bookId: id, error: String(e) });
-      return c.json({ error: String(e) }, 500);
+      const message = e instanceof Error ? e.message : String(e);
+      broadcast("style:error", { bookId: id, error: message });
+      const busy = /BookWriteLockError|BOOK_BUSY|is locked by an active/i.test(message);
+      return c.json({ error: message }, busy ? 409 : 500);
+    } finally {
+      await releaseLock?.().catch(() => undefined);
     }
   });
 
@@ -7461,7 +8467,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     }
 
     const now = new Date().toISOString();
-    const bookId = body.title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "-").replace(/-+/g, "-").slice(0, 30);
+    const bookId = deriveBookIdFromTitle(body.title);
+    if (!bookId || !isSafeBookId(bookId)) {
+      return c.json({ error: "Could not derive a valid book id from title" }, 400);
+    }
 
     const bookConfig = {
       id: bookId,
@@ -7550,30 +8559,55 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       ...(language ? { language } : {}),
     }, now);
     const bookId = bookConfig.id;
-    if (!bookId) {
+    if (!bookId || !isSafeBookId(bookId)) {
       return c.json({ error: "Could not derive a valid book id from title" }, 400);
     }
     if (await completeBookExists(state.bookDir(bookId))) {
       return c.json({ error: `Book "${bookId}" already exists` }, 409);
     }
+    if (bookCreateStatus.get(bookId)?.status === "creating" || activeBookOperations.has(bookId)) {
+      return c.json({ error: `Book "${bookId}" is already being created` }, 409);
+    }
     broadcast("spinoff:start", { bookId, title: body.title, parentBookId: body.parentBookId });
     bookCreateStatus.set(bookId, { status: "creating" });
-    void (async () => {
-      try {
-        const pipeline = new PipelineRunner(await buildPipelineConfig());
-        await pipeline.initSpinoffBook(bookConfig, body.parentBookId, body.direction);
+    const lang = await currentProjectLanguage();
+    const taskId = `spinoff-${bookId}-${randomUUID().slice(0, 8)}`;
+    const opSessionId = `op:${taskId}`;
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: bookId,
+      sessionIdForSSE: opSessionId,
+      executionIdForSSE: taskId,
+    }));
+    void runTrackedOperation({
+      id: taskId,
+      sessionId: opSessionId,
+      tool: "spinoff_create",
+      agent: "architect",
+      label: `创建番外《${body.title}》`,
+      requestedIntent: "spinoff_create",
+      bookId,
+      bookTitle: body.title,
+      instruction: `基于《${parent.title}》创建番外《${body.title}》`,
+      actionPayload: { spinoffCreate: body },
+      args: { bookId, parentBookId: body.parentBookId },
+      stages: (pipelineStages("architect", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+      run: async (signal) => {
+        await pipeline.runWithAgentContext({ signal }, () => pipeline.initSpinoffBook(bookConfig, body.parentBookId, body.direction));
+        if (signal.aborted) throw new Error("Task aborted");
         const book = await loadStudioBookListSummary(state, bookId).catch(() => undefined);
         bookCreateStatus.delete(bookId);
         broadcast("spinoff:complete", { bookId });
         broadcast("book:created", { bookId, ...(book ? { book } : {}) });
-      } catch (e) {
-        const error = e instanceof Error ? e.message : String(e);
-        bookCreateStatus.set(bookId, { status: "error", error });
-        broadcast("spinoff:error", { bookId, error });
-        broadcast("book:error", { bookId, error });
-      }
-    })();
-    return c.json({ status: "creating", bookId });
+        return { text: `番外《${body.title}》创建完成`, checkpointLabel: "番外书籍已写入磁盘" };
+      },
+    }).then((outcome) => {
+      if (outcome.status === "completed") return;
+      const error = outcome.error ?? "番外创建失败";
+      bookCreateStatus.set(bookId, { status: "error", error });
+      broadcast("spinoff:error", { bookId, error, ...(outcome.status === "cancelled" ? { cancelled: true } : {}) });
+      broadcast("book:error", { bookId, error, ...(outcome.status === "cancelled" ? { cancelled: true } : {}) });
+    }).catch(ignoreRejection);
+    return c.json({ status: "creating", bookId, taskId });
   });
 
   // --- Imitation (仿写) init: original story imitating a reference work's style ---
@@ -7597,30 +8631,55 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       ...(body.language ? { language: body.language as "zh" | "en" } : {}),
     }, now);
     const bookId = bookConfig.id;
-    if (!bookId) {
+    if (!bookId || !isSafeBookId(bookId)) {
       return c.json({ error: "Could not derive a valid book id from title" }, 400);
     }
     if (await completeBookExists(state.bookDir(bookId))) {
       return c.json({ error: `Book "${bookId}" already exists` }, 409);
     }
+    if (bookCreateStatus.get(bookId)?.status === "creating" || activeBookOperations.has(bookId)) {
+      return c.json({ error: `Book "${bookId}" is already being created` }, 409);
+    }
     broadcast("imitation:start", { bookId, title: body.title });
     bookCreateStatus.set(bookId, { status: "creating" });
-    void (async () => {
-      try {
-        const pipeline = new PipelineRunner(await buildPipelineConfig());
-        await pipeline.initImitationBook(bookConfig, body.referenceText, body.storyIdea, body.sourceName);
+    const lang = await currentProjectLanguage();
+    const taskId = `imitation-${bookId}-${randomUUID().slice(0, 8)}`;
+    const opSessionId = `op:${taskId}`;
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: bookId,
+      sessionIdForSSE: opSessionId,
+      executionIdForSSE: taskId,
+    }));
+    void runTrackedOperation({
+      id: taskId,
+      sessionId: opSessionId,
+      tool: "imitation_create",
+      agent: "architect",
+      label: `创建仿写《${body.title}》`,
+      requestedIntent: "style_imitation",
+      bookId,
+      bookTitle: body.title,
+      instruction: body.storyIdea,
+      actionPayload: { imitationCreate: body },
+      args: { bookId },
+      stages: (pipelineStages("architect", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+      run: async (signal) => {
+        await pipeline.runWithAgentContext({ signal }, () => pipeline.initImitationBook(bookConfig, body.referenceText, body.storyIdea, body.sourceName));
+        if (signal.aborted) throw new Error("Task aborted");
         const book = await loadStudioBookListSummary(state, bookId).catch(() => undefined);
         bookCreateStatus.delete(bookId);
         broadcast("imitation:complete", { bookId });
         broadcast("book:created", { bookId, ...(book ? { book } : {}) });
-      } catch (e) {
-        const error = e instanceof Error ? e.message : String(e);
-        bookCreateStatus.set(bookId, { status: "error", error });
-        broadcast("imitation:error", { bookId, error });
-        broadcast("book:error", { bookId, error });
-      }
-    })();
-    return c.json({ status: "creating", bookId });
+        return { text: `仿写《${body.title}》创建完成`, checkpointLabel: "仿写书籍已写入磁盘" };
+      },
+    }).then((outcome) => {
+      if (outcome.status === "completed") return;
+      const error = outcome.error ?? "仿写创建失败";
+      bookCreateStatus.set(bookId, { status: "error", error });
+      broadcast("imitation:error", { bookId, error, ...(outcome.status === "cancelled" ? { cancelled: true } : {}) });
+      broadcast("book:error", { bookId, error, ...(outcome.status === "cancelled" ? { cancelled: true } : {}) });
+    }).catch(ignoreRejection);
+    return c.json({ status: "creating", bookId, taskId });
   });
 
   // --- Radar Scan ---
@@ -8007,7 +9066,38 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     return c.json({ assetRef, rev });
   });
 
-  return app;
+  const flushLogs = async (): Promise<void> => {
+    await logStore.flush();
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    try {
+      schedulerInstance?.stop();
+    } catch {
+      /* 忽略停止异常 */
+    }
+    schedulerInstance = null;
+    for (const controller of activeConfirmedTasks.values()) controller.abort();
+    for (const controller of activeOperationTasks.values()) controller.abort();
+    activeConfirmedTasks.clear();
+    activeOperationTasks.clear();
+    activeBookOperations.clear();
+    reservedProductionSessions.clear();
+    taskMetaById.clear();
+    lastTaskBroadcastAt.clear();
+    for (const entry of livePreviewBuffers.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+    }
+    livePreviewBuffers.clear();
+    subscribers.clear();
+    bookSummaryInvalidationHooks.clear();
+    bookCreateStatus.clear();
+    modelListCache.clear();
+  };
+
+  return Object.assign(app, { dispose, flushLogs });
 }
 
 // --- Standalone runner ---
@@ -8024,15 +9114,27 @@ export async function startStudioServer(
   // Serve frontend static files — single process for API + frontend
   if (options?.staticDir) {
     const { readFile: readFileFs } = await import("node:fs/promises");
-    const { join: joinPath } = await import("node:path");
+    const { join: joinPath, resolve: resolvePath, relative: relativePath, isAbsolute: isAbsPath } = await import("node:path");
     const { existsSync } = await import("node:fs");
+    const staticRoot = resolvePath(options.staticDir);
 
-    // Serve static assets (js, css, etc.)
+    // Serve static assets (js, css, etc.) with strict canonical path containment.
     app.get("/assets/*", async (c) => {
-      const filePath = joinPath(options.staticDir!, c.req.path);
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(c.req.path);
+      } catch {
+        return c.json({ error: "Invalid asset path" }, 400);
+      }
+      if (!decodedPath || decodedPath.includes("\0")) return c.notFound();
+      const filePath = resolvePath(staticRoot, `.${decodedPath}`);
+      const rel = relativePath(staticRoot, filePath);
+      if (!rel || rel.startsWith("..") || isAbsPath(rel)) {
+        return c.notFound();
+      }
       try {
         const content = await readFileFs(filePath);
-        const ext = filePath.split(".").pop() ?? "";
+        const ext = filePath.split(".").pop()?.toLowerCase() ?? "";
         const contentTypes: Record<string, string> = {
           js: "application/javascript",
           css: "text/css",
@@ -8040,9 +9142,14 @@ export async function startStudioServer(
           png: "image/png",
           ico: "image/x-icon",
           json: "application/json",
+          woff2: "font/woff2",
+          woff: "font/woff",
         };
         return new Response(content, {
-          headers: { "Content-Type": contentTypes[ext] ?? "application/octet-stream" },
+          headers: {
+            "Content-Type": contentTypes[ext] ?? "application/octet-stream",
+            "X-Content-Type-Options": "nosniff",
+          },
         });
       } catch {
         return c.notFound();

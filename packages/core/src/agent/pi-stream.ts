@@ -19,11 +19,19 @@ import {
   getLocalAgentRunner,
   parseLocalAgentToolCall,
   type LocalAgentEvent,
+  type LocalAgentMeta,
 } from "../llm/local-agent.js";
 import {
   agentTrajectoryHeaders,
   beginAgentModelCall,
 } from "../llm/agent-trajectory.js";
+
+export type GuardedPiStreamOptions = SimpleStreamOptions & {
+  readonly onLocalAgentEvent?: (event: LocalAgentEvent) => void;
+};
+
+const TOOL_PREFIX_BUFFER_LIMIT = 512;
+const TOOL_KEY_PREFIX_PATTERN = /^\{\s*(?:"(?:t|to|too|tool|tool_|tool_c|tool_ca|tool_cal|tool_call|tool_calls|toolN|toolNa|toolNam|toolName|n|na|nam|name)(?:"|$)|$)/;
 
 /**
  * The single Pi transport boundary used by both conversational and worker
@@ -33,7 +41,7 @@ import {
 export function guardedPiStream<TApi extends Api>(
   model: Model<TApi>,
   context: Context,
-  options?: SimpleStreamOptions,
+  options?: GuardedPiStreamOptions,
 ): AssistantMessageEventStream {
   if (isLocalAgentModel(model)) {
     return localAgentPiStream(model, context, options);
@@ -81,6 +89,34 @@ function contentText(content: unknown): string {
     })
     .filter(Boolean)
     .join("\n");
+}
+
+function hasBalancedJsonObject(text: string): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === "\"") {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return true;
+    }
+  }
+  return false;
 }
 
 function localAgentContextPrompt(context: Context): string {
@@ -131,7 +167,7 @@ function localAgentContextPrompt(context: Context): string {
 function localAgentPiStream(
   model: Model<Api>,
   context: Context,
-  options?: SimpleStreamOptions,
+  options?: GuardedPiStreamOptions,
 ): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   void (async () => {
@@ -148,6 +184,9 @@ function localAgentPiStream(
       ...(errorMessage ? { errorMessage } : {}),
       timestamp: Date.now(),
     });
+    const attachMeta = (message: AssistantMessage, meta: LocalAgentMeta) => {
+      (message as unknown as Record<string, unknown>).localAgentMeta = meta;
+    };
     if (!runner) {
       const error = new Error("本机 Agent 内核尚未配置。请打开「模型设置 → 本机 Agent 内核」启用 DSH、OpenCode、Codex 等本机内核。");
       const message = makeMessage([], "error", zeroUsage(), error.message);
@@ -157,38 +196,138 @@ function localAgentPiStream(
     }
     const prompt = localAgentContextPrompt(context);
     const toolNames = (context.tools ?? []).map((tool) => tool.name);
-    const startedAt = Date.now();
     let started = false;
     let textStarted = false;
+    let thinkingStarted = false;
+    let textIndex = 0;
+    let thinkingIndex = 0;
     let visibleText = "";
+    let thinkingText = "";
     let pending = "";
-    // 有工具时，正文若以 { 或 ``` 开头，可能是工具调用 JSON：在确认前不推给界面，
-    // 避免工具参数短暂出现在聊天正文或作品正文里。
+    // 有工具时，正文若以 { 或 `{1,3} 开头，可能是工具调用 JSON：在有界窗口内确认，
+    // 确认非工具调用后立即 flush 给界面，避免工具参数闪烁或整段扣留普通正文。
     let streamAllowed: boolean | null = toolNames.length === 0 ? true : null;
     let firstEventAt: number | null = null;
     let firstTextAt: number | null = null;
-    const partial = (): AssistantMessage => makeMessage(
-      visibleText ? [{ type: "text", text: visibleText }] : [],
-      "stop",
-    );
+
+    const partial = (): AssistantMessage => {
+      const blocks: AssistantMessage["content"] = [];
+      if (thinkingStarted || thinkingText) {
+        blocks.push({ type: "thinking", thinking: thinkingText });
+      }
+      if (textStarted || visibleText) {
+        blocks.push({ type: "text", text: visibleText });
+      }
+      return makeMessage(blocks, "stop");
+    };
     const ensureStart = () => {
       if (started) return;
       started = true;
       stream.push({ type: "start", partial: partial() });
+    };
+    const emitThinking = (delta: string) => {
+      if (!delta) return;
+      ensureStart();
+      if (!thinkingStarted) {
+        thinkingStarted = true;
+        thinkingIndex = textStarted ? 1 : 0;
+        stream.push({ type: "thinking_start", contentIndex: thinkingIndex, partial: partial() });
+      }
+      thinkingText += delta;
+      stream.push({ type: "thinking_delta", contentIndex: thinkingIndex, delta, partial: partial() });
     };
     const emitText = (delta: string) => {
       if (!delta) return;
       ensureStart();
       if (!textStarted) {
         textStarted = true;
-        stream.push({ type: "text_start", contentIndex: 0, partial: partial() });
+        textIndex = thinkingStarted ? 1 : 0;
+        stream.push({ type: "text_start", contentIndex: textIndex, partial: partial() });
       }
       visibleText += delta;
       if (firstTextAt === null) firstTextAt = Date.now();
-      stream.push({ type: "text_delta", contentIndex: 0, delta, partial: partial() });
+      stream.push({ type: "text_delta", contentIndex: textIndex, delta, partial: partial() });
+    };
+    const flushPendingAsText = () => {
+      if (!pending) return;
+      const buffered = pending;
+      pending = "";
+      emitText(buffered);
+    };
+    const evaluateToolPrefixBuffer = () => {
+      const trimmed = pending.trimStart();
+      if (!trimmed) return;
+      if (!/^(?:\{|`{1,3})/.test(trimmed)) {
+        streamAllowed = true;
+        flushPendingAsText();
+        return;
+      }
+      // 修复 `` / ` 开头（后跟非反引号）被误当代码围栏扣留的问题。
+      if (/^`{1,2}[^`]/.test(trimmed)) {
+        streamAllowed = true;
+        flushPendingAsText();
+        return;
+      }
+      if (trimmed.startsWith("```")) {
+        const newline = trimmed.indexOf("\n");
+        if (newline >= 0) {
+          const lang = trimmed.slice(3, newline).trim().toLowerCase();
+          if (lang && lang !== "json") {
+            streamAllowed = true;
+            flushPendingAsText();
+            return;
+          }
+          const closing = trimmed.indexOf("```", newline + 1);
+          if (closing >= 0) {
+            const parsed = parseLocalAgentToolCall(trimmed.slice(0, closing + 3), toolNames);
+            if (parsed) {
+              streamAllowed = false;
+              pending = "";
+            } else {
+              streamAllowed = true;
+              flushPendingAsText();
+            }
+            return;
+          }
+        }
+        if (trimmed.length >= TOOL_PREFIX_BUFFER_LIMIT && newline < 0) {
+          streamAllowed = true;
+          flushPendingAsText();
+        }
+        return;
+      }
+      if (trimmed.startsWith("{")) {
+        if (hasBalancedJsonObject(trimmed)) {
+          const parsed = parseLocalAgentToolCall(trimmed, toolNames);
+          if (parsed) {
+            streamAllowed = false;
+            pending = "";
+          } else {
+            streamAllowed = true;
+            flushPendingAsText();
+          }
+          return;
+        }
+        if (trimmed.length >= TOOL_PREFIX_BUFFER_LIMIT && !TOOL_KEY_PREFIX_PATTERN.test(trimmed)) {
+          streamAllowed = true;
+          flushPendingAsText();
+        }
+      }
     };
     const onEvent = (event: LocalAgentEvent) => {
       if (firstEventAt === null) firstEventAt = Date.now();
+      try {
+        options?.onLocalAgentEvent?.(event);
+      } catch {
+        /* 回调异常不能中断流。 */
+      }
+      if (event.type === "thinking_delta" && typeof event.text === "string" && event.text) {
+        emitThinking(event.text);
+        return;
+      }
+      if (event.type === "phase" || event.type === "tool") {
+        return;
+      }
       if (event.type !== "text_delta" || typeof event.text !== "string" || !event.text) return;
       if (streamAllowed === true) {
         emitText(event.text);
@@ -196,16 +335,7 @@ function localAgentPiStream(
       }
       if (streamAllowed === false) return;
       pending += event.text;
-      const trimmed = pending.trimStart();
-      if (!trimmed) return;
-      streamAllowed = !(trimmed.startsWith("{") || trimmed.startsWith("```"));
-      if (!streamAllowed) {
-        pending = "";
-        return;
-      }
-      const buffered = pending;
-      pending = "";
-      emitText(buffered);
+      evaluateToolPrefixBuffer();
     };
     try {
       options?.signal?.throwIfAborted();
@@ -220,20 +350,70 @@ function localAgentPiStream(
         onEvent,
       });
       const content = result.content.trim();
-      if (!content) throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
-      const usage = result.usage ?? estimateLocalAgentUsage(prompt, content);
+      const rawStopReason = result.stopReason;
+      const cancelled = rawStopReason === "cancelled";
+      const truncated = result.truncated === true || rawStopReason === "max_tokens";
+      const usageSource = result.usage ? (result.usage.source ?? "kernel") : "estimated";
+      const rawUsage = result.usage ?? estimateLocalAgentUsage(prompt, content);
       const piUsage = {
-        input: usage.promptTokens ?? 0,
-        output: usage.completionTokens ?? 0,
+        input: rawUsage.promptTokens ?? 0,
+        output: rawUsage.completionTokens ?? 0,
         cacheRead: 0,
         cacheWrite: 0,
-        totalTokens: usage.totalTokens ?? (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0),
+        totalTokens: rawUsage.totalTokens
+          ?? (rawUsage.promptTokens !== undefined && rawUsage.completionTokens !== undefined
+            ? rawUsage.promptTokens + rawUsage.completionTokens
+            : 0),
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
       };
+      const meta: LocalAgentMeta = {
+        stopReason: rawStopReason ?? (truncated ? "max_tokens" : "end_turn"),
+        truncated,
+        usageSource,
+        rawUsage,
+        ...(result.kernelSessionId ? { kernelSessionId: result.kernelSessionId } : {}),
+        ...(result.kernel ? { kernel: result.kernel } : {}),
+        ...(result.mode ? { mode: result.mode } : {}),
+        ...(result.model ? { model: result.model } : {}),
+        ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+        ...(result.timing ? { timing: result.timing } : {}),
+        ...(result.contextWindow !== undefined ? { contextWindow: result.contextWindow } : {}),
+        ...(result.quota ? { quota: result.quota } : {}),
+        ...(result.capabilities ? { capabilities: result.capabilities } : {}),
+        streamed: result.streamed === true || textStarted,
+        firstEventAt: result.firstEventAt ?? result.timing?.firstEventAt ?? firstEventAt,
+        firstTextAt: result.firstTextAt ?? result.timing?.firstTextAt ?? firstTextAt,
+      };
+
+      if (cancelled) {
+        if (pending) {
+          streamAllowed = true;
+          flushPendingAsText();
+        }
+        const blocks: AssistantMessage["content"] = [];
+        if (thinkingText) blocks.push({ type: "thinking", thinking: thinkingText });
+        if (content) blocks.push({ type: "text", text: content });
+        const message = makeMessage(blocks, "aborted", piUsage, "已取消本机 Agent 调用。");
+        attachMeta(message, meta);
+        if (thinkingStarted) {
+          stream.push({ type: "thinking_end", contentIndex: thinkingIndex, content: thinkingText, partial: message });
+        }
+        if (textStarted) {
+          stream.push({ type: "text_end", contentIndex: textIndex, content, partial: message });
+        }
+        stream.push({ type: "error", reason: "aborted", error: message });
+        stream.end(message);
+        return;
+      }
+
+      if (!content) throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
       const parsedTool = toolNames.length > 0 ? parseLocalAgentToolCall(content, toolNames) : null;
+      if (!parsedTool && pending) {
+        streamAllowed = true;
+        flushPendingAsText();
+      }
       let message: AssistantMessage;
       let reason: "stop" | "toolUse" | "length";
-      const truncated = result.truncated === true || result.stopReason === "max_tokens";
       if (parsedTool) {
         const toolCall: ToolCall = {
           type: "toolCall",
@@ -245,38 +425,40 @@ function localAgentPiStream(
         message = makeMessage([toolCall], "toolUse", piUsage);
       } else {
         reason = truncated ? "length" : "stop";
-        message = makeMessage([{ type: "text", text: content }], truncated ? "length" : "stop", piUsage);
+        const blocks: AssistantMessage["content"] = [];
+        if (thinkingText) blocks.push({ type: "thinking", thinking: thinkingText });
+        blocks.push({ type: "text", text: content });
+        message = makeMessage(blocks, reason, piUsage);
       }
-      // 记录真实/估算来源与内核元数据（不进入标准 AssistantMessage 字段，供上层诊断）。
-      (message as unknown as Record<string, unknown>).localAgentMeta = {
-        stopReason: result.stopReason ?? (truncated ? "max_tokens" : "end_turn"),
-        truncated,
-        usageSource: result.usage ? "kernel" : "estimated",
-        kernelSessionId: result.kernelSessionId,
-        kernel: (result as { kernel?: string }).kernel,
-        reasoning: result.reasoning,
-        timing: result.timing,
-        streamed: result.streamed === true || textStarted,
-        firstEventAt,
-        firstTextAt,
-      };
-      if (textStarted && !parsedTool && visibleText !== content && !truncated) {
-        // 流式阶段展示的文本与最终正文不一致（内核在中间事件后又改写）：
-        // 以最终消息为准，前端 finalize 时用最终正文覆盖。
+      attachMeta(message, meta);
+      if (thinkingStarted) {
+        stream.push({ type: "thinking_end", contentIndex: thinkingIndex, content: thinkingText, partial: message });
       }
       if (textStarted) {
-        stream.push({ type: "text_end", contentIndex: 0, content: parsedTool ? "" : content, partial: message });
+        stream.push({ type: "text_end", contentIndex: textIndex, content: parsedTool ? "" : content, partial: message });
       }
       stream.push({ type: "done", reason, message });
       stream.end(message);
     } catch (error) {
       const aborted = options?.signal?.aborted === true;
-      const message = makeMessage([], aborted ? "aborted" : "error", zeroUsage(), error instanceof Error ? error.message : String(error));
+      const message = makeMessage(
+        [],
+        aborted ? "aborted" : "error",
+        zeroUsage(),
+        error instanceof Error ? error.message : String(error),
+      );
+      if (aborted) {
+        attachMeta(message, {
+          stopReason: "cancelled",
+          truncated: false,
+          usageSource: "unknown",
+          streamed: textStarted,
+          firstEventAt,
+          firstTextAt,
+        });
+      }
       stream.push({ type: "error", reason: aborted ? "aborted" : "error", error: message });
       stream.end(message);
-    } finally {
-      // 诊断计时（供后续性能报告使用）。
-      void startedAt;
     }
   })();
   return stream;

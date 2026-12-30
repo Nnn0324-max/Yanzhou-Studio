@@ -2,10 +2,60 @@ const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const { createHash, randomUUID } = require("node:crypto");
 const { createWriteStream, existsSync } = require("node:fs");
 const { mkdir, readFile, rename, unlink, writeFile } = require("node:fs/promises");
-const { join } = require("node:path");
+const { dirname, join } = require("node:path");
 const { Readable } = require("node:stream");
 
 const DEFAULT_UPDATE_BASE_URL = "https://update.fossradar.com";
+const DEFAULT_FALLBACK_VERSION = "1.3.1";
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+function isAllowLocalHttp() {
+  return process.env.YANZHOU_ALLOW_LOCAL_HTTP === "1";
+}
+
+function isLocalHttpHostname(hostname) {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+function validateUpdateUrl(rawUrl, label = "更新地址") {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || "").trim());
+  } catch {
+    throw new Error(`${label}无效。`);
+  }
+  if (parsed.protocol === "https:") return parsed;
+  if (parsed.protocol === "http:" && isAllowLocalHttp() && isLocalHttpHostname(parsed.hostname)) {
+    return parsed;
+  }
+  throw new Error(`${label}必须使用 HTTPS 安全连接。`);
+}
+
+function isAllowedDownloadOrigin(downloadParsed, baseParsed) {
+  if (isAllowLocalHttp() && isLocalHttpHostname(downloadParsed.hostname)) return true;
+  if (downloadParsed.origin === baseParsed.origin) return true;
+  const baseParts = baseParsed.hostname.toLowerCase().split(".");
+  if (baseParts.length >= 2) {
+    const rootDomain = baseParts.slice(-2).join(".");
+    const dlHost = downloadParsed.hostname.toLowerCase();
+    if (dlHost === rootDomain || dlHost.endsWith(`.${rootDomain}`)) return true;
+  }
+  return false;
+}
+
+function sanitizeInstallerFilename(rawFilename) {
+  const rawBase = String(rawFilename || "").split(/[\\/]/).pop() || "";
+  const cleaned = rawBase.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/^\.+/, "").trim();
+  if (!cleaned || cleaned.includes("..") || WINDOWS_RESERVED_NAME_RE.test(cleaned)) {
+    throw new Error("更新服务器返回了不合法的安装包文件名。");
+  }
+  if (!/\.exe$/i.test(cleaned)) {
+    throw new Error("更新安装包必须是 .exe 可执行文件。");
+  }
+  return cleaned;
+}
 
 function loadEditionMeta(resourceDir) {
   const candidates = [
@@ -19,7 +69,7 @@ function loadEditionMeta(resourceDir) {
         return {
           channel: parsed.channel === "auto" ? "auto" : "standard",
           editionLabel: parsed.editionLabel || (parsed.channel === "auto" ? "自动更新版" : "单版买断版"),
-          version: parsed.version || app?.getVersion?.() || "1.2.1",
+          version: parsed.version || app?.getVersion?.() || DEFAULT_FALLBACK_VERSION,
           autoUpdate: Boolean(parsed.autoUpdate),
           updateBaseUrl: typeof parsed.updateBaseUrl === "string" ? parsed.updateBaseUrl.replace(/\/+$/, "") : "",
         };
@@ -31,21 +81,51 @@ function loadEditionMeta(resourceDir) {
   return {
     channel: "standard",
     editionLabel: "单版买断版",
-    version: app?.getVersion?.() || "1.2.1",
+    version: app?.getVersion?.() || DEFAULT_FALLBACK_VERSION,
     autoUpdate: false,
     updateBaseUrl: "",
   };
 }
 
+function parseSemver(version) {
+  const cleaned = String(version || "0.0.0").trim().replace(/^v/i, "").split("+")[0] || "0.0.0";
+  const dashIndex = cleaned.indexOf("-");
+  const coreRaw = dashIndex >= 0 ? cleaned.slice(0, dashIndex) : cleaned;
+  const preRaw = dashIndex >= 0 ? cleaned.slice(dashIndex + 1) : "";
+  const core = coreRaw.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const prerelease = preRaw ? preRaw.split(".").filter(Boolean) : [];
+  return { core, prerelease };
+}
+
 function compareVersions(a, b) {
-  const pa = String(a || "0.0.0").replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const pb = String(b || "0.0.0").replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length, 3);
+  const va = parseSemver(a);
+  const vb = parseSemver(b);
+  const len = Math.max(va.core.length, vb.core.length, 3);
   for (let i = 0; i < len; i += 1) {
-    const da = pa[i] || 0;
-    const db = pb[i] || 0;
+    const da = va.core[i] || 0;
+    const db = vb.core[i] || 0;
     if (da > db) return 1;
     if (da < db) return -1;
+  }
+  if (va.prerelease.length === 0 && vb.prerelease.length === 0) return 0;
+  if (va.prerelease.length === 0) return 1;
+  if (vb.prerelease.length === 0) return -1;
+  const preLen = Math.max(va.prerelease.length, vb.prerelease.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const ia = va.prerelease[i];
+    const ib = vb.prerelease[i];
+    if (ia === undefined) return -1;
+    if (ib === undefined) return 1;
+    const na = /^\d+$/.test(ia);
+    const nb = /^\d+$/.test(ib);
+    if (na && nb) {
+      const diff = Number(ia) - Number(ib);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (na !== nb) {
+      return na ? -1 : 1;
+    } else if (ia !== ib) {
+      return ia > ib ? 1 : -1;
+    }
   }
   return 0;
 }
@@ -54,45 +134,104 @@ function isPortableRuntime() {
   return Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
 }
 
-function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) {
-  const meta = loadEditionMeta(process.resourcesPath || __dirname);
+function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle, checkIdle }) {
+  const meta = loadEditionMeta(
+    typeof resourceFile === "function" ? dirname(resourceFile("edition.json")) : (process.resourcesPath || __dirname),
+  );
   const stateFile = join(dataHome, "updater.json");
   let updaterWindow = null;
   let activeAbort = null;
   let ipcRegistered = false;
+  let saveQueue = Promise.resolve();
+  let cachedState = null;
 
   async function readState() {
+    if (cachedState) return { ...cachedState };
     let raw = {};
+    let fileMissing = false;
+    let fileCorrupt = false;
+    let corruptRaw = "";
     try {
-      raw = JSON.parse(await readFile(stateFile, "utf8"));
-    } catch {
+      corruptRaw = await readFile(stateFile, "utf8");
+      raw = JSON.parse(corruptRaw);
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        fileCorrupt = true;
+        raw = {};
+      }
+    } catch (error) {
+      if (error && error.code === "ENOENT") {
+        fileMissing = true;
+      } else if (error instanceof SyntaxError) {
+        fileCorrupt = true;
+      } else {
+        throw error;
+      }
       raw = {};
     }
+    if (fileCorrupt) {
+      const backupFile = `${stateFile}.corrupt.${Date.now()}.bak`;
+      await mkdir(dataHome, { recursive: true }).catch(() => undefined);
+      await writeFile(backupFile, corruptRaw, "utf8").catch(() => undefined);
+      // Do not overwrite corrupt state file or rotate persisted deviceId automatically.
+      raw.deviceId = typeof raw.deviceId === "string" && raw.deviceId ? raw.deviceId : "";
+    }
     let changed = false;
-    if (!raw.deviceId || typeof raw.deviceId !== "string") {
+    if (fileMissing && (!raw.deviceId || typeof raw.deviceId !== "string")) {
       raw.deviceId = randomUUID();
       changed = true;
     }
+    if (typeof raw.deviceId !== "string") raw.deviceId = "";
     if (typeof raw.updateKey !== "string") raw.updateKey = "";
     if (typeof raw.autoCheck !== "boolean") raw.autoCheck = true;
     if (typeof raw.skippedVersion !== "string") raw.skippedVersion = "";
     if (typeof raw.customBaseUrl !== "string") raw.customBaseUrl = "";
+    cachedState = { ...raw };
     if (changed) await saveState(raw).catch(() => undefined);
-    return raw;
+    return { ...raw };
   }
 
   async function saveState(next) {
-    await mkdir(dataHome, { recursive: true });
-    const tmp = `${stateFile}.${randomUUID()}.tmp`;
-    await writeFile(tmp, JSON.stringify(next, null, 2), "utf8");
-    await rename(tmp, stateFile);
+    const snapshot = { ...next };
+    cachedState = snapshot;
+    const run = saveQueue.catch(() => undefined).then(async () => {
+      await mkdir(dataHome, { recursive: true });
+      const tmp = `${stateFile}.${process.pid}.${randomUUID()}.tmp`;
+      let renamed = false;
+      try {
+        await writeFile(tmp, JSON.stringify(snapshot, null, 2), "utf8");
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          try {
+            await rename(tmp, stateFile);
+            renamed = true;
+            return;
+          } catch (error) {
+            const code = error && error.code;
+            const retryable = code === "EBUSY" || code === "EPERM" || code === "EACCES";
+            if (!retryable || attempt === 4) throw error;
+            await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+          }
+        }
+      } finally {
+        if (!renamed) await unlink(tmp).catch(() => undefined);
+      }
+    });
+    saveQueue = run;
+    await run;
   }
 
   function resolveBaseUrl(state) {
-    const envUrl = process.env.YANZHOU_UPDATE_URL;
-    if (envUrl && /^https?:\/\//i.test(envUrl)) return envUrl.replace(/\/+$/, "");
-    if (state.customBaseUrl && /^https?:\/\//i.test(state.customBaseUrl)) return state.customBaseUrl.replace(/\/+$/, "");
-    return meta.updateBaseUrl || DEFAULT_UPDATE_BASE_URL;
+    const candidates = [
+      process.env.YANZHOU_UPDATE_URL,
+      state.customBaseUrl,
+      meta.updateBaseUrl,
+      DEFAULT_UPDATE_BASE_URL,
+    ];
+    for (const candidate of candidates) {
+      if (!candidate || typeof candidate !== "string" || !candidate.trim()) continue;
+      const validated = validateUpdateUrl(candidate.trim(), "更新源地址");
+      return `${validated.origin}${validated.pathname}`.replace(/\/+$/, "");
+    }
+    return DEFAULT_UPDATE_BASE_URL;
   }
 
   async function fetchJson(url, options = {}) {
@@ -186,7 +325,13 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
       throw new Error("更新服务器返回了不完整的下载凭证。");
     }
 
-    const safeFilename = ticket.filename.replace(/[<>:"/\\|?*]/g, "_");
+    const baseParsed = validateUpdateUrl(baseUrl, "更新源地址");
+    const downloadParsed = validateUpdateUrl(ticket.downloadUrl, "更新下载地址");
+    if (!isAllowedDownloadOrigin(downloadParsed, baseParsed)) {
+      throw new Error("更新下载地址不在允许的安全来源范围内，已拒绝下载。");
+    }
+
+    const safeFilename = sanitizeInstallerFilename(ticket.filename);
     let targetDir;
     if (target === "portable") {
       targetDir = process.env.PORTABLE_EXECUTABLE_DIR || app.getPath("downloads");
@@ -210,8 +355,10 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
 
     const controller = new AbortController();
     activeAbort = controller;
+    const downloadTimer = setTimeout(() => controller.abort(new Error("DOWNLOAD_TIMEOUT")), DOWNLOAD_TIMEOUT_MS);
+    let out = null;
     try {
-      const response = await fetch(ticket.downloadUrl, {
+      const response = await fetch(downloadParsed.href, {
         signal: controller.signal,
         headers: { "User-Agent": `YanzhouStudio/${meta.version} (auto)` },
       });
@@ -219,8 +366,11 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
         throw new Error(`下载更新失败（HTTP ${response.status}）`);
       }
       const total = Number(response.headers.get("content-length")) || Number(ticket.size) || 0;
+      if (total > MAX_DOWNLOAD_BYTES) {
+        throw new Error("更新安装包超过允许的最大体积，已取消下载。");
+      }
       const hash = createHash("sha256");
-      const out = createWriteStream(tmpPath);
+      out = createWriteStream(tmpPath);
       let received = 0;
       let lastReport = 0;
 
@@ -228,6 +378,11 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
       await new Promise((resolveStream, rejectStream) => {
         nodeStream.on("data", (chunk) => {
           received += chunk.length;
+          if (received > MAX_DOWNLOAD_BYTES) {
+            controller.abort();
+            nodeStream.destroy(new Error("更新安装包超过允许的最大体积，已取消下载。"));
+            return;
+          }
           hash.update(chunk);
           const now = Date.now();
           if (now - lastReport > 120) {
@@ -260,10 +415,17 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
         sourceUrl: ticket.sourceUrl || "",
       };
     } catch (error) {
+      if (out && !out.destroyed) {
+        out.destroy();
+        await new Promise((r) => setTimeout(r, 20));
+      }
       await unlink(tmpPath).catch(() => undefined);
-      if (error.name === "AbortError") throw new Error("已取消下载。");
+      if (error && error.name === "AbortError") {
+        throw new Error(controller.signal.reason?.message === "DOWNLOAD_TIMEOUT" ? "下载更新超时，请稍后重试。" : "已取消下载。");
+      }
       throw error;
     } finally {
+      clearTimeout(downloadTimer);
       activeAbort = null;
     }
   }
@@ -314,8 +476,8 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
     });
 
     ipcMain.handle("updater:open-external", async (_event, url) => {
-      if (typeof url === "string" && /^https?:\/\//i.test(url)) {
-        await shell.openExternal(url);
+      if (typeof url === "string" && /^(https:\/\/|mailto:)/i.test(url.trim())) {
+        await shell.openExternal(url.trim());
       }
       return { ok: true };
     });
@@ -338,8 +500,24 @@ function createUpdater({ dataHome, resourceFile, getMainWindow, editionTitle }) 
         cancelId: 1,
       });
       if (confirm.response === 0) {
+        if (typeof checkIdle === "function") {
+          await checkIdle();
+        }
         const { spawn } = require("node:child_process");
         const child = spawn(result.destPath, [], { detached: true, stdio: "ignore" });
+        let spawnFailed = false;
+        await new Promise((resolveSpawn) => {
+          child.once("error", (err) => {
+            spawnFailed = true;
+            dialog.showErrorBox(`${editionTitle} · 更新启动失败`, `无法启动安装程序：${err.message}\n\n安装包已保留在：${result.destPath}`);
+            resolveSpawn();
+          });
+          child.once("spawn", () => resolveSpawn());
+        });
+        if (spawnFailed) {
+          shell.showItemInFolder(result.destPath);
+          return { ...result, action: "setup-saved" };
+        }
         child.unref();
         app.quit();
         return { ...result, action: "installing" };

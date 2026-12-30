@@ -8,13 +8,20 @@ export const REASONING_EFFORT_LABELS: Readonly<Record<string, { readonly zh: str
   medium: { zh: "中", en: "Medium" },
   high: { zh: "高", en: "High" },
   xhigh: { zh: "极高", en: "Extra high" },
-  max: { zh: "极高", en: "Max" },
+  max: { zh: "最大", en: "Max" },
 };
+
+const VALID_EFFORTS = new Set<string>(Object.keys(REASONING_EFFORT_LABELS));
+
+function normalizeEffort(raw: string | null | undefined): string {
+  const candidate = typeof raw === "string" ? raw.trim() : "";
+  return VALID_EFFORTS.has(candidate) ? candidate : "auto";
+}
 
 function readStored(): string {
   try {
     if (typeof window === "undefined") return "auto";
-    return window.localStorage.getItem(STORAGE_KEY) || "auto";
+    return normalizeEffort(window.localStorage.getItem(STORAGE_KEY));
   } catch {
     return "auto";
   }
@@ -27,7 +34,8 @@ interface ReasoningEffortState {
 
 export const useReasoningEffortStore = create<ReasoningEffortState>()((set) => ({
   value: readStored(),
-  setValue: (value) => {
+  setValue: (rawValue) => {
+    const value = normalizeEffort(rawValue);
     try {
       if (typeof window !== "undefined") window.localStorage.setItem(STORAGE_KEY, value);
     } catch {
@@ -36,3 +44,10 @@ export const useReasoningEffortStore = create<ReasoningEffortState>()((set) => (
     set({ value });
   },
 }));
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    useReasoningEffortStore.setState({ value: normalizeEffort(event.newValue) });
+  });
+}

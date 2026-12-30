@@ -35,6 +35,18 @@ export const RUN_PHASE_LABEL: Record<RunPhaseKey, { readonly zh: string; readonl
   error: { zh: "执行失败", en: "Failed" },
 };
 
+export interface RunQuotaSnapshot {
+  readonly supported: boolean;
+  readonly reason?: string;
+  readonly plan?: string;
+  readonly primary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
+  readonly secondary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
+  readonly remaining?: number;
+  readonly unit?: string;
+  readonly resetsAt?: string;
+  readonly updatedAt?: string;
+}
+
 export interface RunMeta {
   readonly promptTokens?: number;
   readonly completionTokens?: number;
@@ -48,11 +60,23 @@ export interface RunMeta {
   readonly reasoningApplied?: string;
   readonly reasoningSupported?: boolean;
   readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningError?: string;
+  readonly firstThinkingAt?: number;
   readonly firstTextAt?: number;
   readonly firstEventAt?: number;
   readonly completedAt?: number;
   readonly durationMs?: number;
   readonly kernel?: string;
+  readonly kernelSessionId?: string;
+  readonly contextWindow?: number;
+  readonly quota?: RunQuotaSnapshot;
+  readonly timing?: {
+    readonly startedAt?: number;
+    readonly firstEventAt?: number;
+    readonly firstTextAt?: number;
+    readonly completedAt?: number;
+    readonly durationMs?: number;
+  };
 }
 
 export interface RunStatus {
@@ -80,14 +104,15 @@ export const useRunStatusStore = create<RunStatusState>()((set) => ({
   setPhase: (sessionId, phase, options) => set((state) => {
     const previous = state.runs[sessionId];
     const now = Date.now();
+    const shouldReset = Boolean(options?.reset);
     const next: RunStatus = {
       sessionId,
       phase,
       label: options?.label ?? "",
       ...(options?.detail ? { detail: options.detail } : {}),
-      startedAt: options?.reset || !previous ? options?.startedAt ?? now : previous.startedAt,
+      startedAt: shouldReset || !previous ? options?.startedAt ?? now : previous.startedAt,
       updatedAt: now,
-      ...(previous?.meta ? { meta: previous.meta } : {}),
+      ...(!shouldReset && previous?.meta ? { meta: previous.meta } : {}),
     };
     const runs = { ...state.runs, [sessionId]: next };
     const keys = Object.keys(runs);
@@ -138,7 +163,7 @@ export const useRunStatusStore = create<RunStatusState>()((set) => ({
           meta: {
             ...(previous.meta ?? {}),
             completedAt: now,
-            durationMs: now - previous.startedAt,
+            durationMs: Math.max(0, now - previous.startedAt),
           },
         },
       },

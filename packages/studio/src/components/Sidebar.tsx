@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useApi } from "../hooks/use-api";
-import { useNewSSEMessages, type SSEMessage } from "../hooks/use-sse";
+import { useSSESubscription, type SSEMessage } from "../hooks/use-sse";
 import { applyBookCollectionEvent, shouldRefetchBookCollections, shouldRefetchDaemonStatus } from "../hooks/use-book-activity";
 import type { TFunction } from "../hooks/use-i18n";
 import { tr } from "../lib/app-language";
 import { setProjectChatSessionId } from "../pages/chat-page-state";
 import { useChatStore } from "../store/chat";
 import { useTaskCenterStore } from "../store/task-center";
+import { notify } from "../store/ui-feedback";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   Dialog,
@@ -37,6 +38,7 @@ import {
   FileInput,
   TrendingUp,
   Stethoscope,
+  Gauge,
   Zap,
   FolderOpen,
   ChevronRight,
@@ -73,6 +75,8 @@ interface BookSummary {
   readonly genre: string;
   readonly status: string;
   readonly chaptersWritten: number;
+  readonly language?: string;
+  readonly fanficMode?: string;
 }
 
 interface Nav {
@@ -84,7 +88,8 @@ interface Nav {
   toServices: () => void;
   toProjectSettings: () => void;
   toDaemon: () => void;
-  toLogs: () => void;
+  toLogs: (taskId?: string) => void;
+  toDiagnostics?: () => void;
   toGenres: () => void;
   toStyle: () => void;
   toTranslation: () => void;
@@ -94,10 +99,10 @@ interface Nav {
   toFilmStudio: (id: string) => void;
 }
 
-export function Sidebar({ nav, activePage, sse, t }: {
+function SidebarInner({ nav, activePage, t }: {
   nav: Nav;
   activePage: string;
-  sse: { messages: ReadonlyArray<SSEMessage> };
+  sse?: { messages: ReadonlyArray<SSEMessage> };
   t: TFunction;
 }) {
   const { data, refetch: refetchBooks, mutate: mutateBooks } = useApi<{ books: ReadonlyArray<BookSummary> }>("/books");
@@ -116,11 +121,20 @@ export function Sidebar({ nav, activePage, sse, t }: {
   const setInput = useChatStore((s) => s.setInput);
   const [renameTarget, setRenameTarget] = useState<{ sessionId: string; currentTitle: string } | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renaming, setRenaming] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; title: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set());
   const [projectChatExpanded, setProjectChatExpanded] = useState(true);
   const [myBooksExpanded, setMyBooksExpanded] = useState(true);
   const [filmsExpanded, setFilmsExpanded] = useState(true);
+
+  const expandedBooksRef = useRef(expandedBooks);
+  expandedBooksRef.current = expandedBooks;
+  const projectChatExpandedRef = useRef(projectChatExpanded);
+  projectChatExpandedRef.current = projectChatExpanded;
+  const renamingRef = useRef(false);
+  const deletingRef = useRef(false);
 
   const books = data?.books ?? [];
   const films = filmsData?.films ?? [];
@@ -139,7 +153,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
     [activeSessionId, sessionIdsByBook, sessions],
   );
 
-  useNewSSEMessages(sse.messages, (recent) => {
+  const handleLifecycleEvent = useCallback((recent: SSEMessage) => {
     if (shouldRefetchBookCollections(recent)) {
       let appliedIncrementally = false;
       mutateBooks((current) => {
@@ -148,31 +162,34 @@ export function Sidebar({ nav, activePage, sse, t }: {
         appliedIncrementally = true;
         return { books: updatedBooks };
       });
-      if (appliedIncrementally) {
-        return;
+      if (!appliedIncrementally) {
+        void refetchBooks({ force: true, background: true });
       }
-      refetchBooks();
     }
     if (shouldRefetchDaemonStatus(recent)) {
-      refetchDaemon();
+      void refetchDaemon({ force: true, background: true });
     }
-  });
-  const activeTaskCount = useTaskCenterStore((s) => s.tasks.filter((task) => task.execution.status === "running" || task.execution.status === "processing").length);
+  }, [mutateBooks, refetchBooks, refetchDaemon]);
 
-  // bookDataVersion 变化（外部数据信号）时才重拉当前已展开书的 session 列表；
-  // 展开/折叠本身不触发请求（展开由 toggleBook 驱动，已带"首次加载"判断）。
+  useSSESubscription(handleLifecycleEvent, { lifecycleOnly: true });
+
+  const activeTaskCount = useTaskCenterStore(
+    (s) => s.tasks.filter((task) => task.execution.status === "running" || task.execution.status === "processing").length,
+  );
+
+  // 仅在 bookDataVersion（外部数据变更信号）变化时刷新已展开书/会话列表；
+  // 展开/折叠本身不会重新触发该 effect（使用 ref 读取当前展开态）。
   useEffect(() => {
-    for (const bookId of expandedBooks) {
+    for (const bookId of expandedBooksRef.current) {
       void loadSessionList(bookId);
     }
-    if (projectChatExpanded) {
+    if (projectChatExpandedRef.current) {
       void loadSessionList(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookDataVersion, loadSessionList, projectChatExpanded]);
+  }, [bookDataVersion, loadSessionList]);
 
   useEffect(() => {
-    void refetchFilms();
+    void refetchFilms({ force: true, background: true });
   }, [bookDataVersion, refetchFilms]);
 
   useEffect(() => {
@@ -183,19 +200,17 @@ export function Sidebar({ nav, activePage, sse, t }: {
   }, [activePage, loadSessionList]);
 
   const toggleBook = (bookId: string) => {
+    const isCurrentlyExpanded = expandedBooksRef.current.has(bookId);
     setExpandedBooks((prev) => {
       const next = new Set(prev);
-      if (next.has(bookId)) {
-        next.delete(bookId);
-        return next;
-      }
-      next.add(bookId);
-      // 首次展开才拉：已有 sessionIdsByBook 数据就直接用缓存
-      if (sessionIdsByBook[bookId] === undefined) {
-        void loadSessionList(bookId);
-      }
+      if (next.has(bookId)) next.delete(bookId);
+      else next.add(bookId);
       return next;
     });
+    // 副作用移出 state updater，且首次展开才拉取。
+    if (!isCurrentlyExpanded && sessionIdsByBook[bookId] === undefined) {
+      void loadSessionList(bookId);
+    }
   };
 
   const openBook = (bookId: string) => {
@@ -232,8 +247,6 @@ export function Sidebar({ nav, activePage, sse, t }: {
   };
 
   const handleCreateSession = (bookId: string) => {
-    // 前端创建草稿会话：对话区立即变空，但 session 文件不落盘；
-    // 发第一条消息时 sendMessage 会调 POST /sessions 真正创建。
     setExpandedBooks((prev) => new Set(prev).add(bookId));
     setInput("");
     createDraftSession(bookId, "book");
@@ -263,8 +276,6 @@ export function Sidebar({ nav, activePage, sse, t }: {
 
   const launchProjectMode = (kind: "short" | "play" | "script" | "storyboard" | "interactive-film", playMode?: "guided" | "open") => {
     setProjectChatExpanded(true);
-    // Play mode (分支互动 = guided / 自由互动 = open) is now decided here at the
-    // launcher, not via an in-chat button.
     const sessionId = createDraftSession(null, kind, playMode);
     setProjectChatSessionId(sessionId);
     setInput("");
@@ -272,38 +283,64 @@ export function Sidebar({ nav, activePage, sse, t }: {
   };
 
   const handleRenameConfirm = async () => {
-    if (!renameTarget) return;
+    if (!renameTarget || renamingRef.current) return;
     const nextTitle = renameValue.trim();
     if (!nextTitle) return;
-    await renameSession(renameTarget.sessionId, nextTitle);
-    setRenameTarget(null);
-    setRenameValue("");
+    renamingRef.current = true;
+    setRenaming(true);
+    try {
+      await renameSession(renameTarget.sessionId, nextTitle);
+      setRenameTarget(null);
+      setRenameValue("");
+    } catch (error) {
+      notify({
+        kind: "error",
+        title: tr("重命名会话失败", "Failed to rename session"),
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      renamingRef.current = false;
+      setRenaming(false);
+    }
   };
 
   const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return;
-    await deleteSession(deleteTarget.sessionId);
-    setDeleteTarget(null);
+    if (!deleteTarget || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      await deleteSession(deleteTarget.sessionId);
+      setDeleteTarget(null);
+    } catch (error) {
+      notify({
+        kind: "error",
+        title: tr("删除会话失败", "Failed to delete session"),
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
   };
 
   return (
-    <aside className="w-[260px] shrink-0 border-r border-border bg-background/80 backdrop-blur-md flex flex-col h-full overflow-hidden select-none">
+    <aside className="w-[228px] lg:w-[276px] shrink-0 border-r border-border bg-background/85 flex flex-col h-full overflow-hidden select-none">
       {/* Logo Area */}
-      <div className="px-6 py-8">
+      <div className="px-4 py-5 lg:px-6 lg:py-7 shrink-0">
         <button
           onClick={nav.toDashboard}
-          className="group flex items-center gap-3 hover:opacity-80 transition-all duration-300"
+          className="group flex items-center gap-2.5 lg:gap-3 hover:opacity-80 transition-opacity duration-200"
         >
-          <InkosLogo className="w-11 h-11 shrink-0 group-hover:scale-105 transition-transform" />
-          <div className="flex flex-col">
-            <span className="font-serif text-[27px] leading-none italic font-medium">砚舟</span>
-            <span className="text-[13px] tracking-[0.18em] text-muted-foreground font-bold mt-1.5">小说工作台</span>
+          <InkosLogo className="w-9 h-9 lg:w-11 lg:h-11 shrink-0 group-hover:scale-105 transition-transform" />
+          <div className="flex flex-col text-left">
+            <span className="font-serif text-[23px] lg:text-[27px] leading-none italic font-medium">砚舟</span>
+            <span className="text-[11px] lg:text-[13px] tracking-[0.16em] text-muted-foreground font-bold mt-1">小说工作台</span>
           </div>
         </button>
       </div>
 
       {/* Main Navigation */}
-      <div className="flex-1 overflow-y-auto px-4 py-2 space-y-6">
+      <div className="flex-1 overflow-y-auto px-3 lg:px-4 py-2 space-y-5 lg:space-y-6">
         {/* 创作现场：全局一级入口，常驻显示后台任务数 */}
         <div>
           <SidebarItem
@@ -315,26 +352,26 @@ export function Sidebar({ nav, activePage, sse, t }: {
           />
         </div>
 
-        {/* Create Section — always visible, two columns. */}
+        {/* Create Section — always visible, two columns with ample room so 4-char labels never ellipsis. */}
         <div>
-          <div className="px-3 mb-2.5">
-            <span className="text-[16px] leading-6 uppercase tracking-[0.1em] text-muted-foreground font-bold">
+          <div className="px-2.5 lg:px-3 mb-2">
+            <span className="text-[13px] lg:text-[15px] leading-6 uppercase tracking-[0.08em] text-muted-foreground font-bold">
               {t("nav.createSection")}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-1">
-            <CreateItem icon={<BookPlus size={16} />} label={t("nav.createNovel")} active={activePage === "book-create"} onClick={handleOpenBookCreate} />
-            <CreateItem icon={<ScrollText size={16} />} label={t("nav.createShort")} onClick={() => launchProjectMode("short")} />
-            <CreateItem icon={<Clapperboard size={16} />} label={t("nav.createScript")} onClick={() => launchProjectMode("script")} />
-            <CreateItem icon={<Rows3 size={16} />} label={t("nav.createStoryboard")} onClick={() => launchProjectMode("storyboard")} />
-            <CreateItem icon={<Film size={16} />} label={t("nav.createInteractiveFilm")} onClick={() => launchProjectMode("interactive-film")} />
-            <CreateItem icon={<Feather size={16} />} label={t("nav.createFanfic")} onClick={handleCreateProjectChatSession} />
-            <CreateItem icon={<BookCopy size={16} />} label={t("nav.createSpinoff")} onClick={handleCreateProjectChatSession} />
-            <CreateItem icon={<Wand2 size={16} />} label={t("nav.createImitation")} onClick={handleCreateProjectChatSession} />
-            <CreateItem icon={<FileInput size={16} />} label={t("nav.createContinuation")} onClick={handleCreateProjectChatSession} />
-            <CreateItem icon={<Languages size={16} />} label={t("nav.createTranslation")} onClick={handleCreateProjectChatSession} />
-            <CreateItem icon={<GitBranch size={16} />} label={t("nav.createBranching")} onClick={() => launchProjectMode("play", "guided")} />
-            <CreateItem icon={<Gamepad2 size={16} />} label={t("nav.createFree")} onClick={() => launchProjectMode("play", "open")} />
+            <CreateItem icon={<BookPlus size={15} />} label={t("nav.createNovel")} active={activePage === "book-create"} onClick={handleOpenBookCreate} />
+            <CreateItem icon={<ScrollText size={15} />} label={t("nav.createShort")} onClick={() => launchProjectMode("short")} />
+            <CreateItem icon={<Clapperboard size={15} />} label={t("nav.createScript")} onClick={() => launchProjectMode("script")} />
+            <CreateItem icon={<Rows3 size={15} />} label={t("nav.createStoryboard")} onClick={() => launchProjectMode("storyboard")} />
+            <CreateItem icon={<Film size={15} />} label={t("nav.createInteractiveFilm")} onClick={() => launchProjectMode("interactive-film")} />
+            <CreateItem icon={<Feather size={15} />} label={t("nav.createFanfic")} onClick={() => nav.toImport("fanfic")} />
+            <CreateItem icon={<BookCopy size={15} />} label={t("nav.createSpinoff")} onClick={() => nav.toImport("spinoff")} />
+            <CreateItem icon={<Wand2 size={15} />} label={t("nav.createImitation")} onClick={() => nav.toImport("imitation")} />
+            <CreateItem icon={<FileInput size={15} />} label={t("nav.createContinuation")} onClick={() => nav.toImport("chapters")} />
+            <CreateItem icon={<Languages size={15} />} label={t("nav.createTranslation")} active={activePage === "translation"} onClick={nav.toTranslation} />
+            <CreateItem icon={<GitBranch size={15} />} label={t("nav.createBranching")} onClick={() => launchProjectMode("play", "guided")} />
+            <CreateItem icon={<Gamepad2 size={15} />} label={t("nav.createFree")} onClick={() => launchProjectMode("play", "open")} />
           </div>
         </div>
 
@@ -342,113 +379,114 @@ export function Sidebar({ nav, activePage, sse, t }: {
         <div>
           <SectionHeader label={t("nav.myBooks")} expanded={myBooksExpanded} onToggle={() => setMyBooksExpanded((v) => !v)} />
           <Collapse open={myBooksExpanded}>
-          <div className="space-y-0.5 pt-1">
-            {books.map((book) => {
-              const bookSessions = sessionsByBook[book.id] ?? [];
-              const isActiveBook = activePage === `book:${book.id}`;
-              const isExpanded = expandedBooks.has(book.id);
-              return (
-                <div key={book.id}>
-                  {/* 书名行：箭头展开；标题进入该书，避免聊天区停留在上一本文稿。 */}
-                  <div className="group/book flex items-center">
-                    <button
-                      type="button"
-                      aria-label={isExpanded ? tr(`折叠 ${book.title}`, `Collapse ${book.title}`) : tr(`展开 ${book.title}`, `Expand ${book.title}`)}
-                      onClick={() => toggleBook(book.id)}
-                      className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:bg-secondary/30 hover:text-foreground transition-colors"
-                    >
-                      <ChevronRight
-                        size={12}
-                        className={`transition-transform ${isExpanded ? "rotate-90" : ""}`}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openBook(book.id)}
-                      className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-2 rounded-md text-[15px] leading-6 transition-colors ${
-                        isActiveBook ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground hover:bg-secondary/30"
-                      }`}
-                    >
-                      <FolderOpen size={14} className="shrink-0 text-muted-foreground/60" />
-                      <span className="truncate flex-1 text-left">{book.title}</span>
-                    </button>
-                  </div>
-
-                  {/* 展开后才显示 session 列表 + 新建按钮 */}
-                  <Collapse open={isExpanded}>
-                    <div className="mt-0.5">
-                      {bookSessions.map((session) => {
-                        const isActiveSession = isActiveBook && activeSessionId === session.sessionId;
-                        const label = getSessionLabel(session);
-                        return (
-                          <div
-                            key={session.sessionId}
-                            className={`group/session flex items-center rounded-md ${isActiveSession ? "bg-secondary/50" : "hover:bg-secondary/30"}`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => openSession(book.id, session.sessionId)}
-                              className="flex min-w-0 flex-1 items-center gap-2 pl-9 pr-2 py-1.5 text-left text-[14px] leading-5 transition-colors"
-                            >
-                              <span className={`truncate flex-1 ${isActiveSession ? "text-foreground" : "text-muted-foreground group-hover/session:text-foreground"}`}>
-                                {label}
-                              </span>
-                              {session.isStreaming ? (
-                                <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
-                              ) : (
-                                <span className="shrink-0 text-[11px] text-muted-foreground/40">
-                                  {formatRelativeTime(session.sessionId)}
-                                </span>
-                              )}
-                            </button>
-
-                            <DropdownMenu>
-                              <DropdownMenuTrigger className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 text-muted-foreground hover:text-foreground transition-opacity">
-                                <MoreHorizontal size={14} />
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent side="right" align="start" className="w-36">
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    setRenameTarget({ sessionId: session.sessionId, currentTitle: label });
-                                    setRenameValue(session.title ?? "");
-                                  }}
-                                >
-                                  <Pencil size={14} />
-                                  <span>{tr("改名", "Rename")}</span>
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onClick={() => setDeleteTarget({ sessionId: session.sessionId, title: label })}
-                                >
-                                  <Trash2 size={14} />
-                                  <span>{tr("删除", "Delete")}</span>
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        );
-                      })}
+            <div className="space-y-0.5 pt-1">
+              {books.map((book) => {
+                const bookSessions = sessionsByBook[book.id] ?? [];
+                const isActiveBook = activePage === `book:${book.id}`;
+                const isExpanded = expandedBooks.has(book.id);
+                return (
+                  <div key={book.id}>
+                    <div className="group/book flex items-center">
                       <button
                         type="button"
-                        onClick={() => void handleCreateSession(book.id)}
-                        className="w-full flex items-center gap-2 pl-9 pr-2 py-1.5 text-[13px] text-muted-foreground/50 hover:text-foreground transition-colors"
+                        aria-label={isExpanded ? tr(`折叠 ${book.title}`, `Collapse ${book.title}`) : tr(`展开 ${book.title}`, `Expand ${book.title}`)}
+                        onClick={() => toggleBook(book.id)}
+                        className="flex h-8 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground/60 hover:bg-secondary/30 hover:text-foreground transition-colors"
                       >
-                        <Plus size={12} />
-                        <span>{tr("新建会话", "New session")}</span>
+                        <ChevronRight
+                          size={12}
+                          className={`transition-transform ${isExpanded ? "rotate-90" : ""}`}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openBook(book.id)}
+                        className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-2 rounded-md text-[14px] lg:text-[15px] leading-6 transition-colors ${
+                          isActiveBook ? "text-foreground font-medium" : "text-muted-foreground hover:text-foreground hover:bg-secondary/30"
+                        }`}
+                      >
+                        <FolderOpen size={14} className="shrink-0 text-muted-foreground/60" />
+                        <span className="truncate flex-1 text-left">{book.title}</span>
                       </button>
                     </div>
-                  </Collapse>
-                </div>
-              );
-            })}
 
-            {books.length === 0 && (
-              <div className="px-3 py-6 text-xs text-muted-foreground/50 italic text-center">
-                {t("dash.noBooks")}
-              </div>
-            )}
-          </div>
+                    <Collapse open={isExpanded}>
+                      <div className="mt-0.5">
+                        {bookSessions.map((session) => {
+                          const isActiveSession = isActiveBook && activeSessionId === session.sessionId;
+                          const label = getSessionLabel(session);
+                          return (
+                            <div
+                              key={session.sessionId}
+                              className={`group/session flex items-center rounded-md ${isActiveSession ? "bg-secondary/50" : "hover:bg-secondary/30"}`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => openSession(book.id, session.sessionId)}
+                                className="flex min-w-0 flex-1 items-center gap-2 pl-8 lg:pl-9 pr-2 py-1.5 text-left text-[13px] lg:text-[14px] leading-5 transition-colors"
+                              >
+                                <span className={`truncate flex-1 ${isActiveSession ? "text-foreground" : "text-muted-foreground group-hover/session:text-foreground"}`}>
+                                  {label}
+                                </span>
+                                {session.isStreaming ? (
+                                  <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
+                                ) : (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground/50">
+                                    {formatRelativeTime(session.sessionId)}
+                                  </span>
+                                )}
+                              </button>
+
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  aria-label={tr(`更多操作：${label}`, `More actions for ${label}`)}
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 group-focus-within/session:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 text-muted-foreground hover:text-foreground transition-opacity"
+                                >
+                                  <MoreHorizontal size={14} />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent side="right" align="start" className="w-36">
+                                  <DropdownMenuItem
+                                    onClick={() => {
+                                      setRenameTarget({ sessionId: session.sessionId, currentTitle: label });
+                                      setRenameValue(session.title ?? "");
+                                    }}
+                                  >
+                                    <Pencil size={14} />
+                                    <span>{tr("改名", "Rename")}</span>
+                                  </DropdownMenuItem>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    variant="destructive"
+                                    onClick={() => setDeleteTarget({ sessionId: session.sessionId, title: label })}
+                                  >
+                                    <Trash2 size={14} />
+                                    <span>{tr("删除", "Delete")}</span>
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() => void handleCreateSession(book.id)}
+                          className="w-full flex items-center gap-2 pl-8 lg:pl-9 pr-2 py-1.5 text-[13px] text-muted-foreground/60 hover:text-foreground transition-colors"
+                        >
+                          <Plus size={12} />
+                          <span>{tr("新建会话", "New session")}</span>
+                        </button>
+                      </div>
+                    </Collapse>
+                  </div>
+                );
+              })}
+
+              {books.length === 0 && (
+                <div className="px-3 py-6 text-xs text-muted-foreground/60 italic text-center">
+                  {t("dash.noBooks")}
+                </div>
+              )}
+            </div>
           </Collapse>
         </div>
 
@@ -466,11 +504,11 @@ export function Sidebar({ nav, activePage, sse, t }: {
                   className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-left hover:bg-secondary/30 transition-colors"
                 >
                   <Film size={14} className="shrink-0 text-muted-foreground" />
-                  <span className="truncate text-[15px] text-foreground">{film.title}</span>
+                  <span className="truncate text-[14px] lg:text-[15px] text-foreground">{film.title}</span>
                 </button>
               ))}
               {films.length === 0 && (
-                <div className="px-3 py-6 text-xs text-muted-foreground/50 italic text-center">
+                <div className="px-3 py-6 text-xs text-muted-foreground/60 italic text-center">
                   {tr("还没有互动影游项目", "No interactive film projects yet")}
                 </div>
               )}
@@ -486,10 +524,8 @@ export function Sidebar({ nav, activePage, sse, t }: {
             onToggle={() => {
               const next = !projectChatExpanded;
               setProjectChatExpanded(next);
-              if (next) {
-                if (sessionIdsByBook[projectChatKey] === undefined) {
-                  void loadSessionList(null);
-                }
+              if (next && sessionIdsByBook[projectChatKey] === undefined) {
+                void loadSessionList(null);
               }
             }}
           />
@@ -508,7 +544,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
                         <button
                           type="button"
                           onClick={() => openProjectChatSession(session.sessionId)}
-                          className="flex min-w-0 flex-1 items-center gap-2 pl-2 pr-2 py-1.5 text-left text-[14px] leading-5 transition-colors"
+                          className="flex min-w-0 flex-1 items-center gap-2 pl-2 pr-2 py-1.5 text-left text-[13px] lg:text-[14px] leading-5 transition-colors"
                         >
                           <SessionKindIcon
                             kind={session.sessionKind}
@@ -520,14 +556,17 @@ export function Sidebar({ nav, activePage, sse, t }: {
                           {session.isStreaming ? (
                             <Loader2 size={12} className="shrink-0 animate-spin text-primary" />
                           ) : (
-                            <span className="shrink-0 text-[11px] text-muted-foreground/40">
+                            <span className="shrink-0 text-[11px] text-muted-foreground/50">
                               {formatRelativeTime(session.sessionId)}
                             </span>
                           )}
                         </button>
 
                         <DropdownMenu>
-                          <DropdownMenuTrigger className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 text-muted-foreground hover:text-foreground transition-opacity">
+                          <DropdownMenuTrigger
+                            aria-label={tr(`更多操作：${label}`, `More actions for ${label}`)}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded opacity-0 group-hover/session:opacity-100 group-focus-within/session:opacity-100 focus-visible:opacity-100 data-[popup-open]:opacity-100 text-muted-foreground hover:text-foreground transition-opacity"
+                          >
                             <MoreHorizontal size={14} />
                           </DropdownMenuTrigger>
                           <DropdownMenuContent side="right" align="start" className="w-36">
@@ -556,7 +595,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
                   <button
                     type="button"
                     onClick={handleCreateProjectChatSession}
-                    className="w-full flex items-center gap-2 pl-2 pr-2 py-1.5 text-[13px] text-muted-foreground/50 hover:text-foreground transition-colors"
+                    className="w-full flex items-center gap-2 pl-2 pr-2 py-1.5 text-[13px] text-muted-foreground/60 hover:text-foreground transition-colors"
                   >
                     <Plus size={12} />
                     <span>{tr("新建会话", "New session")}</span>
@@ -569,7 +608,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
 
         {/* System Section */}
         <div>
-          <div className="px-3 mb-3">
+          <div className="px-3 mb-2">
             <span className="text-[11px] uppercase tracking-widest text-muted-foreground font-bold">
               {t("nav.system")}
             </span>
@@ -599,20 +638,28 @@ export function Sidebar({ nav, activePage, sse, t }: {
               active={activePage === "daemon"}
               onClick={nav.toDaemon}
               badge={daemon?.running ? t("nav.running") : undefined}
-              badgeColor={daemon?.running ? "bg-emerald-500/10 text-emerald-500" : "bg-muted text-muted-foreground"}
+              badgeColor={daemon?.running ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-muted text-muted-foreground"}
             />
             <SidebarItem
               label={t("nav.logs")}
               icon={<Terminal size={16} />}
               active={activePage === "logs"}
-              onClick={nav.toLogs}
+              onClick={() => nav.toLogs()}
             />
+            {nav.toDiagnostics && (
+              <SidebarItem
+                label={tr("性能诊断", "Diagnostics")}
+                icon={<Gauge size={16} />}
+                active={activePage === "diagnostics"}
+                onClick={nav.toDiagnostics}
+              />
+            )}
           </div>
         </div>
 
         {/* Tools Section */}
         <div>
-          <div className="px-3 mb-3">
+          <div className="px-3 mb-2">
             <span className="text-[11px] uppercase tracking-widest text-muted-foreground font-bold">
               {t("nav.tools")}
             </span>
@@ -653,7 +700,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
 
         {/* Help & Support Section */}
         <div>
-          <div className="px-3 mb-3">
+          <div className="px-3 mb-2">
             <span className="text-[11px] uppercase tracking-widest text-muted-foreground font-bold">
               {t("nav.support")}
             </span>
@@ -666,7 +713,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
 
       {/* Footer / Status Area — only show when agent is online */}
       {daemon?.running && (
-        <div className="p-4 border-t border-border bg-secondary/40">
+        <div className="p-3 lg:p-4 border-t border-border bg-secondary/40 shrink-0">
           <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-card border border-border shadow-sm">
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-[11px] font-semibold text-foreground/80 uppercase tracking-wider">
@@ -679,7 +726,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
       <Dialog
         open={renameTarget !== null}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !renamingRef.current) {
             setRenameTarget(null);
             setRenameValue("");
           }
@@ -696,6 +743,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
             id="session-rename-input"
             autoFocus
             value={renameValue}
+            disabled={renaming}
             onChange={(event) => setRenameValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") {
@@ -704,26 +752,27 @@ export function Sidebar({ nav, activePage, sse, t }: {
               }
             }}
             placeholder={tr("输入新标题", "Enter a new title")}
-            className="w-full rounded-md border border-border/60 bg-background px-3 py-1.5 text-sm outline-none focus:border-border"
+            className="w-full rounded-md border border-border/60 bg-background px-3 py-1.5 text-sm outline-none focus:border-border disabled:opacity-50"
           />
           <DialogFooter className="gap-1 sm:gap-1">
             <button
               type="button"
+              disabled={renaming}
               onClick={() => {
                 setRenameTarget(null);
                 setRenameValue("");
               }}
-              className="px-3 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+              className="px-3 py-1 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
             >
               {tr("取消", "Cancel")}
             </button>
             <button
               type="button"
               onClick={() => void handleRenameConfirm()}
-              disabled={!renameValue.trim()}
+              disabled={!renameValue.trim() || renaming}
               className="px-3 py-1 text-xs font-medium rounded-md bg-foreground text-background hover:opacity-90 transition-opacity disabled:opacity-30"
             >
-              {tr("保存", "Save")}
+              {renaming ? tr("保存中…", "Saving…") : tr("保存", "Save")}
             </button>
           </DialogFooter>
         </DialogContent>
@@ -736,20 +785,22 @@ export function Sidebar({ nav, activePage, sse, t }: {
           `确认删除“${deleteTarget?.title ?? ""}”吗？该操作只删除这条会话，不影响书籍内容。`,
           `Delete "${deleteTarget?.title ?? ""}"? This only removes the session; the book content is not affected.`,
         )}
-        confirmLabel={tr("删除", "Delete")}
+        confirmLabel={deleting ? tr("删除中…", "Deleting…") : tr("删除", "Delete")}
         cancelLabel={tr("取消", "Cancel")}
         variant="danger"
         onConfirm={() => void handleDeleteConfirm()}
-        onCancel={() => setDeleteTarget(null)}
+        onCancel={() => {
+          if (!deletingRef.current) setDeleteTarget(null);
+        }}
       />
     </aside>
   );
 }
 
+export const Sidebar = memo(SidebarInner);
+
 function getSessionLabel(session: { sessionId: string; title: string | null; messages: ReadonlyArray<{ role: string; content: string }> }): string {
   if (session.title) return session.title;
-  // 后端会在第一条用户消息发送时立即把消息内容持久化为占位标题。
-  // 这里处理的是"已有消息但标题还没同步回来"的短暂中间态（乐观显示）。
   const firstUserMsg = session.messages.find((m) => m.role === "user")?.content?.trim();
   if (firstUserMsg) {
     const oneLine = firstUserMsg.replace(/\s+/g, " ");
@@ -773,7 +824,6 @@ function formatRelativeTime(sessionId: string): string {
   return tr(`${months} 个月`, `${months}mo`);
 }
 
-// Smooth collapse via grid-template-rows 0fr→1fr (content-height-agnostic, no JS measuring).
 function Collapse({ open, children }: { open: boolean; children: React.ReactNode }) {
   return (
     <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
@@ -791,9 +841,9 @@ function SectionHeader({ label, expanded, onToggle }: {
     <button
       type="button"
       onClick={onToggle}
-      className="group flex w-full items-center gap-1.5 px-3 py-2 text-left"
+      className="group flex w-full items-center gap-1.5 px-2.5 lg:px-3 py-1.5 text-left"
     >
-      <span className="flex-1 text-[16px] leading-6 uppercase tracking-[0.1em] text-muted-foreground font-bold group-hover:text-foreground transition-colors">
+      <span className="flex-1 text-[13px] lg:text-[15px] leading-6 uppercase tracking-[0.08em] text-muted-foreground font-bold group-hover:text-foreground transition-colors">
         {label}
       </span>
       <ChevronRight
@@ -814,14 +864,15 @@ function CreateItem({ icon, label, active, onClick }: {
     <button
       type="button"
       onClick={onClick}
-      className={`flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2.5 text-left text-[16px] leading-6 transition-all ${
+      title={label}
+      className={`flex min-w-0 items-center gap-1.5 rounded-lg px-2 py-2 text-left text-[12px] lg:text-[13.5px] leading-5 transition-colors ${
         active
           ? "border border-border bg-secondary text-foreground font-medium shadow-sm"
           : "text-muted-foreground hover:bg-secondary/50 hover:text-foreground"
       }`}
     >
       <span className={`shrink-0 ${active ? "text-primary" : ""}`}>{icon}</span>
-      <span className="truncate">{label}</span>
+      <span className="whitespace-nowrap truncate">{label}</span>
     </button>
   );
 }
@@ -836,19 +887,20 @@ function SidebarItem({ label, icon, active, onClick, badge, badgeColor }: {
 }) {
   return (
     <button
+      type="button"
       onClick={onClick}
-      className={`w-full group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all duration-200 ${
+      className={`w-full group flex items-center gap-2.5 lg:gap-3 px-2.5 lg:px-3 py-2 rounded-lg text-[13px] lg:text-sm transition-colors duration-150 ${
         active
           ? "bg-secondary text-foreground font-medium shadow-sm border border-border"
           : "text-foreground font-medium hover:text-foreground hover:bg-secondary/50"
       }`}
     >
-      <span className={`transition-colors ${active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"}`}>
+      <span className={`shrink-0 transition-colors ${active ? "text-primary" : "text-muted-foreground group-hover:text-foreground"}`}>
         {icon}
       </span>
-      <span className="flex-1 text-left">{label}</span>
+      <span className="flex-1 min-w-0 truncate text-left">{label}</span>
       {badge && (
-        <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-tight ${badgeColor}`}>
+        <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded-full font-bold uppercase tracking-tight whitespace-nowrap ${badgeColor}`}>
           {badge}
         </span>
       )}

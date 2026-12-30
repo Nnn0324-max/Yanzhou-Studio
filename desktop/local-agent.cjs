@@ -1,7 +1,9 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { mkdir, readFile, rename, stat, writeFile } = require("node:fs/promises");
+const { createHash } = require("node:crypto");
+const { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
 const { createInterface } = require("node:readline");
 const { join } = require("node:path");
 const presets = require("./local-agent-presets.cjs");
@@ -20,7 +22,8 @@ const CANCEL_MESSAGE = "已取消本机 Agent 调用。";
 const ACP_IDLE_TTL_MS = 120_000;
 const ACP_MAX_IDLE = 2;
 const ACP_CANCEL_GRACE_MS = 1_500;
-const CLIENT_INFO = { name: "yanzhou-studio", version: "1.3.0" };
+const RECENT_LATENCY_LIMIT = 20;
+const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.3.1" };
 const TRUNCATION_REASONS = new Set(["max_tokens", "max_output_tokens", "length", "output_limit", "token_limit", "max_length"]);
 
 async function fileExists(path) {
@@ -66,7 +69,7 @@ function normalizeStopReason(value) {
   const lower = reason.toLowerCase();
   if (lower === "end_turn" || lower === "completed" || lower === "complete" || lower === "stop" || lower === "success") return "end_turn";
   if (TRUNCATION_REASONS.has(lower)) return "max_tokens";
-  if (lower === "cancelled" || lower === "canceled") return "cancelled";
+  if (lower === "cancelled" || lower === "canceled" || lower === "interrupted") return "cancelled";
   return reason;
 }
 
@@ -80,12 +83,39 @@ function normalizeUsage(value) {
   };
   const promptTokens = pickNumber(value.input_tokens, value.inputTokens, value.prompt_tokens, value.promptTokens, value.input);
   const completionTokens = pickNumber(value.output_tokens, value.outputTokens, value.completion_tokens, value.completionTokens, value.output);
+  const reasoningOutputTokens = pickNumber(value.reasoning_output_tokens, value.reasoningOutputTokens);
   const totalTokens = pickNumber(value.total_tokens, value.totalTokens, value.total)
-    ?? (promptTokens !== undefined || completionTokens !== undefined ? (promptTokens ?? 0) + (completionTokens ?? 0) : undefined);
-  if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return undefined;
+    ?? (promptTokens !== undefined && completionTokens !== undefined ? promptTokens + completionTokens : undefined);
+  if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined && reasoningOutputTokens === undefined) {
+    return undefined;
+  }
   return {
     ...(promptTokens !== undefined ? { promptTokens } : {}),
     ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    source: "kernel",
+  };
+}
+
+function accumulateUsage(previous, next) {
+  if (!next) return previous;
+  if (!previous) return { ...next };
+  const addField = (key) => {
+    const a = typeof previous[key] === "number" ? previous[key] : undefined;
+    const b = typeof next[key] === "number" ? next[key] : undefined;
+    if (a === undefined && b === undefined) return undefined;
+    return (a ?? 0) + (b ?? 0);
+  };
+  const promptTokens = addField("promptTokens");
+  const completionTokens = addField("completionTokens");
+  const reasoningOutputTokens = addField("reasoningOutputTokens");
+  const totalTokens = addField("totalTokens")
+    ?? (promptTokens !== undefined && completionTokens !== undefined ? promptTokens + completionTokens : undefined);
+  return {
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
+    ...(completionTokens !== undefined ? { completionTokens } : {}),
+    ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     source: "kernel",
   };
@@ -94,6 +124,76 @@ function normalizeUsage(value) {
 function normalizeCost(value, currency = "USD") {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
   return { amount: value, currency };
+}
+
+function accumulateCost(previous, next) {
+  if (!next) return previous;
+  if (!previous) return { ...next };
+  if (previous.currency !== next.currency) return next;
+  return { amount: previous.amount + next.amount, currency: previous.currency };
+}
+
+/**
+ * 归一化 Codex app-server 返回的额度快照；严格剥离 accountId、邮箱、token 等身份/凭据字段。
+ */
+function normalizeCodexRateLimits(raw, previous) {
+  if (!raw || typeof raw !== "object") return null;
+  const snap = raw.rateLimits && typeof raw.rateLimits === "object" ? raw.rateLimits : raw;
+  const normWindow = (windowData) => {
+    if (!windowData || typeof windowData !== "object") return null;
+    return {
+      usedPercent: typeof windowData.usedPercent === "number" && Number.isFinite(windowData.usedPercent)
+        ? windowData.usedPercent
+        : null,
+      windowDurationMins: typeof windowData.windowDurationMins === "number" && Number.isFinite(windowData.windowDurationMins)
+        ? windowData.windowDurationMins
+        : null,
+      resetsAt: windowData.resetsAt ?? null,
+    };
+  };
+  const normCredits = (creditsData) => {
+    if (!creditsData || typeof creditsData !== "object") return null;
+    return {
+      hasCredits: typeof creditsData.hasCredits === "boolean" ? creditsData.hasCredits : null,
+      unlimited: typeof creditsData.unlimited === "boolean" ? creditsData.unlimited : null,
+      balance: creditsData.balance ?? null,
+    };
+  };
+  const ordinaryUsageAllowed = typeof raw.ordinaryUsageAllowed === "boolean"
+    ? raw.ordinaryUsageAllowed
+    : typeof snap.ordinaryUsageAllowed === "boolean"
+      ? snap.ordinaryUsageAllowed
+      : typeof previous?.ordinaryUsageAllowed === "boolean"
+        ? previous.ordinaryUsageAllowed
+        : null;
+  return {
+    supported: true,
+    source: "kernel",
+    planType: typeof snap.planType === "string" ? snap.planType : (previous?.planType ?? null),
+    ordinaryUsageAllowed,
+    spendControlReached: typeof snap.spendControlReached === "boolean"
+      ? snap.spendControlReached
+      : (typeof previous?.spendControlReached === "boolean" ? previous.spendControlReached : null),
+    rateLimitReachedType: typeof snap.rateLimitReachedType === "string"
+      ? snap.rateLimitReachedType
+      : null,
+    primary: snap.primary !== undefined ? normWindow(snap.primary) : (previous?.primary ?? null),
+    secondary: snap.secondary !== undefined ? normWindow(snap.secondary) : (previous?.secondary ?? null),
+    credits: snap.credits !== undefined ? normCredits(snap.credits) : (previous?.credits ?? null),
+    updatedAt: Date.now(),
+  };
+}
+
+function isUnsupportedAppServerError(error) {
+  const text = String(error?.message || error || "").toLowerCase();
+  return (
+    text.includes("unknown subcommand") ||
+    text.includes("unrecognized subcommand") ||
+    text.includes("invalid subcommand") ||
+    (text.includes("unexpected argument") && text.includes("app-server")) ||
+    (text.includes("invalid value") && text.includes("app-server")) ||
+    (text.includes("unknown command") && text.includes("app-server"))
+  );
 }
 
 /** 从单个 JSON 对象（整段输出）提取最终文本或抛出业务错误。 */
@@ -135,7 +235,9 @@ function metadataFromWholeObject(object) {
   if (usage) meta.usage = usage;
   const cost = normalizeCost(object.total_cost_usd);
   if (cost) meta.cost = cost;
-  const stopReason = normalizeStopReason(object.stop_reason ?? object.stopReason ?? object.finish_reason ?? object.subtype);
+  const rawReason = object.stop_reason ?? object.stopReason ?? object.finish_reason ?? object.subtype
+    ?? (object.reason && typeof object.reason === "object" ? (object.reason.kind ?? object.reason.type) : object.reason);
+  const stopReason = normalizeStopReason(rawReason);
   if (stopReason) {
     meta.stopReason = stopReason;
     if (stopReason === "max_tokens") meta.truncated = true;
@@ -169,7 +271,9 @@ function extractCliResult(raw) {
   let truncated = false;
   let stopReason;
   let usage;
+  let stepUsage;
   let cost;
+  let stepCost;
   let kernelSessionId;
   const plainLines = [];
   const genericTexts = [];
@@ -203,10 +307,10 @@ function extractCliResult(raw) {
     }
     if (type === "step_finish") {
       const part = event.part && typeof event.part === "object" ? event.part : event;
-      const stepUsage = normalizeUsage(part.tokens ?? part.usage);
-      if (stepUsage) usage = stepUsage;
-      const stepCost = normalizeCost(part.cost);
-      if (stepCost) cost = stepCost;
+      const currentStepUsage = normalizeUsage(part.tokens ?? part.usage);
+      if (currentStepUsage) stepUsage = accumulateUsage(stepUsage, currentStepUsage);
+      const currentStepCost = normalizeCost(part.cost);
+      if (currentStepCost) stepCost = accumulateCost(stepCost, currentStepCost);
       if (typeof part.reason === "string" && normalizeStopReason(part.reason) === "max_tokens") {
         stopReason = "max_tokens";
         truncated = true;
@@ -223,6 +327,8 @@ function extractCliResult(raw) {
         // 达到输出上限时保留已生成正文并标记截断，不再把整段内容当失败丢弃。
         stopReason = "max_tokens";
         truncated = true;
+      } else if (normalizedKind === "cancelled") {
+        stopReason = "cancelled";
       } else if (reason && typeof reason === "object" && kind && normalizedKind !== "end_turn") {
         errorMessage = `本机 Agent 运行失败：${errorDetailOf(reason.error) || kind}`;
       }
@@ -238,7 +344,7 @@ function extractCliResult(raw) {
     }
     if (type === "item.completed" && event.item && typeof event.item === "object") {
       const item = event.item;
-      if (item.type === "agent_message" && typeof item.text === "string") {
+      if ((item.type === "agent_message" || item.type === "agentMessage") && typeof item.text === "string") {
         codexMessages.push({ text: item.text, phase: typeof item.phase === "string" ? item.phase : "" });
       } else if (item.type === "error" && typeof item.message === "string") {
         errorMessage = `本机 Agent 返回错误：${item.message}`;
@@ -260,6 +366,8 @@ function extractCliResult(raw) {
         if (normalizedSubtype === "max_tokens") {
           stopReason = "max_tokens";
           truncated = true;
+        } else if (normalizedSubtype === "cancelled") {
+          stopReason = "cancelled";
         }
       }
       continue;
@@ -288,13 +396,14 @@ function extractCliResult(raw) {
   }
 
   if (errorMessage) throw new Error(errorMessage);
+  const resolvedUsage = usage ?? stepUsage;
+  const resolvedCost = cost ?? stepCost;
   const base = {
     sawJson: parsedJsonLines > 0 || whole.ok,
-    ...(stopReason ? { stopReason } : {}),
-    ...(stopReason ? {} : { stopReason: "end_turn" }),
+    stopReason: stopReason || "end_turn",
     truncated: Boolean(truncated),
-    ...(usage ? { usage } : {}),
-    ...(cost ? { cost } : {}),
+    ...(resolvedUsage ? { usage: resolvedUsage } : {}),
+    ...(resolvedCost ? { cost: resolvedCost } : {}),
     ...(kernelSessionId ? { kernelSessionId } : {}),
   };
   if (finalText !== undefined) return { content: finalText, ...base };
@@ -425,6 +534,59 @@ function findModelChoice(choices, wanted) {
   return null;
 }
 
+function findAcpReasoningOption(configOptions) {
+  if (!Array.isArray(configOptions)) return null;
+  return configOptions.find((item) => item && (
+    item.id === "reasoning_effort" ||
+    item.id === "thought_level" ||
+    (typeof item.id === "string" && /reason|effort|thought/i.test(item.id))
+  )) || null;
+}
+
+function extractAcpConfigSummary(session) {
+  const configOptions = Array.isArray(session?.configOptions) ? session.configOptions : [];
+  const modelOption = configOptions.find((item) => item && item.id === "model") || null;
+  const reasoningOption = findAcpReasoningOption(configOptions);
+  const modelChoices = modelOption ? flattenModelChoices(modelOption) : [];
+  const models = modelChoices.map((choice) => modelChoiceLabel(choice));
+  const modelDetails = modelChoices.map((choice) => ({
+    id: modelChoiceLabel(choice),
+    value: choice.value,
+    displayName: choice.name || modelChoiceLabel(choice),
+    isDefault: choice.value === modelOption.currentValue,
+  }));
+  const reasoningChoices = reasoningOption ? flattenModelChoices(reasoningOption) : [];
+  const reasoningOptions = reasoningChoices.map((choice) => choice.value);
+  return {
+    modelOption,
+    reasoningOption,
+    models,
+    modelDetails,
+    currentModel: typeof modelOption?.currentValue === "string" ? modelOption.currentValue : "",
+    reasoningEffort: {
+      supported: Boolean(reasoningOption),
+      options: reasoningOptions,
+      ...(typeof reasoningOption?.currentValue === "string" && reasoningOption.currentValue
+        ? { default: reasoningOption.currentValue }
+        : {}),
+      note: reasoningOption
+        ? "由内核 ACP 会话声明"
+        : "内核 ACP 会话未声明思考强度选项",
+    },
+  };
+}
+
+function readConfirmedConfigValue(response, optionId) {
+  if (!response || typeof response !== "object") return undefined;
+  if (Array.isArray(response.configOptions)) {
+    const found = response.configOptions.find((item) => item && item.id === optionId);
+    if (found && typeof found.currentValue === "string") return found.currentValue;
+  }
+  if (typeof response.currentValue === "string") return response.currentValue;
+  if (typeof response.value === "string") return response.value;
+  return undefined;
+}
+
 function safeEmit(onEvent, event) {
   if (typeof onEvent !== "function") return;
   try {
@@ -434,9 +596,41 @@ function safeEmit(onEvent, event) {
   }
 }
 
-function clampText(text) {
-  const value = String(text);
-  return value.length > MAX_OUTPUT_CHARS ? value.slice(0, MAX_OUTPUT_CHARS) : value;
+function normalizeEnvEntries(extraEnv) {
+  if (!extraEnv || typeof extraEnv !== "object") return [];
+  return Object.keys(extraEnv)
+    .sort()
+    .map((key) => [key, extraEnv[key]]);
+}
+
+async function computePatchFingerprint(argv) {
+  if (!Array.isArray(argv)) return "";
+  const hashes = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] !== "--patch") continue;
+    const patchPath = argv[i + 1];
+    if (typeof patchPath !== "string" || !patchPath) continue;
+    try {
+      const content = await readFile(patchPath, "utf8");
+      const digest = createHash("sha256").update(content).digest("hex").slice(0, 16);
+      hashes.push(`${patchPath}:${digest}`);
+    } catch {
+      hashes.push(`${patchPath}:missing`);
+    }
+  }
+  return hashes.join("|");
+}
+
+function resolveEffectiveModel(configModel, overrideModel) {
+  if (typeof overrideModel === "string") {
+    const trimmed = overrideModel.trim();
+    if (trimmed && trimmed !== "auto") {
+      return presets.normalizeModel(trimmed);
+    }
+  }
+  return typeof configModel === "string" && configModel.trim() && configModel.trim() !== "auto"
+    ? configModel.trim()
+    : "";
 }
 
 /**
@@ -526,6 +720,7 @@ function createAcpConnection({ config, cwd, extraEnv, onGone }) {
             }
           }
         }, timeoutMs);
+        timer.unref?.();
       }
       send({ id, method, params });
     });
@@ -601,6 +796,7 @@ function createAcpConnection({ config, cwd, extraEnv, onGone }) {
   });
 
   const connection = {
+    protocol: "acp",
     get alive() {
       return alive;
     },
@@ -631,15 +827,420 @@ function createAcpConnection({ config, cwd, extraEnv, onGone }) {
   return connection;
 }
 
+/**
+ * 长连接的 Codex app-server（codex app-server --listen stdio://）连接对象。
+ * 每次 run 创建新的 ephemeral 只读线程（thread/start），避免内核历史与工作台提示词叠加。
+ */
+function createCodexAppServerConnection({ config, cwd, extraEnv, onGone, onRateLimits }) {
+  const spawnSpec = buildSpawn(config.command, config.argv);
+  const child = spawn(spawnSpec.file, spawnSpec.args, {
+    cwd,
+    shell: false,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ...extraEnv },
+    windowsVerbatimArguments: Boolean(spawnSpec.windowsVerbatimArguments),
+  });
+  let alive = true;
+  let stderr = "";
+  let nextId = 0;
+  let initialized = null;
+  let modelsPromise = null;
+  let rateLimitsCache = null;
+  let active = null;
+  const pending = new Map();
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+
+  function send(message) {
+    if (!alive || !child.stdin.writable) return false;
+    try {
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function failAll(error) {
+    for (const call of pending.values()) {
+      try {
+        call.rejectCall(error);
+      } catch {
+        /* 忽略。 */
+      }
+    }
+    pending.clear();
+    if (active?.onGone) {
+      try {
+        active.onGone(error);
+      } catch {
+        /* 忽略。 */
+      }
+    }
+  }
+
+  function dispose(error) {
+    if (!alive) return;
+    alive = false;
+    failAll(error || new Error("Codex app-server 连接已关闭。"));
+    try {
+      lines.close();
+    } catch {
+      /* 忽略。 */
+    }
+    terminate(child);
+    onGone?.(connection);
+  }
+
+  function request(method, params, timeoutMs) {
+    if (!alive) return Promise.reject(new Error("Codex app-server 连接已关闭。"));
+    const id = ++nextId;
+    return new Promise((resolveCall, rejectCall) => {
+      let timer = null;
+      const settle = (fn) => {
+        if (timer) clearTimeout(timer);
+        pending.delete(id);
+        fn();
+      };
+      pending.set(id, {
+        resolveCall: (value) => settle(() => resolveCall(value)),
+        rejectCall: (error) => settle(() => rejectCall(error)),
+      });
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (pending.has(id)) {
+            try {
+              pending.get(id).rejectCall(new Error(`Codex app-server 请求超时（${method}）。`));
+            } catch {
+              /* 忽略。 */
+            }
+          }
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      send({ id, method, params });
+    });
+  }
+
+  function notify(method, params) {
+    send({ method, params });
+  }
+
+  function handleServerRequest(message) {
+    const method = message.method;
+    if (
+      method === "item/commandExecution/requestApproval" ||
+      method === "commandExecution/requestApproval" ||
+      method === "item/fileChange/requestApproval" ||
+      method === "fileChange/requestApproval"
+    ) {
+      send({ id: message.id, result: { decision: "decline" } });
+      return;
+    }
+    if (
+      method === "item/permissions/requestApproval" ||
+      method === "permissions/requestApproval"
+    ) {
+      send({ id: message.id, result: { permissions: {}, scope: "turn" } });
+      return;
+    }
+    if (method === "applyPatchApproval" || method === "execCommandApproval") {
+      send({ id: message.id, result: { decision: "abort" } });
+      return;
+    }
+    if (method === "item/tool/requestUserInput") {
+      send({ id: message.id, result: { answers: {} } });
+      return;
+    }
+    if (method === "mcpServer/elicitation/request") {
+      send({ id: message.id, result: { action: "decline" } });
+      return;
+    }
+    send({ id: message.id, error: { code: -32601, message: "Unsupported client method" } });
+  }
+
+  lines.on("line", (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const parsed = tryJson(trimmed);
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return;
+    const message = parsed.value;
+
+    if (message.method && message.id != null) {
+      handleServerRequest(message);
+      return;
+    }
+
+    if (message.method) {
+      const params = message.params && typeof message.params === "object" ? message.params : {};
+      if (message.method === "account/rateLimits/updated") {
+        const normalized = normalizeCodexRateLimits(params, rateLimitsCache);
+        if (normalized) {
+          rateLimitsCache = normalized;
+          onRateLimits?.(normalized);
+        }
+        return;
+      }
+      // 严禁转发私有推理文本（item/reasoning/textDelta），仅允许 summaryTextDelta。
+      if (message.method === "item/reasoning/textDelta") {
+        return;
+      }
+      try {
+        active?.onNotification?.(message.method, params);
+      } catch {
+        /* 忽略监听器异常。 */
+      }
+      return;
+    }
+
+    if (message.id != null && pending.has(message.id)) {
+      const call = pending.get(message.id);
+      if (message.error) {
+        const detail = message.error.message || "未知错误";
+        const stderrHint = stderrDetail(stderr, 300);
+        call.rejectCall(
+          new Error(
+            `Codex app-server 请求失败（${message.error.code ?? "?"}）：${detail}${stderrHint ? `（${stderrHint}）` : ""}`,
+          ),
+        );
+      } else {
+        call.resolveCall(message.result);
+      }
+    }
+  });
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    stderr = `${stderr}${chunk}`.slice(-8000);
+  });
+  child.stdin.on("error", (error) => {
+    if (error && error.code === "EPIPE") return;
+  });
+  child.once("error", (error) => {
+    dispose(new Error(`无法启动 Codex app-server：${error.code || error.message}`));
+  });
+  child.once("close", (code, closeSignal) => {
+    if (!alive) return;
+    alive = false;
+    const detail = stderrDetail(stderr);
+    failAll(new Error(
+      `Codex app-server 已退出（${code ?? closeSignal ?? "中止"}）。${detail ? ` ${detail}` : "请检查登录状态和命令参数。"}`,
+    ));
+    onGone?.(connection);
+  });
+
+  function parseModelList(data) {
+    if (!Array.isArray(data)) return [];
+    const out = [];
+    for (const entry of data) {
+      if (!entry || typeof entry !== "object") continue;
+      const id = typeof entry.id === "string" && entry.id
+        ? entry.id
+        : typeof entry.model === "string" && entry.model
+          ? entry.model
+          : "";
+      if (!id) continue;
+      const efforts = Array.isArray(entry.supportedReasoningEfforts)
+        ? entry.supportedReasoningEfforts
+            .map((item) => {
+              if (typeof item === "string") return item;
+              if (item && typeof item === "object" && typeof item.reasoningEffort === "string") return item.reasoningEffort;
+              return "";
+            })
+            .filter(Boolean)
+        : [];
+      out.push({
+        id,
+        model: typeof entry.model === "string" && entry.model ? entry.model : id,
+        displayName: typeof entry.displayName === "string" && entry.displayName ? entry.displayName : id,
+        isDefault: Boolean(entry.isDefault),
+        defaultReasoningEffort: typeof entry.defaultReasoningEffort === "string" && entry.defaultReasoningEffort
+          ? entry.defaultReasoningEffort
+          : null,
+        supportedReasoningEfforts: [...new Set(efforts)],
+      });
+    }
+    return out;
+  }
+
+  const connection = {
+    protocol: "app-server",
+    get alive() {
+      return alive;
+    },
+    get pid() {
+      return child.pid;
+    },
+    get rateLimits() {
+      return rateLimitsCache;
+    },
+    initialize() {
+      if (!initialized) {
+        initialized = request("initialize", {
+          clientInfo: CLIENT_INFO,
+          capabilities: {},
+        }, 30_000)
+          .then((result) => {
+            notify("initialized", {});
+            return result;
+          })
+          .catch((error) => {
+            initialized = null;
+            throw error;
+          });
+      }
+      return initialized;
+    },
+    listModels() {
+      if (!modelsPromise) {
+        modelsPromise = (async () => {
+          const all = [];
+          let cursor = null;
+          for (let page = 0; page < 5; page += 1) {
+            const params = cursor ? { includeHidden: false, cursor } : { includeHidden: false };
+            const response = await request("model/list", params, 20_000);
+            all.push(...parseModelList(response?.data));
+            cursor = typeof response?.nextCursor === "string" && response.nextCursor ? response.nextCursor : null;
+            if (!cursor) break;
+          }
+          return all;
+        })().catch((error) => {
+          modelsPromise = null;
+          throw error;
+        });
+      }
+      return modelsPromise;
+    },
+    async readRateLimits() {
+      const response = await request("account/rateLimits/read", null, 20_000);
+      const normalized = normalizeCodexRateLimits(response, rateLimitsCache);
+      if (normalized) {
+        rateLimitsCache = normalized;
+        onRateLimits?.(normalized);
+      }
+      return normalized;
+    },
+    request,
+    notify,
+    setActive(next) {
+      active = next;
+    },
+    dispose,
+    stderrTail: () => stderrDetail(stderr),
+  };
+  return connection;
+}
+
 function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
   const settings = join(dataHome, "local-agent.json");
   const workArea = join(dataHome, "Agent工作区");
   const childSet = stop && typeof stop.add === "function" ? stop : new Set();
   const choose = typeof chooseProgram === "function" ? chooseProgram : async () => null;
   const notifyConfirm = typeof confirm === "function" ? confirm : async () => true;
-  /** key → [{ connection, timer }] 空闲 ACP 连接池。 */
+  /** key → [{ connection, timer }] 空闲长连接池（ACP 与 Codex app-server 共用）。 */
   const acpPool = new Map();
+  /** 活跃运行中的子进程 PID（独立于空闲池统计）。 */
+  const activeConnections = new Set();
+  /** preset::mode → 动态发现的能力、模型列表、思考强度选项、额度。 */
+  const capabilityCache = new Map();
+  /** preset::mode::model → 模型级思考强度详情。 */
+  const modelReasoningCache = new Map();
+  let codexQuotaCache = null;
   let configVersion = 0;
+  let activePreset = null;
+  let activeMode = null;
+  let lastTiming = null;
+  const recentLatencies = [];
+
+  function modeCacheKey(preset, mode) {
+    return `${preset || "custom"}::${mode || "cli"}`;
+  }
+
+  function modelCacheKey(preset, mode, model) {
+    return `${preset || "custom"}::${mode || "cli"}::${model || "default"}`;
+  }
+
+  function recordLatency(entry) {
+    lastTiming = entry.timing;
+    recentLatencies.push({
+      preset: entry.preset,
+      mode: entry.mode,
+      model: entry.model || "",
+      durationMs: entry.timing.durationMs,
+      firstEventMs: entry.timing.firstEventAt !== null ? entry.timing.firstEventAt - entry.timing.startedAt : null,
+      firstTextMs: entry.timing.firstTextAt !== null ? entry.timing.firstTextAt - entry.timing.startedAt : null,
+      spawnMs: entry.timing.spawnMs ?? null,
+      initMs: entry.timing.initMs ?? null,
+      sessionNewMs: entry.timing.sessionNewMs ?? null,
+      submitMs: entry.timing.submitMs ?? null,
+      streamed: Boolean(entry.streamed),
+      stopReason: entry.stopReason || "end_turn",
+      completedAt: entry.timing.completedAt,
+    });
+    if (recentLatencies.length > RECENT_LATENCY_LIMIT) {
+      recentLatencies.splice(0, recentLatencies.length - RECENT_LATENCY_LIMIT);
+    }
+  }
+
+  function getCachedCapabilities(preset, mode, model) {
+    const baseStatic = presets.staticCapabilities(preset || "custom", mode);
+    const entry = capabilityCache.get(modeCacheKey(preset, mode));
+    const modelReasoning = model ? modelReasoningCache.get(modelCacheKey(preset, mode, model)) : undefined;
+    const reasoningEffort = modelReasoning
+      ?? entry?.reasoningEffort
+      ?? {
+        supported: baseStatic.supportsReasoningEffort,
+        options: [],
+        note: baseStatic.supportsReasoningEffort ? "尚未探测模型列表" : "内核未提供",
+      };
+    const capabilities = entry?.capabilities
+      ? {
+          ...baseStatic,
+          ...entry.capabilities,
+          ...(reasoningEffort.supported ? { supportsReasoningEffort: true } : {}),
+        }
+      : {
+          ...baseStatic,
+          ...(reasoningEffort.supported ? { supportsReasoningEffort: true } : {}),
+        };
+    return {
+      capabilities,
+      ...(entry?.models ? { models: entry.models } : {}),
+      ...(entry?.modelDetails ? { modelDetails: entry.modelDetails } : {}),
+      reasoningEffort,
+      ...(preset === "codex" && mode === "app-server" && (entry?.quota || codexQuotaCache)
+        ? { quota: entry?.quota || codexQuotaCache }
+        : {}),
+    };
+  }
+
+  function updateCapabilityCache(preset, mode, model, patch) {
+    const key = modeCacheKey(preset, mode);
+    const prev = capabilityCache.get(key) || {};
+    const baseStatic = presets.staticCapabilities(preset || "custom", mode);
+    const nextReasoning = patch.reasoningEffort ?? prev.reasoningEffort;
+    const nextCaps = {
+      ...baseStatic,
+      ...(prev.capabilities || {}),
+      ...(patch.capabilities || {}),
+      ...(nextReasoning ? { supportsReasoningEffort: Boolean(nextReasoning.supported) } : {}),
+      source: "kernel",
+    };
+    capabilityCache.set(key, {
+      ...prev,
+      ...patch,
+      ...(nextReasoning ? { reasoningEffort: nextReasoning } : {}),
+      capabilities: nextCaps,
+      updatedAt: Date.now(),
+    });
+    if (patch.reasoningEffort) {
+      modelReasoningCache.set(modelCacheKey(preset, mode, model), patch.reasoningEffort);
+    }
+    if (preset === "codex" && patch.quota) {
+      codexQuotaCache = patch.quota;
+    }
+  }
 
   function disposePool() {
     for (const entries of acpPool.values()) {
@@ -651,8 +1252,16 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     acpPool.clear();
   }
 
-  function poolKey(config, extraEnv) {
-    return JSON.stringify([config.command, config.argv, extraEnv || {}, config.preset || ""]);
+  async function poolKey(config, extraEnv) {
+    const patchFingerprint = await computePatchFingerprint(config.argv);
+    return JSON.stringify([
+      config.mode || "cli",
+      config.command,
+      config.argv,
+      normalizeEnvEntries(extraEnv),
+      config.preset || "",
+      patchFingerprint,
+    ]);
   }
 
   function acquireIdleConnection(key) {
@@ -690,14 +1299,23 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     if (entries.length === 0) acpPool.delete(key);
   }
 
+  function removeConnectionFromPool(key, conn) {
+    const entries = acpPool.get(key);
+    if (!entries) return;
+    const index = entries.findIndex((entry) => entry.connection === conn);
+    if (index >= 0) {
+      if (entries[index].timer) clearTimeout(entries[index].timer);
+      entries.splice(index, 1);
+      if (!entries.length) acpPool.delete(key);
+    }
+  }
+
   const current = () =>
     readFile(settings, "utf8")
       .then((text) => JSON.parse(text))
       .catch(() => null);
 
-  async function configure(input) {
-    const options = input && typeof input === "object" ? input : {};
-    // options.activate 由 Studio 服务端处理，这里忽略（以及任何未知字段）。
+  async function buildCandidateConfig(options, targetDataHome) {
     let preset =
       typeof options.preset === "string" && options.preset.trim()
         ? options.preset.trim().toLowerCase()
@@ -718,18 +1336,16 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     }
 
     const model = presets.normalizeModel(options.model);
-    let config;
-    await mkdir(dataHome, { recursive: true });
-
+    const modePreference = options.mode ? "explicit" : "auto";
     if (preset === "custom") {
       const mode = options.mode;
       if (mode !== "cli" && mode !== "acp") throw new Error("请选择命令行或 ACP。");
       let command = typeof options.command === "string" && options.command.trim() ? options.command.trim() : null;
-      if (!command) command = await choose();
-      if (!command) return { configured: false };
-      if (!/\.exe$/i.test(command)) throw new Error("请选择本地 Agent 的 EXE 程序。");
+      if (!command && options.allowChoose !== false) command = await choose();
+      if (!command) return { cancelled: true };
+      if (!/\.(exe|cmd|bat)$/i.test(command)) throw new Error("请选择本地 Agent 的 EXE、CMD 或 BAT 程序。");
       if (!(await fileExists(command))) throw new Error(`找不到本机 Agent 程序：${command}`);
-      let argv = options.args;
+      const argv = options.args;
       if (
         !Array.isArray(argv) ||
         argv.length > 30 ||
@@ -737,35 +1353,52 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       ) {
         throw new Error("参数应为 JSON 字符串数组，每一项对应一个命令行参数。");
       }
-      argv = [...argv];
-      if (!(await notifyConfirm(command, argv))) return { configured: false };
-      config = { command, argv, mode, preset: "custom", label: presets.LABELS.custom, model };
-    } else {
-      if (options.args !== undefined) {
-        if (!Array.isArray(options.args)) {
-          throw new Error("参数应为 JSON 字符串数组，每一项对应一个命令行参数。");
-        }
-        if (options.args.length > 0) {
-          throw new Error("内置预设的参数由程序自动生成，不接受自定义 args；如需自定义请选择 custom 预设。");
-        }
+      return {
+        config: { command, argv: [...argv], mode, preset: "custom", label: presets.LABELS.custom, model, modePreference },
+        files: [],
+      };
+    }
+
+    if (options.args !== undefined) {
+      if (!Array.isArray(options.args)) {
+        throw new Error("参数应为 JSON 字符串数组，每一项对应一个命令行参数。");
       }
-      const built = await presets.buildPresetConfig(preset, {
-        mode: options.mode,
-        model,
-        command: typeof options.command === "string" && options.command.trim() ? options.command.trim() : undefined,
-        dataHome,
-        env: process.env,
-      });
+      if (options.args.length > 0) {
+        throw new Error("内置预设的参数由程序自动生成，不接受自定义 args；如需自定义请选择 custom 预设。");
+      }
+    }
+    const built = await presets.buildPresetConfig(preset, {
+      mode: options.mode,
+      model,
+      command: typeof options.command === "string" && options.command.trim() ? options.command.trim() : undefined,
+      dataHome: targetDataHome,
+      env: process.env,
+    });
+    return {
+      config: { ...built.config, modePreference },
+      files: built.files,
+    };
+  }
+
+  async function configure(input) {
+    const options = input && typeof input === "object" ? input : {};
+    await mkdir(dataHome, { recursive: true });
+    const built = await buildCandidateConfig(options, dataHome);
+    if (built.cancelled) return { configured: false };
+    const config = built.config;
+    if (config.preset === "custom") {
+      if (!(await notifyConfirm(config.command, config.argv))) return { configured: false };
+    } else {
       for (const file of built.files) await writeFile(file.path, file.content, "utf8");
-      config = built.config;
     }
 
     const temporary = `${settings}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(temporary, JSON.stringify(config, null, 2), "utf8");
     await rename(temporary, settings);
-    // 配置/模型改变后旧连接不再可信：释放所有空闲 ACP 连接。
+    // 配置/模型改变后旧连接不再可信：释放所有空闲长连接。
     configVersion += 1;
     disposePool();
+    const cached = getCachedCapabilities(config.preset, config.mode, config.model);
     return {
       configured: true,
       mode: config.mode,
@@ -773,6 +1406,11 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       label: config.label,
       command: config.command,
       model: config.model || "",
+      capabilities: cached.capabilities,
+      reasoningEffort: cached.reasoningEffort,
+      ...(cached.models ? { models: cached.models } : {}),
+      ...(cached.modelDetails ? { modelDetails: cached.modelDetails } : {}),
+      ...(cached.quota ? { quota: cached.quota } : {}),
     };
   }
 
@@ -793,6 +1431,7 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       typeof config.label === "string" && config.label
         ? config.label
         : presets.LABELS[config.preset] || config.preset || presets.LABELS.custom;
+    const cached = getCachedCapabilities(config.preset, config.mode, config.model);
     return {
       configured: true,
       mode: config.mode,
@@ -801,6 +1440,11 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       command: config.command,
       model: typeof config.model === "string" ? config.model : "",
       available: await fileExists(config.command),
+      capabilities: cached.capabilities,
+      reasoningEffort: cached.reasoningEffort,
+      ...(cached.models ? { models: cached.models } : {}),
+      ...(cached.modelDetails ? { modelDetails: cached.modelDetails } : {}),
+      ...(cached.quota ? { quota: cached.quota } : {}),
     };
   }
 
@@ -812,7 +1456,8 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     const onEvent = typeof options.onEvent === "function" ? options.onEvent : null;
     const emit = (event) => safeEmit(onEvent, event);
     const reasoningEffort = typeof options.reasoningEffort === "string" ? options.reasoningEffort.trim().toLowerCase() : "";
-    const config = await current();
+    const ephemeral = Boolean(options.ephemeralConfig);
+    const config = ephemeral ? options.ephemeralConfig : await current();
     if (!config || typeof config.command !== "string" || !config.command) {
       throw new Error("请先配置本机 Agent 内核。");
     }
@@ -832,59 +1477,179 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     }
     await mkdir(workArea, { recursive: true });
 
-    let mode = config.mode === "acp" ? "acp" : "cli";
+    const effectiveModel = resolveEffectiveModel(config.model, options.model);
+    let mode = config.mode === "acp" ? "acp" : config.mode === "app-server" ? "app-server" : "cli";
     let argv = Array.isArray(config.argv) ? config.argv.filter((arg) => typeof arg === "string") : [];
     let extraEnv = config.env && typeof config.env === "object" ? { ...config.env } : {};
-    const hasPromptPlaceholder = argv.some((arg) => arg.includes("{prompt}"));
-    const commandIsShim = /\.(cmd|bat)$/i.test(config.command);
-    const argLimit = commandIsShim ? MAX_CMD_PROMPT_ARG_CHARS : MAX_PROMPT_ARG_CHARS;
+    let tempPatchDir = null;
 
-    // 提示词只能通过命令行参数传入的内核（如 Antigravity --print=），超长时自动切到 ACP。
-    if (mode === "cli" && hasPromptPlaceholder && prompt.length > argLimit) {
-      const canFallback = presets.PRIORITY.includes(config.preset) && presets.MODES[config.preset]?.includes("acp");
-      if (!canFallback) {
-        throw new Error(
-          `提示词过长（${prompt.length} 字符），当前内核只支持通过命令行参数传入提示词。请改用 ACP 模式或选择支持 stdin 的内核。`,
-        );
-      }
-      const built = await presets.buildPresetConfig(config.preset, {
-        mode: "acp",
-        model: config.model,
-        dataHome,
-        env: process.env,
-      });
-      await mkdir(dataHome, { recursive: true });
-      for (const file of built.files) await writeFile(file.path, file.content, "utf8");
-      mode = "acp";
-      argv = built.config.argv;
-      extraEnv = { ...extraEnv, ...(built.config.env || {}) };
-    }
-
-    const effectiveConfig = { ...config, argv, mode };
-    if (typeof config.model === "string" && config.model) {
-      argv = argv.map((arg) => arg.replaceAll("{model}", config.model));
-    }
-
-    let promptInArg = false;
-    if (mode === "cli") {
-      argv = argv.map((arg) => {
-        if (arg.includes("{prompt}")) {
-          promptInArg = true;
-          return arg.replaceAll("{prompt}", prompt);
+    try {
+      // 如果调用方通过 runOptions.model 临时覆盖模型，CLI 模式下按需重建 argv（DSH 补丁写入临时目录）。
+      if (
+        mode === "cli" &&
+        effectiveModel &&
+        effectiveModel !== (config.model || "") &&
+        presets.PRIORITY.includes(config.preset)
+      ) {
+        if (config.preset === "dsh") {
+          tempPatchDir = await mkdtemp(join(tmpdir(), "yanzhou-dsh-override-"));
         }
-        return arg;
-      });
-    }
-    const runConfig = { ...effectiveConfig, argv };
+        const rebuilt = await presets.buildPresetConfig(config.preset, {
+          mode: "cli",
+          model: effectiveModel,
+          command: config.command,
+          dataHome: tempPatchDir || dataHome,
+          env: process.env,
+        });
+        for (const file of rebuilt.files) await writeFile(file.path, file.content, "utf8");
+        argv = rebuilt.config.argv;
+        extraEnv = { ...extraEnv, ...(rebuilt.config.env || {}) };
+      }
 
-    if (mode === "acp") {
-      return runAcpDetailed({ config: runConfig, prompt, options, signal, timeoutMs, maxOutputBytes, emit, reasoningEffort, startedAt, workArea, extraEnv, poolKey: poolKey(runConfig, extraEnv), acquireIdleConnection, releaseConnection });
+      const hasPromptPlaceholder = argv.some((arg) => arg.includes("{prompt}"));
+      const commandIsShim = /\.(cmd|bat)$/i.test(config.command);
+      const argLimit = commandIsShim ? MAX_CMD_PROMPT_ARG_CHARS : MAX_PROMPT_ARG_CHARS;
+
+      // 提示词只能通过命令行参数传入的内核（如 Antigravity --print=），超长时自动切到 ACP。
+      if (mode === "cli" && hasPromptPlaceholder && prompt.length > argLimit) {
+        const canFallback = presets.PRIORITY.includes(config.preset) && presets.MODES[config.preset]?.includes("acp");
+        if (!canFallback) {
+          throw new Error(
+            `提示词过长（${prompt.length} 字符），当前内核只支持通过命令行参数传入提示词。请改用 ACP 模式或选择支持 stdin 的内核。`,
+          );
+        }
+        const built = await presets.buildPresetConfig(config.preset, {
+          mode: "acp",
+          model: effectiveModel,
+          dataHome,
+          env: process.env,
+        });
+        await mkdir(dataHome, { recursive: true });
+        for (const file of built.files) await writeFile(file.path, file.content, "utf8");
+        mode = "acp";
+        argv = built.config.argv;
+        extraEnv = { ...extraEnv, ...(built.config.env || {}) };
+      }
+
+      if (effectiveModel) {
+        argv = argv.map((arg) => arg.replaceAll("{model}", effectiveModel));
+      }
+
+      let promptInArg = false;
+      if (mode === "cli") {
+        argv = argv.map((arg) => {
+          if (arg.includes("{prompt}")) {
+            promptInArg = true;
+            return arg.replaceAll("{prompt}", prompt);
+          }
+          return arg;
+        });
+      }
+      const runConfig = { ...config, argv, mode, model: effectiveModel };
+      const key = await poolKey(runConfig, extraEnv);
+      const prevPreset = activePreset;
+      const prevMode = activeMode;
+      activePreset = runConfig.preset || "custom";
+      activeMode = mode;
+
+      try {
+        if (mode === "app-server" && runConfig.preset === "codex") {
+          try {
+            const result = await runCodexAppServerDetailed({
+              config: runConfig,
+              prompt,
+              signal,
+              timeoutMs,
+              maxOutputBytes,
+              emit,
+              reasoningEffort,
+              startedAt,
+              workArea,
+              extraEnv,
+              poolKey: key,
+              ephemeral,
+            });
+            recordLatency(result);
+            return result;
+          } catch (error) {
+            const allowFallback = Boolean(options.allowFallback || config.modePreference === "auto");
+            if (allowFallback && isUnsupportedAppServerError(error) && !(signal?.aborted)) {
+              const fallbackBuilt = await presets.buildPresetConfig("codex", {
+                mode: "cli",
+                model: effectiveModel,
+                command: config.command,
+                dataHome,
+                env: process.env,
+              });
+              activeMode = "cli";
+              const fallbackResult = await runCliDetailed({
+                config: fallbackBuilt.config,
+                prompt,
+                signal,
+                timeoutMs,
+                maxOutputBytes,
+                emit,
+                reasoningEffort,
+                startedAt,
+                workArea,
+                extraEnv: { ...extraEnv, ...(fallbackBuilt.config.env || {}) },
+                promptInArg: false,
+                childSet,
+              });
+              recordLatency(fallbackResult);
+              return fallbackResult;
+            }
+            throw error;
+          }
+        }
+        if (mode === "acp") {
+          const result = await runAcpDetailed({
+            config: runConfig,
+            prompt,
+            signal,
+            timeoutMs,
+            maxOutputBytes,
+            emit,
+            reasoningEffort,
+            startedAt,
+            workArea,
+            extraEnv,
+            poolKey: key,
+            ephemeral,
+          });
+          recordLatency(result);
+          return result;
+        }
+        const result = await runCliDetailed({
+          config: runConfig,
+          prompt,
+          signal,
+          timeoutMs,
+          maxOutputBytes,
+          emit,
+          reasoningEffort,
+          startedAt,
+          workArea,
+          extraEnv,
+          promptInArg,
+          childSet,
+        });
+        recordLatency(result);
+        return result;
+      } finally {
+        activePreset = prevPreset;
+        activeMode = prevMode;
+      }
+    } finally {
+      if (tempPatchDir) {
+        await rm(tempPatchDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
-    return runCliDetailed({ config: runConfig, prompt, options, signal, timeoutMs, maxOutputBytes, emit, startedAt, workArea, extraEnv, promptInArg, childSet });
   }
 
   async function runCliDetailed(ctx) {
-    const { config, prompt, signal, timeoutMs, maxOutputBytes, emit, startedAt, workArea, extraEnv, promptInArg, childSet } = ctx;
+    const { config, prompt, signal, timeoutMs, maxOutputBytes, emit, reasoningEffort, startedAt, workArea, extraEnv, promptInArg, childSet } = ctx;
+    const spawnStarted = Date.now();
     const spawnSpec = buildSpawn(config.command, config.argv);
     const child = spawn(spawnSpec.file, spawnSpec.args, {
       cwd: workArea,
@@ -894,18 +1659,21 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       env: { ...process.env, ...extraEnv },
       windowsVerbatimArguments: Boolean(spawnSpec.windowsVerbatimArguments),
     });
+    const spawnMs = Date.now() - spawnStarted;
     emit({ type: "phase", phase: "initializing_kernel", label: "内核进程已启动" });
 
     return new Promise((resolve, reject) => {
       let done = false;
       let timer = null;
       let volume = 0;
-      let stdout = "";
+      const stdoutChunks = [];
+      let stdoutChars = 0;
       let stderr = "";
       let lineBuffer = "";
       let streamedText = false;
       let firstEventAt = null;
       let firstTextAt = null;
+      let submitMs = 0;
       const preset = config.preset;
 
       const onAbort = () => finish(new Error(CANCEL_MESSAGE));
@@ -921,6 +1689,7 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
         if (timer) clearTimeout(timer);
         if (signal) signal.removeEventListener("abort", onAbort);
         childSet.delete(child);
+        activeConnections.delete(child);
         terminate(child);
         if (error) reject(error);
         else resolve(value);
@@ -935,17 +1704,19 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
         if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) return;
         const event = parsed.value;
         if (event.type === "step_start") {
+          if (firstEventAt === null) firstEventAt = Date.now();
           emit({ type: "phase", phase: "waiting_model", label: "等待模型" });
           return;
         }
         if (event.type === "text" && event.part && typeof event.part === "object" && event.part.type === "text" && typeof event.part.text === "string" && preset !== "dsh") {
-          if (firstTextAt === null) firstTextAt = Date.now();
-          if (firstEventAt === null) firstEventAt = Date.now();
+          const now = Date.now();
+          if (firstTextAt === null) firstTextAt = now;
+          if (firstEventAt === null) firstEventAt = now;
           streamedText = true;
           emit({ type: "text_delta", text: event.part.text });
           return;
         }
-        if (event.type === "item.completed" && event.item && event.item.type === "agent_message" && typeof event.item.text === "string") {
+        if (event.type === "item.completed" && event.item && (event.item.type === "agent_message" || event.item.type === "agentMessage") && typeof event.item.text === "string") {
           if (firstEventAt === null) firstEventAt = Date.now();
           emit({ type: "phase", phase: "generating", label: preset === "codex" ? "Codex 输出消息（消息级）" : "正在生成" });
           return;
@@ -957,6 +1728,7 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       }
 
       childSet.add(child);
+      activeConnections.add(child);
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk) => {
@@ -965,7 +1737,16 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
           finish(new Error("本机 Agent 输出过大。"));
           return;
         }
-        stdout = clampText(stdout + chunk);
+        if (stdoutChars < MAX_OUTPUT_CHARS) {
+          const remaining = MAX_OUTPUT_CHARS - stdoutChars;
+          if (chunk.length <= remaining) {
+            stdoutChunks.push(chunk);
+            stdoutChars += chunk.length;
+          } else {
+            stdoutChunks.push(chunk.slice(0, remaining));
+            stdoutChars = MAX_OUTPUT_CHARS;
+          }
+        }
         lineBuffer += chunk;
         if (lineBuffer.length > MAX_LINE_CHARS) {
           lineBuffer = "";
@@ -1007,6 +1788,7 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
           finish(new Error(`本机 Agent 已退出（${code ?? closeSignal ?? "中止"}）。${detail ? ` ${detail}` : "请检查登录状态和命令参数。"}`));
           return;
         }
+        const stdout = stdoutChunks.join("");
         let result;
         try {
           result = extractCliResult(stdout);
@@ -1014,24 +1796,38 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
           finish(error instanceof Error ? error : new Error(String(error)));
           return;
         }
-        if (!result.content || !result.content.trim()) {
+        const resolvedStopReason = result.stopReason || "end_turn";
+        if (resolvedStopReason !== "cancelled" && (!result.content || !result.content.trim())) {
           finish(new Error("本机 Agent 未返回正文。请检查它的输出模式和登录状态。"));
           return;
         }
         const completedAt = Date.now();
-        emit({ type: "phase", phase: "completed", label: "内核输出完成" });
+        const reasoningInfo = {
+          ...(reasoningEffort ? { requested: reasoningEffort } : {}),
+          supported: false,
+          options: [],
+        };
+        const capabilities = presets.staticCapabilities(preset || "custom", "cli");
+        emit({ type: "phase", phase: "completed", label: resolvedStopReason === "cancelled" ? "内核已取消" : "内核输出完成" });
         finish(null, {
           ...result,
           content: result.content.trim(),
-          stopReason: result.stopReason || "end_turn",
-          truncated: Boolean(result.truncated || result.stopReason === "max_tokens"),
+          stopReason: resolvedStopReason,
+          truncated: Boolean(result.truncated || resolvedStopReason === "max_tokens"),
           streamed: streamedText,
           kernel: preset || "custom",
+          mode: "cli",
           model: config.model || "",
+          capabilities,
+          reasoning: reasoningInfo,
           timing: {
             startedAt,
-            firstEventAt: firstEventAt ?? completedAt,
-            firstTextAt: firstTextAt ?? completedAt,
+            spawnMs,
+            initMs: null,
+            sessionNewMs: null,
+            submitMs,
+            firstEventAt,
+            firstTextAt,
             completedAt,
             durationMs: completedAt - startedAt,
           },
@@ -1039,9 +1835,11 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       });
 
       emit({ type: "phase", phase: "waiting_model", label: "等待模型" });
+      const submitStart = Date.now();
       try {
         if (promptInArg) child.stdin.end();
         else child.stdin.end(prompt);
+        submitMs = Date.now() - submitStart;
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)));
       }
@@ -1049,30 +1847,26 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
   }
 
   async function runAcpDetailed(ctx) {
-    const { config, prompt, signal, timeoutMs, maxOutputBytes, emit, reasoningEffort, startedAt, workArea, extraEnv, poolKey: key, acquireIdleConnection, releaseConnection } = ctx;
-    const pooled = acquireIdleConnection(key);
+    const { config, prompt, signal, timeoutMs, maxOutputBytes, emit, reasoningEffort, startedAt, workArea, extraEnv, poolKey: key, ephemeral } = ctx;
+    const preset = config.preset || "custom";
+    const pooled = ephemeral ? null : acquireIdleConnection(key);
     const createdNew = pooled === null;
+    const spawnStarted = Date.now();
     const connection = pooled ?? createAcpConnection({
       config,
       cwd: workArea,
       extraEnv,
-      onGone: (conn) => {
-        const entries = acpPool.get(key);
-        if (entries) {
-          const index = entries.findIndex((entry) => entry.connection === conn);
-          if (index >= 0) {
-            if (entries[index].timer) clearTimeout(entries[index].timer);
-            entries.splice(index, 1);
-            if (!entries.length) acpPool.delete(key);
-          }
-        }
-      },
+      onGone: (conn) => removeConnectionFromPool(key, conn),
     });
+    const spawnMs = createdNew ? Date.now() - spawnStarted : 0;
+    activeConnections.add(connection);
     emit({ type: "phase", phase: "initializing_kernel", label: createdNew ? "正在启动内核进程" : "复用已预热内核连接" });
 
     return new Promise((resolve, reject) => {
       let done = false;
-      let timer = null;
+      let idleTimer = null;
+      let totalTimer = null;
+      let pendingCancelGrace = null;
       let volume = 0;
       let acpText = "";
       let acpSessionId = null;
@@ -1081,8 +1875,12 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       let sawDelta = false;
       let firstEventAt = null;
       let firstTextAt = null;
-      let promptInFlight = false;
-      let promptSettled = false;
+      let initMs = 0;
+      let sessionNewMs = 0;
+      let submitMs = 0;
+      let reasoningInfo = null;
+      let selectedModel = config.model || "";
+      const maxTotalMs = Math.max(timeoutMs * 2, timeoutMs);
 
       const useConnection = (target) => {
         if (target) {
@@ -1095,48 +1893,54 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       };
 
       const onAbort = () => {
-        if (acpSessionId) {
-          try {
-            connection.notify("session/cancel", { sessionId: acpSessionId });
-          } catch {
-            /* 忽略。 */
-          }
+        if (!acpSessionId) {
+          // 会话尚未创建，立即中止并销毁连接，不等待 1.5s 礼貌窗口。
+          finish(new Error(CANCEL_MESSAGE), true);
+          return;
+        }
+        try {
+          connection.notify("session/cancel", { sessionId: acpSessionId });
+        } catch {
+          /* 忽略。 */
         }
         // 给内核一个短暂的礼貌取消窗口；未返回则销毁连接（下次自动重建）。
-        const grace = setTimeout(() => finish(new Error(CANCEL_MESSAGE), true), ACP_CANCEL_GRACE_MS);
-        grace.unref?.();
-        pendingCancelGrace = grace;
+        pendingCancelGrace = setTimeout(() => finish(new Error(CANCEL_MESSAGE), true), ACP_CANCEL_GRACE_MS);
+        pendingCancelGrace.unref?.();
       };
-      let pendingCancelGrace = null;
 
       if (signal) signal.addEventListener("abort", onAbort, { once: true });
-      const armTimer = () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(
-          () => finish(new Error(`本机 Agent 超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）。检查登录、权限或额度后再试。`), true),
+
+      const armIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(
+          () => finish(new Error(`本机 Agent 空闲超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）。检查登录、权限或额度后再试。`), true),
           timeoutMs,
         );
+        idleTimer.unref?.();
       };
-      armTimer();
+      armIdleTimer();
+      totalTimer = setTimeout(
+        () => finish(new Error(`本机 Agent 总超时（${Math.max(1, Math.round(maxTotalMs / 1000))} 秒）。检查登录、权限或额度后再试。`), true),
+        maxTotalMs,
+      );
+      totalTimer.unref?.();
 
       function handleUpdate(update) {
-        armTimer();
+        armIdleTimer();
         if (firstEventAt === null) firstEventAt = Date.now();
         const kind = update?.sessionUpdate;
         if (kind === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
-          acpText += update.content.text;
-          if (acpText.length > MAX_OUTPUT_CHARS) {
+          const text = update.content.text;
+          const chunkBytes = Buffer.byteLength(text, "utf8");
+          if (volume + chunkBytes > maxOutputBytes || acpText.length + text.length > MAX_OUTPUT_CHARS) {
             finish(new Error("本机 Agent 输出过大。"), true);
             return;
           }
+          volume += chunkBytes;
+          acpText += text;
           if (firstTextAt === null) firstTextAt = Date.now();
           sawDelta = true;
-          if (volume > maxOutputBytes) {
-            finish(new Error("本机 Agent 输出过大。"), true);
-            return;
-          }
-          volume += Buffer.byteLength(update.content.text, "utf8");
-          emit({ type: "text_delta", text: update.content.text });
+          emit({ type: "text_delta", text });
           return;
         }
         if (kind === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
@@ -1158,45 +1962,53 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
         }
       }
 
+      function buildTiming() {
+        const completedAt = Date.now();
+        return {
+          startedAt,
+          spawnMs,
+          initMs,
+          sessionNewMs,
+          submitMs,
+          firstEventAt,
+          firstTextAt,
+          completedAt,
+          durationMs: completedAt - startedAt,
+        };
+      }
+
       function finish(error, disposeConnection = false, output = null) {
         if (done) return;
         done = true;
-        if (timer) clearTimeout(timer);
+        if (idleTimer) clearTimeout(idleTimer);
+        if (totalTimer) clearTimeout(totalTimer);
         if (pendingCancelGrace) clearTimeout(pendingCancelGrace);
         if (signal) signal.removeEventListener("abort", onAbort);
+        activeConnections.delete(connection);
         try {
           connection.setActive(null);
         } catch {
           /* 忽略。 */
         }
-        if (disposeConnection) connection.dispose();
-        else if (!error) releaseConnection(key, connection);
-        else connection.dispose();
+        if (disposeConnection || ephemeral) connection.dispose();
+        else releaseConnection(key, connection);
         if (error) reject(error instanceof Error ? error : new Error(String(error)));
         else resolve(output ?? {
           content: acpText.trim(),
           stopReason: stopReason || "end_turn",
           truncated,
           streamed: sawDelta,
-          kernel: config.preset || "custom",
-          model: config.model || "",
+          kernel: preset,
+          mode: "acp",
+          model: selectedModel,
+          capabilities: getCachedCapabilities(preset, "acp", selectedModel).capabilities,
           ...(reasoningInfo ? { reasoning: reasoningInfo } : {}),
-          timing: {
-            startedAt,
-            firstEventAt: firstEventAt ?? Date.now(),
-            firstTextAt: firstTextAt ?? Date.now(),
-            completedAt: Date.now(),
-            durationMs: Date.now() - startedAt,
-          },
+          timing: buildTiming(),
         });
       }
 
-      let reasoningInfo = null;
-
-      async function applyConfigOption(session, configId, wanted, matcher) {
-        const configOptions = Array.isArray(session.configOptions) ? session.configOptions : [];
-        const option = configOptions.find((item) => item && (item.id === configId || matcher?.(item)));
-        if (!option) return { supported: false };
+      async function applyConfigOption(option, configId, wanted) {
+        if (!option) return { supported: false, options: [] };
         const choices = flattenModelChoices(option);
         const values = choices.map((choice) => choice.value);
         if (configId === "model") {
@@ -1205,55 +2017,141 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
             const available = choices.map((choice) => modelChoiceLabel(choice)).join("、") || "（无）";
             throw new Error(`本机 Agent 不支持模型“${wanted}”。可用模型：${available}`);
           }
-          if (match.value !== option.currentValue) {
-            await connection.request("session/set_config_option", { sessionId: acpSessionId, configId: option.id, value: match.value });
+          if (match.value === option.currentValue) {
+            return { supported: true, applied: match.value, options: values };
           }
-          return { supported: true, applied: match.value, options: values };
+          const response = await connection.request("session/set_config_option", {
+            sessionId: acpSessionId,
+            configId: option.id,
+            value: match.value,
+          });
+          const confirmed = readConfirmedConfigValue(response, option.id);
+          if (confirmed !== undefined && confirmed !== match.value) {
+            return { supported: true, applied: confirmed, options: values, error: "not_applied" };
+          }
+          return {
+            supported: true,
+            applied: confirmed,
+            options: values,
+            ...(confirmed === undefined ? { error: "unconfirmed" } : {}),
+          };
         }
         // 思考强度：只有会话真实声明该选项并且值在可选列表中才发送，绝不猜测参数。
         const target = choices.find((choice) =>
           choice.value.toLowerCase() === wanted
           || choice.name.toLowerCase() === wanted
           || modelChoiceLabel(choice).toLowerCase() === wanted);
-        if (!target) return { supported: true, applied: undefined, options: values, error: "unsupported_value" };
-        if (target.value !== option.currentValue) {
-          await connection.request("session/set_config_option", { sessionId: acpSessionId, configId: option.id, value: target.value });
+        if (!target) {
+          return { supported: true, applied: undefined, options: values, error: "unsupported_value" };
         }
-        return { supported: true, applied: target.value, options: values };
+        if (target.value === option.currentValue) {
+          return { supported: true, applied: target.value, options: values };
+        }
+        const response = await connection.request("session/set_config_option", {
+          sessionId: acpSessionId,
+          configId: option.id,
+          value: target.value,
+        });
+        const confirmed = readConfirmedConfigValue(response, option.id);
+        if (confirmed !== undefined && confirmed !== target.value) {
+          return { supported: true, applied: confirmed, options: values, error: "not_applied" };
+        }
+        return {
+          supported: true,
+          applied: confirmed,
+          options: values,
+          ...(confirmed === undefined ? { error: "unconfirmed" } : {}),
+        };
       }
 
       (async () => {
         try {
+          const initStarted = Date.now();
           await connection.initialize();
+          initMs = createdNew ? Date.now() - initStarted : 0;
+          if (signal?.aborted) throw new Error(CANCEL_MESSAGE);
           emit({ type: "phase", phase: "session_ready", label: "协议就绪，创建会话" });
+          const sessionStarted = Date.now();
           const session = await connection.request("session/new", { cwd: workArea, mcpServers: [] });
+          sessionNewMs = Date.now() - sessionStarted;
           if (!session || typeof session.sessionId !== "string" || !session.sessionId) {
             throw new Error("本机 Agent 未返回 ACP 会话 ID。");
           }
           acpSessionId = session.sessionId;
           useConnection(connection);
-          if (typeof config.model === "string" && config.model.trim() && config.model !== "auto") {
-            await applyConfigOption(session, "model", config.model.trim());
+
+          // B-01 修复：无论是否请求了思考强度，都读取并缓存 session.configOptions。
+          const summary = extractAcpConfigSummary(session);
+          if (summary.currentModel && !selectedModel) selectedModel = summary.currentModel;
+          updateCapabilityCache(preset, "acp", selectedModel, {
+            models: summary.models.length > 0 ? summary.models : undefined,
+            modelDetails: summary.modelDetails.length > 0 ? summary.modelDetails : undefined,
+            reasoningEffort: summary.reasoningEffort,
+            capabilities: {
+              supportsStreaming: true,
+              supportsSessionReuse: true,
+              supportsCancellation: true,
+              supportsModelSelection: Boolean(summary.modelOption),
+              supportsReasoningEffort: Boolean(summary.reasoningOption),
+              streamingMode: "delta",
+              sessionReuseMode: "process",
+            },
+          });
+
+          if (selectedModel && summary.modelOption) {
+            const appliedModel = await applyConfigOption(summary.modelOption, "model", selectedModel);
+            if (appliedModel.applied) {
+              selectedModel = modelChoiceLabel({ value: appliedModel.applied, name: appliedModel.applied, group: "" });
+            }
           }
+
           if (reasoningEffort && reasoningEffort !== "auto" && reasoningEffort !== "default") {
+            const appliedReasoning = await applyConfigOption(summary.reasoningOption, "reasoning_effort", reasoningEffort);
             reasoningInfo = {
               requested: reasoningEffort,
-              ...(await applyConfigOption(session, "reasoning_effort", reasoningEffort, (item) =>
-                typeof item.id === "string" && /reason|effort|thought/i.test(item.id))),
+              ...appliedReasoning,
+            };
+          } else {
+            reasoningInfo = {
+              ...(reasoningEffort ? { requested: reasoningEffort } : {}),
+              supported: summary.reasoningEffort.supported,
+              ...(summary.reasoningEffort.default ? { applied: summary.reasoningEffort.default } : {}),
+              options: summary.reasoningEffort.options,
             };
           }
+
           if (signal?.aborted) throw new Error(CANCEL_MESSAGE);
           emit({ type: "phase", phase: "waiting_model", label: "请求已发送，等待模型" });
-          promptInFlight = true;
-          const result = await connection.request("session/prompt", {
+          const submitStarted = Date.now();
+          const promptPromise = connection.request("session/prompt", {
             sessionId: acpSessionId,
             prompt: [{ type: "text", text: prompt }],
           });
-          promptInFlight = false;
-          promptSettled = true;
+          submitMs = Date.now() - submitStarted;
+          const result = await promptPromise;
           const rawStop = result?.stopReason;
           stopReason = normalizeStopReason(rawStop) || "end_turn";
-          if (stopReason === "cancelled") throw new Error("本机 Agent 已取消。");
+          const usage = normalizeUsage(result?.usage);
+          const capabilities = getCachedCapabilities(preset, "acp", selectedModel).capabilities;
+
+          if (stopReason === "cancelled") {
+            emit({ type: "phase", phase: "completed", label: "内核已取消" });
+            finish(null, false, {
+              content: acpText.trim(),
+              stopReason: "cancelled",
+              truncated: false,
+              ...(usage ? { usage } : {}),
+              kernelSessionId: acpSessionId,
+              kernel: preset,
+              mode: "acp",
+              model: selectedModel,
+              capabilities,
+              streamed: sawDelta,
+              reasoning: reasoningInfo,
+              timing: buildTiming(),
+            });
+            return;
+          }
           if (stopReason === "max_tokens") {
             truncated = true;
           } else if (rawStop && stopReason !== "end_turn") {
@@ -1262,27 +2160,380 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
           if (!acpText.trim()) {
             throw new Error("本机 Agent 未返回正文。请检查它的输出模式和登录状态。");
           }
-          const usage = normalizeUsage(result?.usage);
-          const output = {
+          emit({ type: "phase", phase: "completed", label: "内核输出完成" });
+          finish(null, false, {
             content: acpText.trim(),
             stopReason,
             truncated,
             ...(usage ? { usage } : {}),
             kernelSessionId: acpSessionId,
-            startedAt,
-          };
-          emit({ type: "phase", phase: "completed", label: "内核输出完成" });
-          finish(null, false, {
-            ...output,
+            kernel: preset,
+            mode: "acp",
+            model: selectedModel,
+            capabilities,
             streamed: sawDelta,
-            ...(reasoningInfo ? { reasoning: reasoningInfo } : {}),
-            timing: {
-              startedAt,
-              firstEventAt: firstEventAt ?? Date.now(),
-              firstTextAt: firstTextAt ?? Date.now(),
-              completedAt: Date.now(),
-              durationMs: Date.now() - startedAt,
+            reasoning: reasoningInfo,
+            timing: buildTiming(),
+          });
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)), true);
+        }
+      })();
+    });
+  }
+
+  async function runCodexAppServerDetailed(ctx) {
+    const { config, prompt, signal, timeoutMs, maxOutputBytes, emit, reasoningEffort, startedAt, workArea, extraEnv, poolKey: key, ephemeral } = ctx;
+    const pooled = ephemeral ? null : acquireIdleConnection(key);
+    const createdNew = pooled === null;
+    const spawnStarted = Date.now();
+    const connection = pooled ?? createCodexAppServerConnection({
+      config,
+      cwd: workArea,
+      extraEnv,
+      onGone: (conn) => removeConnectionFromPool(key, conn),
+      onRateLimits: (quota) => {
+        codexQuotaCache = quota;
+        updateCapabilityCache("codex", "app-server", config.model || "", { quota });
+      },
+    });
+    const spawnMs = createdNew ? Date.now() - spawnStarted : 0;
+    activeConnections.add(connection);
+    emit({ type: "phase", phase: "initializing_kernel", label: createdNew ? "正在启动 Codex app-server" : "复用 Codex app-server 长连接" });
+
+    return new Promise((resolve, reject) => {
+      let done = false;
+      let idleTimer = null;
+      let totalTimer = null;
+      let pendingCancelGrace = null;
+      let volume = 0;
+      let deltaText = "";
+      const completedMessages = [];
+      let sawDelta = false;
+      let threadId = null;
+      let turnId = null;
+      let latestUsage;
+      let contextWindow;
+      let firstEventAt = null;
+      let firstTextAt = null;
+      let initMs = 0;
+      let sessionNewMs = 0;
+      let submitMs = 0;
+      let reasoningInfo = null;
+      let selectedModel = config.model || "";
+      let resolveTurn = null;
+      let rejectTurn = null;
+      const maxTotalMs = Math.max(timeoutMs * 2, timeoutMs);
+
+      function buildTiming() {
+        const completedAt = Date.now();
+        return {
+          startedAt,
+          spawnMs,
+          initMs,
+          sessionNewMs,
+          submitMs,
+          firstEventAt,
+          firstTextAt,
+          completedAt,
+          durationMs: completedAt - startedAt,
+        };
+      }
+
+      const armIdleTimer = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(
+          () => finish(new Error(`Codex app-server 空闲超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）。`), true),
+          timeoutMs,
+        );
+        idleTimer.unref?.();
+      };
+      armIdleTimer();
+      totalTimer = setTimeout(
+        () => finish(new Error(`Codex app-server 总超时（${Math.max(1, Math.round(maxTotalMs / 1000))} 秒）。`), true),
+        maxTotalMs,
+      );
+      totalTimer.unref?.();
+
+      const onAbort = () => {
+        if (!threadId || !turnId) {
+          finish(new Error(CANCEL_MESSAGE), true);
+          return;
+        }
+        try {
+          connection.request("turn/interrupt", { threadId, turnId }, 5_000).catch(() => {});
+        } catch {
+          /* 忽略。 */
+        }
+        pendingCancelGrace = setTimeout(() => finish(new Error(CANCEL_MESSAGE), true), ACP_CANCEL_GRACE_MS);
+        pendingCancelGrace.unref?.();
+      };
+
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+
+      function handleNotification(method, params) {
+        if (threadId && params.threadId && params.threadId !== threadId) return;
+        if (turnId && params.turnId && params.turnId !== turnId) return;
+        armIdleTimer();
+
+        if (method === "item/agentMessage/delta" && typeof params.delta === "string") {
+          const text = params.delta;
+          const chunkBytes = Buffer.byteLength(text, "utf8");
+          if (volume + chunkBytes > maxOutputBytes || deltaText.length + text.length > MAX_OUTPUT_CHARS) {
+            finish(new Error("本机 Agent 输出过大。"), true);
+            return;
+          }
+          const now = Date.now();
+          if (firstEventAt === null) firstEventAt = now;
+          if (firstTextAt === null) firstTextAt = now;
+          volume += chunkBytes;
+          deltaText += text;
+          sawDelta = true;
+          emit({ type: "text_delta", text });
+          return;
+        }
+        if (method === "item/reasoning/summaryTextDelta" && typeof params.delta === "string") {
+          if (firstEventAt === null) firstEventAt = Date.now();
+          emit({ type: "thinking_delta", text: params.delta });
+          return;
+        }
+        if (method === "item/completed" && params.item && typeof params.item === "object") {
+          const item = params.item;
+          if ((item.type === "agentMessage" || item.type === "agent_message") && typeof item.text === "string") {
+            if (firstEventAt === null) firstEventAt = Date.now();
+            completedMessages.push({
+              text: item.text,
+              phase: typeof item.phase === "string" ? item.phase : "",
+            });
+          }
+          return;
+        }
+        if (method === "thread/tokenUsage/updated" && params.tokenUsage && typeof params.tokenUsage === "object") {
+          const usagePayload = params.tokenUsage.total || params.tokenUsage.last;
+          const parsedUsage = normalizeUsage(usagePayload);
+          if (parsedUsage) latestUsage = parsedUsage;
+          if (typeof params.tokenUsage.modelContextWindow === "number" && Number.isFinite(params.tokenUsage.modelContextWindow)) {
+            contextWindow = params.tokenUsage.modelContextWindow;
+          }
+          return;
+        }
+        if (method === "turn/started") {
+          if (firstEventAt === null) firstEventAt = Date.now();
+          emit({ type: "phase", phase: "generating", label: "Codex 正在生成" });
+          return;
+        }
+        if (method === "turn/completed" && params.turn && typeof params.turn === "object") {
+          resolveTurn?.(params.turn);
+        }
+      }
+
+      function finish(error, disposeConnection = false, output = null) {
+        if (done) return;
+        done = true;
+        if (idleTimer) clearTimeout(idleTimer);
+        if (totalTimer) clearTimeout(totalTimer);
+        if (pendingCancelGrace) clearTimeout(pendingCancelGrace);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        activeConnections.delete(connection);
+        try {
+          connection.setActive(null);
+        } catch {
+          /* 忽略。 */
+        }
+        if (disposeConnection || ephemeral) connection.dispose();
+        else releaseConnection(key, connection);
+        if (error) reject(error instanceof Error ? error : new Error(String(error)));
+        else resolve(output);
+      }
+
+      connection.setActive({
+        onNotification: handleNotification,
+        onGone: (error) => {
+          const err = error instanceof Error ? error : new Error(String(error));
+          if (rejectTurn) rejectTurn(err);
+          finish(err, true);
+        },
+      });
+
+      (async () => {
+        try {
+          const initStarted = Date.now();
+          await connection.initialize();
+          initMs = createdNew ? Date.now() - initStarted : 0;
+          if (signal?.aborted) throw new Error(CANCEL_MESSAGE);
+
+          const models = await connection.listModels().catch(() => []);
+          const quota = await connection.readRateLimits().catch(() => connection.rateLimits);
+          const matchedModel = selectedModel
+            ? models.find((m) => m.id === selectedModel || m.model === selectedModel || m.id.toLowerCase() === selectedModel.toLowerCase())
+            : models.find((m) => m.isDefault) || models[0];
+          if (!selectedModel && matchedModel?.id) selectedModel = matchedModel.id;
+          const supportedEfforts = matchedModel?.supportedReasoningEfforts ?? [];
+          const defaultEffort = matchedModel?.defaultReasoningEffort ?? undefined;
+
+          updateCapabilityCache("codex", "app-server", selectedModel, {
+            models: models.length > 0 ? models.map((m) => m.id) : undefined,
+            modelDetails: models.length > 0 ? models : undefined,
+            reasoningEffort: {
+              supported: supportedEfforts.length > 0,
+              options: supportedEfforts,
+              ...(defaultEffort ? { default: defaultEffort } : {}),
+              note: supportedEfforts.length > 0
+                ? "由 Codex app-server model/list 声明"
+                : "模型未声明可选思考强度",
             },
+            ...(quota ? { quota } : {}),
+            capabilities: {
+              supportsStreaming: true,
+              supportsUsage: true,
+              supportsQuota: true,
+              supportsReasoningEffort: supportedEfforts.length > 0,
+              supportsSessionReuse: true,
+              supportsCancellation: true,
+              supportsModelSelection: models.length > 0,
+              supportsContextUsage: true,
+              streamingMode: "delta",
+              sessionReuseMode: "process",
+            },
+          });
+
+          let appliedEffortParam;
+          if (reasoningEffort && reasoningEffort !== "auto" && reasoningEffort !== "default") {
+            const match = supportedEfforts.find((item) => item.toLowerCase() === reasoningEffort);
+            if (match) {
+              appliedEffortParam = match;
+              reasoningInfo = {
+                requested: reasoningEffort,
+                supported: true,
+                applied: match,
+                options: supportedEfforts,
+              };
+            } else {
+              reasoningInfo = {
+                requested: reasoningEffort,
+                supported: supportedEfforts.length > 0,
+                applied: undefined,
+                options: supportedEfforts,
+                error: supportedEfforts.length > 0 ? "unsupported_value" : "unsupported",
+              };
+            }
+          } else {
+            reasoningInfo = {
+              ...(reasoningEffort ? { requested: reasoningEffort } : {}),
+              supported: supportedEfforts.length > 0,
+              ...(defaultEffort ? { applied: defaultEffort } : {}),
+              options: supportedEfforts,
+            };
+          }
+
+          if (signal?.aborted) throw new Error(CANCEL_MESSAGE);
+          emit({ type: "phase", phase: "session_ready", label: "创建 Codex 临时会话" });
+          const threadStarted = Date.now();
+          const threadRes = await connection.request("thread/start", {
+            cwd: workArea,
+            ephemeral: true,
+            sandbox: "read-only",
+            approvalPolicy: "never",
+            ...(selectedModel ? { model: selectedModel } : {}),
+          }, 30_000);
+          sessionNewMs = Date.now() - threadStarted;
+          threadId = threadRes?.thread?.id;
+          if (typeof threadId !== "string" || !threadId) {
+            throw new Error("Codex app-server 未返回 thread.id。");
+          }
+
+          const turnDone = new Promise((res, rej) => {
+            resolveTurn = res;
+            rejectTurn = rej;
+          });
+
+          if (signal?.aborted) throw new Error(CANCEL_MESSAGE);
+          emit({ type: "phase", phase: "waiting_model", label: "请求已发送，等待 Codex" });
+          const submitStarted = Date.now();
+          const turnRes = await connection.request("turn/start", {
+            threadId,
+            input: [{ type: "text", text: prompt }],
+            ...(selectedModel ? { model: selectedModel } : {}),
+            ...(appliedEffortParam ? { effort: appliedEffortParam } : {}),
+          }, 30_000);
+          submitMs = Date.now() - submitStarted;
+          turnId = turnRes?.turn?.id ?? null;
+
+          const turn = await turnDone;
+          const status = typeof turn?.status === "string" ? turn.status : "completed";
+          let content = deltaText;
+          if (!sawDelta && completedMessages.length > 0) {
+            const finals = completedMessages.filter((message) => message.phase === "final_answer");
+            content = (finals.length > 0 ? finals[finals.length - 1] : completedMessages[completedMessages.length - 1]).text;
+          }
+          content = content.trim();
+          const latestQuota = connection.rateLimits || codexQuotaCache;
+          const capabilities = getCachedCapabilities("codex", "app-server", selectedModel).capabilities;
+
+          if (status === "interrupted") {
+            emit({ type: "phase", phase: "completed", label: "Codex 已取消" });
+            finish(null, false, {
+              content,
+              stopReason: "cancelled",
+              truncated: false,
+              ...(latestUsage ? { usage: latestUsage } : {}),
+              ...(contextWindow ? { contextWindow } : {}),
+              ...(latestQuota ? { quota: latestQuota } : {}),
+              kernelSessionId: threadId,
+              kernel: "codex",
+              mode: "app-server",
+              model: selectedModel,
+              capabilities,
+              streamed: sawDelta,
+              reasoning: reasoningInfo,
+              timing: buildTiming(),
+            });
+            return;
+          }
+          if (status === "failed") {
+            const errMsg = errorDetailOf(turn?.error) || "未知错误";
+            const errInfo = String(turn?.error?.codexErrorInfo || "").toLowerCase();
+            if (errInfo.includes("max_tokens") || errInfo.includes("output_limit")) {
+              emit({ type: "phase", phase: "completed", label: "Codex 输出达到上限" });
+              finish(null, false, {
+                content,
+                stopReason: "max_tokens",
+                truncated: true,
+                ...(latestUsage ? { usage: latestUsage } : {}),
+                ...(contextWindow ? { contextWindow } : {}),
+                ...(latestQuota ? { quota: latestQuota } : {}),
+                kernelSessionId: threadId,
+                kernel: "codex",
+                mode: "app-server",
+                model: selectedModel,
+                capabilities,
+                streamed: sawDelta,
+                reasoning: reasoningInfo,
+                timing: buildTiming(),
+              });
+              return;
+            }
+            throw new Error(`Codex app-server 运行失败：${errMsg}`);
+          }
+          if (!content) {
+            throw new Error("Codex app-server 未返回正文。请检查登录状态和模型选择。");
+          }
+          emit({ type: "phase", phase: "completed", label: "Codex 输出完成" });
+          finish(null, false, {
+            content,
+            stopReason: "end_turn",
+            truncated: false,
+            ...(latestUsage ? { usage: latestUsage } : {}),
+            ...(contextWindow ? { contextWindow } : {}),
+            ...(latestQuota ? { quota: latestQuota } : {}),
+            kernelSessionId: threadId,
+            kernel: "codex",
+            mode: "app-server",
+            model: selectedModel,
+            capabilities,
+            streamed: sawDelta,
+            reasoning: reasoningInfo,
+            timing: buildTiming(),
           });
         } catch (error) {
           finish(error instanceof Error ? error : new Error(String(error)), true);
@@ -1292,23 +2543,185 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
   }
 
   function run(prompt, runOptions) {
-    return runDetailed(prompt, runOptions).then((result) => result.content);
+    return runDetailed(prompt, runOptions).then((result) => {
+      if (result?.stopReason === "cancelled") throw new Error(CANCEL_MESSAGE);
+      return result.content;
+    });
+  }
+
+  async function probeCapabilities(input) {
+    const options = input && typeof input === "object" ? input : {};
+    let tempDir = null;
+    try {
+      let config;
+      let isEphemeral = false;
+      if (options.preset) {
+        tempDir = await mkdtemp(join(tmpdir(), "yanzhou-local-agent-probe-"));
+        const built = await buildCandidateConfig({ ...options, allowChoose: false }, tempDir);
+        if (built.cancelled) return { ok: false, error: "未选择可用的本机 Agent 内核。" };
+        for (const file of built.files) await writeFile(file.path, file.content, "utf8");
+        config = built.config;
+        isEphemeral = true;
+      } else {
+        config = await current();
+      }
+      if (!config || typeof config.command !== "string" || !config.command) {
+        return { ok: false, error: "请先配置本机 Agent 内核。" };
+      }
+      if (!(await fileExists(config.command))) {
+        return { ok: false, error: `找不到本机 Agent 程序：${config.command}` };
+      }
+      const preset = config.preset || "custom";
+      const mode = config.mode === "acp" ? "acp" : config.mode === "app-server" ? "app-server" : "cli";
+      const effectiveModel = resolveEffectiveModel(config.model, options.model);
+      if (mode === "cli") {
+        const cached = getCachedCapabilities(preset, mode, effectiveModel);
+        return {
+          ok: true,
+          preset,
+          mode,
+          model: effectiveModel,
+          capabilities: presets.staticCapabilities(preset, mode),
+          reasoningEffort: cached.reasoningEffort,
+          ...(cached.models ? { models: cached.models } : {}),
+        };
+      }
+      await mkdir(workArea, { recursive: true });
+      const extraEnv = config.env && typeof config.env === "object" ? { ...config.env } : {};
+      const key = await poolKey({ ...config, mode }, extraEnv);
+      const pooled = isEphemeral ? null : acquireIdleConnection(key);
+      const createdNew = pooled === null;
+      const conn = pooled ?? (mode === "app-server"
+        ? createCodexAppServerConnection({
+            config: { ...config, mode },
+            cwd: workArea,
+            extraEnv,
+            onGone: (c) => removeConnectionFromPool(key, c),
+            onRateLimits: (quota) => {
+              codexQuotaCache = quota;
+              updateCapabilityCache("codex", "app-server", effectiveModel, { quota });
+            },
+          })
+        : createAcpConnection({
+            config: { ...config, mode },
+            cwd: workArea,
+            extraEnv,
+            onGone: (c) => removeConnectionFromPool(key, c),
+          }));
+
+      activeConnections.add(conn);
+      let ok = false;
+      try {
+        await conn.initialize();
+        if (mode === "app-server") {
+          const models = await conn.listModels().catch(() => []);
+          const quota = await conn.readRateLimits().catch(() => conn.rateLimits);
+          const matchedModel = effectiveModel
+            ? models.find((m) => m.id === effectiveModel || m.model === effectiveModel || m.id.toLowerCase() === effectiveModel.toLowerCase())
+            : models.find((m) => m.isDefault) || models[0];
+          const targetModel = effectiveModel || matchedModel?.id || "";
+          const supportedEfforts = matchedModel?.supportedReasoningEfforts ?? [];
+          const defaultEffort = matchedModel?.defaultReasoningEffort ?? undefined;
+          updateCapabilityCache("codex", "app-server", targetModel, {
+            models: models.length > 0 ? models.map((m) => m.id) : undefined,
+            modelDetails: models.length > 0 ? models : undefined,
+            reasoningEffort: {
+              supported: supportedEfforts.length > 0,
+              options: supportedEfforts,
+              ...(defaultEffort ? { default: defaultEffort } : {}),
+              note: supportedEfforts.length > 0 ? "由 Codex app-server model/list 声明" : "模型未声明可选思考强度",
+            },
+            ...(quota ? { quota } : {}),
+            capabilities: {
+              supportsStreaming: true,
+              supportsUsage: true,
+              supportsQuota: true,
+              supportsReasoningEffort: supportedEfforts.length > 0,
+              supportsSessionReuse: true,
+              supportsCancellation: true,
+              supportsModelSelection: models.length > 0,
+              supportsContextUsage: true,
+              streamingMode: "delta",
+              sessionReuseMode: "process",
+            },
+          });
+          ok = true;
+          const cached = getCachedCapabilities("codex", "app-server", targetModel);
+          return {
+            ok: true,
+            preset: "codex",
+            mode: "app-server",
+            model: targetModel,
+            capabilities: cached.capabilities,
+            models: cached.models || [],
+            modelDetails: cached.modelDetails || [],
+            reasoningEffort: cached.reasoningEffort,
+            ...(cached.quota ? { quota: cached.quota } : {}),
+            reusedConnection: !createdNew,
+          };
+        }
+        const session = await conn.request("session/new", { cwd: workArea, mcpServers: [] }, 30_000);
+        if (!session || typeof session.sessionId !== "string" || !session.sessionId) {
+          throw new Error("本机 Agent 未返回 ACP 会话 ID。");
+        }
+        const summary = extractAcpConfigSummary(session);
+        const targetModel = effectiveModel || summary.currentModel || "";
+        updateCapabilityCache(preset, "acp", targetModel, {
+          models: summary.models.length > 0 ? summary.models : undefined,
+          modelDetails: summary.modelDetails.length > 0 ? summary.modelDetails : undefined,
+          reasoningEffort: summary.reasoningEffort,
+          capabilities: {
+            supportsStreaming: true,
+            supportsSessionReuse: true,
+            supportsCancellation: true,
+            supportsModelSelection: Boolean(summary.modelOption),
+            supportsReasoningEffort: Boolean(summary.reasoningOption),
+            streamingMode: "delta",
+            sessionReuseMode: "process",
+          },
+        });
+        ok = true;
+        const cached = getCachedCapabilities(preset, "acp", targetModel);
+        return {
+          ok: true,
+          preset,
+          mode: "acp",
+          model: targetModel,
+          capabilities: cached.capabilities,
+          models: cached.models || [],
+          modelDetails: cached.modelDetails || [],
+          reasoningEffort: cached.reasoningEffort,
+          reusedConnection: !createdNew,
+        };
+      } finally {
+        activeConnections.delete(conn);
+        if (!ok || isEphemeral) conn.dispose();
+        else releaseConnection(key, conn);
+      }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   async function test(input) {
+    let tempDir = null;
     try {
       const options = input && typeof input === "object" ? input : {};
-      if (options.preset && String(options.preset).toLowerCase() !== "custom") {
-        const result = await configure({
-          preset: options.preset,
-          mode: options.mode,
-          model: options.model,
-          command: options.command,
-          args: options.args,
-        });
-        if (!result?.configured) return { ok: false, error: "未选择可用的本机 Agent 内核。" };
+      let config;
+      let isEphemeral = false;
+      if (options.preset) {
+        // 绝不覆写 local-agent.json 或销毁现有连接池：使用临时目录构建候选配置。
+        tempDir = await mkdtemp(join(tmpdir(), "yanzhou-local-agent-test-"));
+        const built = await buildCandidateConfig({ ...options, allowChoose: false }, tempDir);
+        if (built.cancelled) return { ok: false, error: "未选择可用的本机 Agent 内核。" };
+        for (const file of built.files) await writeFile(file.path, file.content, "utf8");
+        config = built.config;
+        isEphemeral = true;
+      } else {
+        config = await current();
       }
-      const config = await current();
       if (!config) return { ok: false, error: "请先配置本机 Agent 内核。" };
       const timeoutMs =
         Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
@@ -1316,27 +2729,102 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
           : PROBE_TIMEOUT_MS;
       const prompt = typeof options.prompt === "string" && options.prompt.trim() ? options.prompt : PROBE_PROMPT;
       const started = Date.now();
-      const result = await runDetailed(prompt, { timeoutMs, signal: options.signal });
+      const result = await runDetailed(prompt, {
+        timeoutMs,
+        signal: options.signal,
+        model: options.model,
+        reasoningEffort: options.reasoningEffort,
+        ...(isEphemeral ? { ephemeralConfig: config } : {}),
+        allowFallback: !options.mode && config.preset === "codex",
+      });
       return {
         ok: true,
         text: result.content.slice(0, 500),
         ms: Date.now() - started,
-        preset: config.preset,
+        preset: result.kernel || config.preset,
+        mode: result.mode || config.mode,
         label: config.label,
+        model: result.model || config.model || "",
         stopReason: result.stopReason,
         truncated: result.truncated,
+        ...(result.capabilities ? { capabilities: result.capabilities } : {}),
+        ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+        ...(result.quota ? { quota: result.quota } : {}),
         ...(result.timing ? { timing: result.timing } : {}),
       };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
   async function discover() {
-    return { kernels: await presets.discoverKernels(process.env) };
+    const kernels = await presets.discoverKernels(process.env);
+    return {
+      kernels: kernels.map((kernel) => {
+        const cacheEntry = capabilityCache.get(modeCacheKey(kernel.id, kernel.recommendedMode));
+        if (!cacheEntry) return kernel;
+        return {
+          ...kernel,
+          capabilities: cacheEntry.capabilities,
+          ...(cacheEntry.models ? { models: cacheEntry.models } : {}),
+          ...(cacheEntry.modelDetails ? { modelDetails: cacheEntry.modelDetails } : {}),
+          ...(cacheEntry.reasoningEffort ? { reasoningEffort: cacheEntry.reasoningEffort } : {}),
+          ...(kernel.id === "codex" && (cacheEntry.quota || codexQuotaCache)
+            ? { quota: cacheEntry.quota || codexQuotaCache }
+            : {}),
+        };
+      }),
+    };
   }
 
-  return { discover, configure, status, run, runDetailed, test, probe: test, dispose: disposePool, getPoolSize: () => [...acpPool.values()].reduce((sum, entries) => sum + entries.length, 0) };
+  function getQuota() {
+    if (codexQuotaCache) return codexQuotaCache;
+    return { supported: false, source: "static", updatedAt: null };
+  }
+
+  function getPoolSize() {
+    return [...acpPool.values()].reduce((sum, entries) => sum + entries.length, 0);
+  }
+
+  function getDiagnostics() {
+    const pidSet = new Set();
+    for (const entries of acpPool.values()) {
+      for (const entry of entries) {
+        if (entry.connection?.alive && typeof entry.connection.pid === "number") {
+          pidSet.add(entry.connection.pid);
+        }
+      }
+    }
+    for (const item of activeConnections) {
+      if (typeof item?.pid === "number") pidSet.add(item.pid);
+    }
+    return {
+      poolSize: getPoolSize(),
+      activeChildren: activeConnections.size,
+      pids: [...pidSet],
+      activePreset,
+      activeMode,
+      lastTiming,
+      recentLatencies: recentLatencies.slice(),
+    };
+  }
+
+  return {
+    discover,
+    configure,
+    status,
+    run,
+    runDetailed,
+    test,
+    probe: test,
+    probeCapabilities,
+    getQuota,
+    getDiagnostics,
+    dispose: disposePool,
+    getPoolSize,
+  };
 }
 
-module.exports = { createLocalAgent, extractCliText, extractCliResult };
+module.exports = { createLocalAgent, extractCliText, extractCliResult, normalizeCodexRateLimits };

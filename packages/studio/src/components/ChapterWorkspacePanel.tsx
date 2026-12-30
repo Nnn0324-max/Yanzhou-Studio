@@ -9,7 +9,14 @@ import {
   Trash2,
 } from "lucide-react";
 import type { TFunction } from "../hooks/use-i18n";
-import { fetchJson, useApi } from "../hooks/use-api";
+import {
+  deriveInvalidationPaths,
+  fetchJson,
+  invalidateApiPaths,
+  postApi,
+  putApi,
+  useApi,
+} from "../hooks/use-api";
 
 interface ChapterVersion {
   readonly id: string;
@@ -49,7 +56,8 @@ export function ChapterWorkspacePanel({
   readonly onChapterChanged: () => void;
   readonly onChapterDeleted: () => void;
 }) {
-  const path = `/books/${bookId}/chapters/${chapterNumber}/workspace`;
+  const encodedBookId = encodeURIComponent(bookId);
+  const path = `/books/${encodedBookId}/chapters/${chapterNumber}/workspace`;
   const { data, loading, error, refetch } = useApi<ChapterWorkspace>(path);
   const [brief, setBrief] = useState("");
   const [busy, setBusy] = useState<BusyAction>(null);
@@ -76,31 +84,19 @@ export function ChapterWorkspacePanel({
   };
 
   const saveBrief = () => runAction("save", async () => {
-    await fetchJson(`${path}/brief`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ brief }),
-    });
-    await refetch();
+    await putApi(`${path}/brief`, { brief });
+    await refetch({ force: true });
     setNotice(t("reader.saved"));
   });
 
   const rewrite = () => runAction("rewrite", async () => {
-    await fetchJson(`/books/${bookId}/rewrite/${chapterNumber}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ brief }),
-    });
-    await Promise.all([refetch(), Promise.resolve(onChapterChanged())]);
+    await postApi(`/books/${encodedBookId}/rewrite/${chapterNumber}`, { brief });
+    await Promise.all([refetch({ force: true }), Promise.resolve(onChapterChanged())]);
     setNotice(t("reader.rewriteComplete"));
   });
 
   const drawInspiration = () => runAction("inspiration", async () => {
-    const result = await fetchJson<InspirationResult>(`${path}/inspiration`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ brief }),
-    });
+    const result = await postApi<InspirationResult>(`${path}/inspiration`, { brief });
     setInspiration(result.card);
   });
 
@@ -108,7 +104,7 @@ export function ChapterWorkspacePanel({
     setActionError("");
     try {
       const result = await fetchJson<VersionContent>(
-        `/books/${bookId}/chapters/${chapterNumber}/versions/${versionId}`,
+        `/books/${encodedBookId}/chapters/${chapterNumber}/versions/${encodeURIComponent(versionId)}`,
       );
       setVersionPreview({ id: versionId, content: result.content });
     } catch (cause) {
@@ -119,12 +115,11 @@ export function ChapterWorkspacePanel({
   const restoreVersion = (versionId: string) => {
     if (!window.confirm(t("reader.restoreConfirm"))) return;
     void runAction("restore", async () => {
-      await fetchJson(
-        `/books/${bookId}/chapters/${chapterNumber}/versions/${versionId}/restore`,
-        { method: "POST" },
+      await postApi(
+        `/books/${encodedBookId}/chapters/${chapterNumber}/versions/${encodeURIComponent(versionId)}/restore`,
       );
       setVersionPreview(null);
-      await Promise.all([refetch(), Promise.resolve(onChapterChanged())]);
+      await Promise.all([refetch({ force: true }), Promise.resolve(onChapterChanged())]);
       setNotice(t("reader.restoreComplete"));
     });
   };
@@ -132,7 +127,9 @@ export function ChapterWorkspacePanel({
   const deleteChapter = () => {
     if (!window.confirm(t("reader.deleteChapterConfirm"))) return;
     void runAction("delete", async () => {
-      await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, { method: "DELETE" });
+      const targetPath = `/books/${encodedBookId}/chapters/${chapterNumber}`;
+      await fetchJson(targetPath, { method: "DELETE" });
+      invalidateApiPaths(deriveInvalidationPaths(targetPath));
       onChapterDeleted();
     });
   };

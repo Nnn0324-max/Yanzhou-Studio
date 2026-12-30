@@ -68,7 +68,11 @@ export class PolisherAgent extends BaseAgent {
     return {
       polishedContent,
       changed: polishedContent !== input.chapterContent,
-      tokenUsage: response.usage,
+      tokenUsage: {
+        promptTokens: response.usage.promptTokens ?? 0,
+        completionTokens: response.usage.completionTokens ?? 0,
+        totalTokens: response.usage.totalTokens ?? ((response.usage.promptTokens ?? 0) + (response.usage.completionTokens ?? 0)),
+      },
     };
   }
 }

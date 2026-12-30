@@ -13,12 +13,15 @@ export const LOCAL_AGENT_BASE_URL = "http://127.0.0.1:9/v1";
 /** pi-ai 模型对象上的标记，guardedPiStream 据此分流。 */
 export const LOCAL_AGENT_PI_BASE_URL = "local-agent://current";
 
+export type UsageSource = "kernel" | "estimated" | "actual" | "unknown";
+
 export interface LocalAgentUsage {
   readonly promptTokens?: number;
   readonly completionTokens?: number;
+  readonly reasoningOutputTokens?: number;
   readonly totalTokens?: number;
-  /** kernel = 内核真实回传；estimated = 工作台按文本估算。 */
-  readonly source?: "kernel" | "estimated";
+  /** kernel = 内核真实回传；estimated = 工作台按文本估算；actual = 平台 API 回传；unknown = 未知。 */
+  readonly source?: UsageSource;
 }
 
 export type LocalAgentStopReason = "end_turn" | "max_tokens" | "cancelled" | "error" | (string & {});
@@ -28,6 +31,82 @@ export type LocalAgentEvent =
   | { readonly type: "thinking_delta"; readonly text: string }
   | { readonly type: "phase"; readonly phase: string; readonly label?: string }
   | { readonly type: "tool"; readonly id?: string; readonly name: string; readonly status: string };
+
+export interface LocalAgentCapabilities {
+  readonly supportsStreaming: boolean;
+  readonly supportsUsage: boolean;
+  readonly supportsQuota: boolean;
+  readonly supportsReasoningEffort: boolean;
+  readonly supportsSessionReuse: boolean;
+  readonly supportsCancellation: boolean;
+  readonly supportsModelSelection: boolean;
+  readonly supportsContextUsage: boolean;
+  readonly streamingMode: "delta" | "message" | "final";
+  readonly sessionReuseMode: "none" | "process" | "thread";
+  readonly source: "static" | "kernel";
+}
+
+export interface LocalAgentQuotaWindow {
+  readonly usedPercent: number | null;
+  readonly windowDurationMins: number | null;
+  readonly resetsAt: string | number | null;
+}
+
+export interface LocalAgentQuota {
+  readonly supported: boolean;
+  readonly source: "static" | "kernel";
+  readonly planType?: string | null;
+  readonly ordinaryUsageAllowed?: boolean | null;
+  readonly spendControlReached?: boolean | null;
+  readonly rateLimitReachedType?: string | null;
+  readonly primary?: LocalAgentQuotaWindow | null;
+  readonly secondary?: LocalAgentQuotaWindow | null;
+  readonly credits?: {
+    readonly hasCredits: boolean | null;
+    readonly unlimited: boolean | null;
+    readonly balance: string | number | null;
+  } | null;
+  readonly updatedAt: number | null;
+}
+
+export interface LocalAgentTiming {
+  readonly startedAt: number;
+  readonly spawnMs?: number | null;
+  readonly initMs?: number | null;
+  readonly sessionNewMs?: number | null;
+  readonly submitMs?: number | null;
+  readonly firstEventAt: number | null;
+  readonly firstTextAt: number | null;
+  readonly completedAt: number;
+  readonly durationMs: number;
+}
+
+export interface LocalAgentReasoningInfo {
+  readonly requested?: string;
+  readonly supported: boolean;
+  readonly applied?: string;
+  readonly options?: ReadonlyArray<string>;
+  readonly error?: string;
+}
+
+export interface LocalAgentMeta {
+  readonly stopReason?: string;
+  readonly truncated?: boolean;
+  readonly usageSource?: UsageSource;
+  readonly rawUsage?: LocalAgentUsage;
+  readonly kernelSessionId?: string;
+  readonly kernel?: string;
+  readonly mode?: string;
+  readonly model?: string;
+  readonly reasoning?: LocalAgentReasoningInfo;
+  readonly timing?: LocalAgentTiming;
+  readonly streamed?: boolean;
+  readonly firstEventAt?: number | null;
+  readonly firstTextAt?: number | null;
+  readonly contextWindow?: number;
+  readonly quota?: LocalAgentQuota;
+  readonly capabilities?: LocalAgentCapabilities;
+}
 
 export interface LocalAgentRunInput {
   readonly prompt: string;
@@ -39,29 +118,32 @@ export interface LocalAgentRunInput {
   readonly onEvent?: (event: LocalAgentEvent) => void;
 }
 
+export type LocalAgentRunOptions = LocalAgentRunInput;
+
 export interface LocalAgentRunOutput {
   readonly content: string;
   readonly usage?: LocalAgentUsage;
   readonly stopReason?: LocalAgentStopReason;
   readonly truncated?: boolean;
   readonly kernelSessionId?: string;
+  readonly kernel?: string;
+  readonly mode?: string;
+  readonly model?: string;
   readonly cost?: { readonly amount: number; readonly currency: string };
   readonly streamed?: boolean;
-  readonly reasoning?: {
-    readonly requested?: string;
-    readonly supported: boolean;
-    readonly applied?: string;
-    readonly options?: ReadonlyArray<string>;
-    readonly error?: string;
-  };
-  readonly timing?: {
-    readonly startedAt: number;
-    readonly firstEventAt: number;
-    readonly firstTextAt: number;
-    readonly completedAt: number;
-    readonly durationMs: number;
-  };
+  readonly contextWindow?: number;
+  readonly quota?: LocalAgentQuota;
+  readonly capabilities?: LocalAgentCapabilities;
+  readonly reasoning?: LocalAgentReasoningInfo;
+  readonly requestedReasoningEffort?: string;
+  readonly appliedReasoningEffort?: string;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly firstEventAt?: number | null;
+  readonly firstTextAt?: number | null;
+  readonly timing?: LocalAgentTiming;
 }
+
+export type LocalAgentRunResult = LocalAgentRunOutput;
 
 export type LocalAgentRunner = (input: LocalAgentRunInput) => Promise<LocalAgentRunOutput>;
 
@@ -80,6 +162,7 @@ export function isLocalAgentService(service: unknown): boolean {
 }
 
 function estimateTokens(text: string): number {
+  if (!text) return 0;
   let count = 0;
   for (const char of text) {
     count += char.codePointAt(0)! > 0xff ? 1 : 0.28;
@@ -125,15 +208,21 @@ function tryParseObject(raw: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * 仅接受整条消息为 JSON 对象/数组，或整条消息仅为单个独立 ```json 代码块；
+ * 避免自然语言回复中引用内联 JSON（如 `比如 {"tool":...}`）被误劫持为真实工具调用。
+ */
 function collectJsonCandidates(content: string): string[] {
-  const candidates: string[] = [content];
-  const fenced = content.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi);
-  for (const match of fenced) {
-    if (match[1]) candidates.push(match[1]);
+  const trimmed = content.trim();
+  if (!trimmed) return [];
+  const candidates: string[] = [];
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    candidates.push(trimmed);
   }
-  const first = content.indexOf("{");
-  const last = content.lastIndexOf("}");
-  if (first >= 0 && last > first) candidates.push(content.slice(first, last + 1));
+  const standaloneFence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  if (standaloneFence?.[1]) {
+    candidates.push(standaloneFence[1]);
+  }
   return candidates;
 }
 
@@ -170,7 +259,7 @@ function normalizeToolCall(
 /**
  * 从本机 Agent 的文本输出里解析工具调用。支持：
  * {"tool":"name","arguments":{...}}、{"name":...}、{"tool_call":{...}}、
- * {"tool_calls":[...]} 以及 OpenAI 的 function 包装；也接受 ```json 围栏。
+ * {"tool_calls":[...]} 以及 OpenAI 的 function 包装；也接受独立的 ```json 围栏。
  */
 export function parseLocalAgentToolCall(
   content: string,

@@ -1,12 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { useApi } from "../hooks/use-api";
-import { useRunStatusStore, RUN_PHASE_LABEL, type RunPhaseKey } from "../store/run-status";
+import { useRunStatusStore, RUN_PHASE_LABEL, type RunPhaseKey, type RunQuotaSnapshot } from "../store/run-status";
 import { useReasoningEffortStore, REASONING_EFFORT_LABELS } from "../hooks/use-reasoning-effort";
+
+export interface ModelStatusCapabilities {
+  readonly streaming?: string;
+  readonly streamingMode?: string;
+  readonly sessionReuseMode?: string;
+  readonly source?: string;
+  readonly supportsStreaming?: boolean;
+  readonly supportsUsage?: boolean;
+  readonly supportsQuota?: boolean;
+  readonly supportsReasoningEffort?: boolean;
+  readonly supportsSessionReuse?: boolean;
+  readonly supportsCancel?: boolean;
+  readonly supportsModelSelection?: boolean;
+  readonly supportsContextWindow?: boolean;
+  readonly contextWindow?: number;
+  readonly reasoningEffort?: { readonly supported: boolean; readonly options?: ReadonlyArray<string>; readonly default?: string; readonly note?: string };
+  readonly usage?: string;
+  readonly quota?: string;
+}
 
 export interface ModelStatusPayload {
   readonly service: string;
   readonly model: string;
   readonly isLocalAgent: boolean;
+  readonly activeMode?: string;
+  readonly version?: string;
   readonly kernel: {
     readonly id?: string;
     readonly label?: string;
@@ -14,22 +35,123 @@ export interface ModelStatusPayload {
     readonly available?: boolean;
     readonly configured?: boolean;
     readonly model?: string;
+    readonly version?: string;
   } | null;
-  readonly capabilities: {
-    readonly streaming?: string;
-    readonly reasoningEffort?: { readonly supported: boolean; readonly options?: ReadonlyArray<string>; readonly note?: string };
-    readonly usage?: string;
-    readonly quota?: string;
+  readonly capabilities: ModelStatusCapabilities;
+  readonly reasoningOptions?: ReadonlyArray<string>;
+  readonly reasoningDefault?: string;
+  readonly models?: ReadonlyArray<string>;
+  readonly contextWindow?: number;
+  readonly quota?: RunQuotaSnapshot;
+  readonly lastTiming?: {
+    readonly startedAt?: number;
+    readonly firstEventAt?: number;
+    readonly firstTextAt?: number;
+    readonly completedAt?: number;
+    readonly durationMs?: number;
   };
-  readonly quota?: { readonly supported: boolean; readonly reason?: string; readonly remaining?: number; readonly unit?: string; readonly resetsAt?: string; readonly updatedAt?: string };
   readonly checkedAt: number;
 }
 
 export function formatElapsed(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const safe = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  const seconds = Math.floor(safe / 1000);
   const minutes = Math.floor(seconds / 60);
   const rest = seconds % 60;
-  return minutes > 0 ? `${minutes}m ${String(rest).padStart(2, "0")}s` : `${rest}.${Math.floor((Math.max(0, ms) % 1000) / 100)}s`;
+  return minutes > 0
+    ? `${minutes}m ${String(rest).padStart(2, "0")}s`
+    : `${rest}.${Math.floor((safe % 1000) / 100)}s`;
+}
+
+export function formatKernelDisplay(
+  kernelId?: string | null,
+  kernelLabel?: string | null,
+  mode?: string | null,
+  service?: string | null,
+): string {
+  const rawLabel = kernelLabel?.trim();
+  const id = kernelId?.trim().toLowerCase();
+  const modeText = mode?.trim();
+  let name = rawLabel || "";
+  if (!name || name === "local-agent") {
+    if (id === "codex") name = "Codex";
+    else if (id === "dsh") name = "DeepSeek Harness (DSH)";
+    else if (id === "opencode") name = "OpenCode";
+    else if (id === "antigravity") name = "Antigravity";
+    else if (id === "claude") name = "Claude Code";
+    else if (id === "gemini") name = "Gemini CLI";
+    else if (id === "custom") name = "自定义本机内核";
+    else if (service && service !== "local-agent") name = service;
+    else name = "本机 Agent 内核";
+  }
+  return modeText ? `${name} · ${modeText}` : name;
+}
+
+function formatWindowLabel(minutes?: number): string {
+  if (!minutes || !Number.isFinite(minutes)) return "";
+  if (minutes >= 1440 && minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function formatQuotaWindow(
+  win: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number } | undefined,
+  fallbackLabel: string,
+): { text: string; resetTip?: string } | null {
+  if (!win) return null;
+  const used = typeof win.usedPercent === "number"
+    ? Math.round(win.usedPercent)
+    : typeof win.remainingPercent === "number"
+      ? Math.max(0, Math.min(100, Math.round(100 - win.remainingPercent)))
+      : null;
+  if (used === null) return null;
+  const label = formatWindowLabel(win.windowMinutes) || fallbackLabel;
+  let resetTip: string | undefined;
+  if (win.resetsAt !== undefined && win.resetsAt !== null && win.resetsAt !== "") {
+    const dt = typeof win.resetsAt === "number"
+      ? new Date(win.resetsAt < 1e12 ? win.resetsAt * 1000 : win.resetsAt)
+      : new Date(win.resetsAt);
+    resetTip = Number.isNaN(dt.getTime()) ? String(win.resetsAt) : dt.toLocaleString();
+  }
+  return { text: `${label} 已用 ${used}%`, resetTip };
+}
+
+function formatQuotaSummary(quota?: RunQuotaSnapshot | null): { text: string; tooltip?: string; plan?: string } {
+  if (!quota || !quota.supported) {
+    return { text: quota?.reason?.trim() || "内核未提供" };
+  }
+  if (quota.primary || quota.secondary) {
+    const p = formatQuotaWindow(quota.primary, "主窗口");
+    const s = formatQuotaWindow(quota.secondary, "次窗口");
+    const parts = [p?.text, s?.text].filter(Boolean) as string[];
+    const tips = [
+      p?.resetTip ? `${formatWindowLabel(quota.primary?.windowMinutes) || "主窗口"} 重置：${p.resetTip}` : "",
+      s?.resetTip ? `${formatWindowLabel(quota.secondary?.windowMinutes) || "次窗口"} 重置：${s.resetTip}` : "",
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      return {
+        text: parts.join(" · "),
+        ...(tips.length > 0 ? { tooltip: tips.join(" | ") } : {}),
+        ...(quota.plan ? { plan: quota.plan } : {}),
+      };
+    }
+  }
+  if (quota.remaining !== undefined) {
+    return {
+      text: `${quota.remaining}${quota.unit ? ` ${quota.unit}` : ""}${quota.resetsAt ? `（重置 ${quota.resetsAt}）` : ""}`,
+      ...(quota.plan ? { plan: quota.plan } : {}),
+    };
+  }
+  return { text: quota.reason?.trim() || "内核未提供" };
+}
+
+function formatEffortLabel(value: string, defaultHint?: string): string {
+  if (value === "auto") {
+    return defaultHint && defaultHint !== "auto"
+      ? `自动（内核默认：${REASONING_EFFORT_LABELS[defaultHint]?.zh ?? defaultHint}）`
+      : "自动（内核默认）";
+  }
+  return REASONING_EFFORT_LABELS[value]?.zh ?? value;
 }
 
 const TERMINAL_PHASES = new Set<RunPhaseKey>(["idle", "completed", "cancelled", "error"]);
@@ -40,6 +162,7 @@ export function ModelStatusBar({
   model,
   sseConnected,
   showReasoningSelector = true,
+  compact = false,
   className = "",
 }: {
   readonly sessionId?: string | null;
@@ -47,6 +170,7 @@ export function ModelStatusBar({
   readonly model: string | null;
   readonly sseConnected?: boolean;
   readonly showReasoningSelector?: boolean;
+  readonly compact?: boolean;
   readonly className?: string;
 }) {
   const run = useRunStatusStore((state) => (sessionId ? state.runs[sessionId] : undefined));
@@ -54,7 +178,7 @@ export function ModelStatusBar({
   const setReasoningValue = useReasoningEffortStore((state) => state.setValue);
   const query = new URLSearchParams();
   if (service) query.set("service", service);
-  if (model) query.set("model", model);
+  if (model && model !== "auto") query.set("model", model);
   const { data: status, error: statusError } = useApi<ModelStatusPayload>(
     `/model-status${query.toString() ? `?${query.toString()}` : ""}`,
   );
@@ -72,89 +196,150 @@ export function ModelStatusBar({
     ? (sseConnected === false ? "等待重连" : "就绪")
     : (run?.label || RUN_PHASE_LABEL[phase].zh);
   const elapsedMs = run
-    ? (run.meta?.completedAt ?? (active ? now : run.updatedAt)) - run.startedAt
-    : null;
-  const firstTextMs = run?.meta?.firstTextAt ? run.meta.firstTextAt - run.startedAt : null;
+    ? Math.max(0, (run.meta?.completedAt ?? (active ? now : run.updatedAt)) - run.startedAt)
+    : (status?.lastTiming?.durationMs !== undefined ? Math.max(0, status.lastTiming.durationMs) : null);
+  const firstTextMs = run?.meta?.firstTextAt
+    ? Math.max(0, run.meta.firstTextAt - run.startedAt)
+    : (status?.lastTiming?.firstTextAt !== undefined && status?.lastTiming?.startedAt !== undefined
+      ? Math.max(0, status.lastTiming.firstTextAt - status.lastTiming.startedAt)
+      : null);
   const usage = run?.meta;
-  const options = useMemo(() => {
-    const raw = status?.capabilities?.reasoningEffort?.options ?? [];
+
+  const discoveredOptions = useMemo(() => {
+    const raw = status?.reasoningOptions ?? status?.capabilities?.reasoningEffort?.options ?? [];
+    return raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+  }, [status?.reasoningOptions, status?.capabilities?.reasoningEffort?.options]);
+
+  const reasoningDefault = status?.reasoningDefault ?? status?.capabilities?.reasoningEffort?.default;
+  const reasoningCap = status?.capabilities?.reasoningEffort;
+  const staticReasoningSupported = Boolean(
+    status?.capabilities?.supportsReasoningEffort
+    || reasoningCap?.supported
+    || discoveredOptions.length > 0,
+  );
+  const effectiveRawOptions = useMemo(() => {
+    const merged = usage?.reasoningSupported && usage.reasoningOptions?.length
+      ? usage.reasoningOptions
+      : discoveredOptions;
     const unique: string[] = [];
-    for (const value of ["auto", ...raw]) {
+    for (const value of ["auto", ...merged]) {
       if (!unique.includes(value)) unique.push(value);
     }
     return unique;
-  }, [status?.capabilities?.reasoningEffort?.options]);
-  const reasoningCap = status?.capabilities?.reasoningEffort;
-  const reasoningSupported = Boolean(reasoningCap?.supported) && (reasoningCap?.options?.length ?? 0) > 0;
-  // 内核在最近一次真实调用中确认了支持时，也允许展示档位（即使静态发现尚未刷新）。
-  const effectiveOptions = usage?.reasoningSupported && usage.reasoningOptions?.length
-    ? [...new Set(["auto", ...usage.reasoningOptions])]
-    : options;
-  const canChooseReasoning = reasoningSupported || Boolean(usage?.reasoningSupported && usage.reasoningOptions?.length);
-  const reasoningLabel = usage?.reasoningRequested
-    ? (usage.reasoningApplied
-        ? `已生效：${REASONING_EFFORT_LABELS[usage.reasoningApplied]?.zh ?? usage.reasoningApplied}`
-        : usage.reasoningSupported === false ? "内核未提供" : "内核未确认")
-    : (canChooseReasoning ? null : "内核未提供");
+  }, [discoveredOptions, usage?.reasoningOptions, usage?.reasoningSupported]);
+
+  const canChooseReasoning = staticReasoningSupported
+    || Boolean(usage?.reasoningSupported && usage.reasoningOptions?.length);
+
+  // 切换模型或内核后，若本地记住的档位已不在新内核支持的列表中，自动回退为 auto。
+  useEffect(() => {
+    if (!status) return;
+    if (reasoningValue === "auto") return;
+    if (effectiveRawOptions.length > 1 && !effectiveRawOptions.includes(reasoningValue)) {
+      setReasoningValue("auto");
+    }
+  }, [status, effectiveRawOptions, reasoningValue, setReasoningValue]);
+
+  const reasoningStateText = usage?.reasoningError
+    ? `思考强度未生效：${usage.reasoningError}`
+    : usage?.reasoningRequested
+      ? (usage.reasoningApplied
+          ? `已生效：${REASONING_EFFORT_LABELS[usage.reasoningApplied]?.zh ?? usage.reasoningApplied}`
+          : usage.reasoningSupported === false ? "内核不支持该档位" : "内核未确认")
+      : (canChooseReasoning ? null : "内核未提供");
+
+  const effectiveMode = status?.activeMode ?? status?.kernel?.mode;
   const kernelLabel = status?.isLocalAgent
-    ? (status.kernel?.label ?? "本机 Agent")
+    ? formatKernelDisplay(status.kernel?.id, status.kernel?.label, effectiveMode, service)
     : (service ? service : "未配置");
+  const rawModel = model || status?.model || status?.kernel?.model || "";
+  const modelLabel = !rawModel || rawModel === "auto" ? "自动（内核默认）" : rawModel;
+
+  const contextWindow = usage?.contextWindow ?? status?.contextWindow ?? status?.capabilities?.contextWindow;
+  const inputTokensLabel = usage?.promptTokens !== undefined
+    ? contextWindow
+      ? `${usage.promptTokens.toLocaleString()} / ${contextWindow.toLocaleString()}${usage.usageSource === "estimated" ? "（估算）" : ""}`
+      : `${usage.promptTokens.toLocaleString()} tokens${usage.usageSource === "estimated" ? "（估算）" : ""}`
+    : contextWindow
+      ? `窗口 ${contextWindow.toLocaleString()}`
+      : "内核未提供";
+
   const tokensLabel = usage && (usage.promptTokens !== undefined || usage.completionTokens !== undefined || usage.totalTokens !== undefined)
     ? `${usage.promptTokens ?? 0} 入 / ${usage.completionTokens ?? 0} 出${usage.totalTokens !== undefined ? ` / 共 ${usage.totalTokens}` : ""}（${usage.usageSource === "estimated" ? "估算" : "内核实际"}）`
     : "—";
-  const contextLabel = usage?.promptTokens !== undefined
-    ? `${usage.promptTokens.toLocaleString()} tokens${usage.usageSource === "estimated" ? "（估算）" : "（本次输入）"}`
-    : "内核未提供";
+
+  const quotaInfo = formatQuotaSummary(usage?.quota ?? status?.quota);
 
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[12px] leading-5 text-muted-foreground ${className}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[12px] leading-5 text-muted-foreground ${className}`}
       data-testid="model-status-bar"
       data-phase={phase}
       role="status"
       aria-live="polite"
     >
-      <span className="inline-flex items-center gap-1.5 font-medium text-foreground/85">
+      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-foreground/85">
         <span className={`inline-block h-2 w-2 rounded-full ${sseConnected === false ? "bg-amber-500" : active ? "bg-primary animate-pulse" : "bg-emerald-500"}`} />
         {phaseLabel}
       </span>
-      <span>内核：{kernelLabel}{status?.kernel?.mode ? ` · ${status.kernel.mode}` : ""}</span>
-      <span>模型：{model || status?.model || "未选择"}</span>
-      {showReasoningSelector && (
+      <span className="min-w-0 truncate max-w-[260px]" title={`内核：${kernelLabel}`}>
+        内核：{kernelLabel}
+      </span>
+      <span className="min-w-0 truncate max-w-[220px]" title={`模型：${modelLabel}`}>
+        模型：{modelLabel}
+      </span>
+      {showReasoningSelector && !compact && (
         canChooseReasoning ? (
-          <label className="inline-flex items-center gap-1">
-            思考强度
+          <label className="inline-flex min-w-0 flex-wrap items-center gap-1">
+            <span className="shrink-0">思考强度</span>
             <select
               data-testid="reasoning-effort-select"
               aria-label="思考强度"
-              className="rounded border border-border/70 bg-background px-1.5 py-0.5 text-[12px] text-foreground"
-              value={reasoningValue}
+              className="max-w-[180px] rounded border border-border/70 bg-background px-1.5 py-0.5 text-[12px] text-foreground"
+              value={effectiveRawOptions.includes(reasoningValue) ? reasoningValue : "auto"}
               onChange={(event) => setReasoningValue(event.target.value)}
             >
-              {effectiveOptions.map((option) => (
-                <option key={option} value={option}>{REASONING_EFFORT_LABELS[option]?.zh ?? option}</option>
+              {effectiveRawOptions.map((option) => (
+                <option key={option} value={option}>{formatEffortLabel(option, reasoningDefault)}</option>
               ))}
             </select>
-            {reasoningLabel && (
-              <span data-testid="reasoning-effort-state">{reasoningLabel}</span>
+            {reasoningStateText && (
+              <span
+                data-testid="reasoning-effort-state"
+                className={usage?.reasoningError ? "text-amber-600 dark:text-amber-400" : ""}
+              >
+                {reasoningStateText}
+              </span>
             )}
           </label>
         ) : (
-          <span data-testid="reasoning-effort-state">思考强度：{reasoningLabel ?? "内核未提供"}</span>
+          <span
+            data-testid="reasoning-effort-state"
+            className={usage?.reasoningError ? "text-amber-600 dark:text-amber-400" : ""}
+          >
+            思考强度：{reasoningStateText ?? "内核未提供"}
+          </span>
         )
       )}
-      <span>上下文：{contextLabel}</span>
-      <span data-testid="token-usage">本次 Token：{tokensLabel}</span>
-      <span data-testid="quota-status">
-        账户额度：{status?.quota?.supported && status.quota.remaining !== undefined
-          ? `${status.quota.remaining}${status.quota.unit ? ` ${status.quota.unit}` : ""}${status.quota.resetsAt ? `（重置 ${status.quota.resetsAt}）` : ""}`
-          : (status?.quota?.reason ?? "内核未提供")}
+      {!compact && <span className="shrink-0 whitespace-nowrap">本次输入：{inputTokensLabel}</span>}
+      {!compact && <span data-testid="token-usage" className="min-w-0 truncate">本次 Token：{tokensLabel}</span>}
+      <span
+        data-testid="quota-status"
+        className="inline-flex min-w-0 items-center gap-1.5 truncate"
+        title={quotaInfo.tooltip ?? quotaInfo.text}
+      >
+        <span className="truncate">账户额度：{quotaInfo.text}</span>
+        {quotaInfo.plan && (
+          <span className="shrink-0 rounded bg-primary/10 px-1.5 py-px text-[10px] font-medium uppercase text-primary">
+            {quotaInfo.plan}
+          </span>
+        )}
       </span>
-      <span>请求耗时：{elapsedMs !== null ? formatElapsed(elapsedMs) : "—"}</span>
-      <span>首段响应：{firstTextMs !== null ? formatElapsed(firstTextMs) : "—"}</span>
-      {usage?.truncated && <span className="text-amber-600 font-medium">输出达到上限，正文可能不完整</span>}
-      {statusError && <span className="text-destructive">状态读取失败：{statusError}</span>}
-      {phase === "error" && run?.detail && <span className="text-destructive max-w-full truncate" title={run.detail}>{run.detail}</span>}
+      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">请求耗时：{elapsedMs !== null ? formatElapsed(elapsedMs) : "—"}</span>}
+      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">首段响应：{firstTextMs !== null ? formatElapsed(firstTextMs) : "—"}</span>}
+      {usage?.truncated && <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">输出达到上限，正文可能不完整</span>}
+      {statusError && <span className="min-w-0 truncate text-destructive" title={statusError}>状态读取失败：{statusError}</span>}
+      {phase === "error" && run?.detail && <span className="min-w-0 max-w-full truncate text-destructive" title={run.detail}>{run.detail}</span>}
     </div>
   );
 }

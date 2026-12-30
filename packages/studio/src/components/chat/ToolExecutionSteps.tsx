@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, useEffect } from "react";
+import { memo, useMemo, useRef, useState, useEffect } from "react";
 import type { ChatActionPayload, ChatRequestedIntent, ChatSessionKind, ToolExecution, PipelineStage } from "../../store/chat/types";
 import {
   Collapsible,
@@ -52,6 +52,13 @@ function ExecStatusBadge({ status }: { status: ToolExecution["status"] }) {
         <span className="inline-flex items-center gap-1 text-xs text-destructive">
           <XCircle size={12} />
           <span>{tr("失败", "Failed")}</span>
+        </span>
+      );
+    case "cancelled":
+      return (
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+          <XCircle size={12} />
+          <span>{tr("已取消", "Cancelled")}</span>
         </span>
       );
   }
@@ -658,8 +665,15 @@ export function buildPlayRunStatusUrl(details: PlayToolDetails): string | null {
 }
 
 function PlaySceneImagePreview({ details }: { details: PlayToolDetails }) {
-  const runUrl = useMemo(() => buildPlayRunStatusUrl(details), [details]);
-  const directUrl = useMemo(() => buildPlaySceneImageUrl(details), [details]);
+  const { worldId, runId, turn, sceneImageUrl } = details;
+  const runUrl = useMemo(
+    () => buildPlayRunStatusUrl({ kind: details.kind, worldId, runId, turn, sceneImageUrl }),
+    [details.kind, worldId, runId, turn, sceneImageUrl],
+  );
+  const directUrl = useMemo(
+    () => buildPlaySceneImageUrl({ kind: details.kind, worldId, runId, turn, sceneImageUrl }),
+    [details.kind, worldId, runId, turn, sceneImageUrl],
+  );
   const [readyUrl, setReadyUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -679,7 +693,7 @@ function PlaySceneImagePreview({ details }: { details: PlayToolDetails }) {
         const response = await fetch(runUrl);
         if (response.ok) {
           const data = await response.json() as PlayRunImageIndex;
-          const url = buildPlaySceneImageUrl(details, data);
+          const url = buildPlaySceneImageUrl({ kind: details.kind, worldId, runId, turn, sceneImageUrl }, data);
           if (url && !cancelled) {
             setReadyUrl(url);
             return;
@@ -700,7 +714,7 @@ function PlaySceneImagePreview({ details }: { details: PlayToolDetails }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [details, directUrl, runUrl]);
+  }, [directUrl, runUrl, details.kind, worldId, runId, turn, sceneImageUrl]);
 
   if (!readyUrl) return null;
 
@@ -971,13 +985,16 @@ function PipelineExecution({
 }) {
   const isActive = exec.status === "running" || exec.status === "processing";
   const [open, setOpen] = useState(isActive);
+  const userToggledRef = useRef(false);
   const elapsedMs = useElapsedTimer(exec.startedAt, isActive);
   const toolDetailsDefaultOpen = usePreferencesStore((s) => s.toolDetailsDefaultOpen);
 
   useEffect(() => {
-    if (exec.status === "running") setOpen(true);
-    if (exec.status === "completed") {
-      const timer = setTimeout(() => setOpen(false), 500);
+    if (exec.status === "running" && !userToggledRef.current) setOpen(true);
+    if (exec.status === "completed" && !userToggledRef.current) {
+      const timer = setTimeout(() => {
+        if (!userToggledRef.current) setOpen(false);
+      }, 500);
       return () => clearTimeout(timer);
     }
   }, [exec.status]);
@@ -986,7 +1003,14 @@ function PipelineExecution({
   const forecastDetails = getNarrativeForecastPreviewDetails(exec);
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="rounded-xl border border-border/40 bg-card/60">
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        userToggledRef.current = true;
+        setOpen(next);
+      }}
+      className="rounded-xl border border-border/40 bg-card/60"
+    >
       <CollapsibleTrigger className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl hover:bg-card/80 transition-colors cursor-pointer">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[16px] leading-6 font-medium text-foreground truncate">
@@ -1054,7 +1078,8 @@ function PipelineExecution({
           {exec.logs && exec.logs.length > 0 && (
             <ul className="space-y-0.5">
               {exec.logs.map((log, i) => {
-                const isError = log.startsWith("[error]") || /error/i.test(log);
+                const isBenignZeroError = /\b0\s+error(?:\(s\)|s)?\b|\berrors?\s*[:=]\s*0\b|\bno\s+errors?\b/i.test(log);
+                const isError = log.startsWith("[error]") || (!isBenignZeroError && /\berror\b/i.test(log));
                 const isWarn = log.startsWith("[warning]") || /warning|警告/i.test(log);
                 return (
                   <li key={i} className={`text-xs font-mono break-words ${isError ? "text-destructive" : isWarn ? "text-yellow-600 dark:text-yellow-400" : "text-muted-foreground"}`}>
@@ -1083,6 +1108,8 @@ function UtilityExecStatusIcon({ status }: { status: ToolExecution["status"] }) 
       return <CheckCircle2 size={10} className="text-green-600 dark:text-green-400 shrink-0" />;
     case "error":
       return <XCircle size={10} className="text-destructive shrink-0" />;
+    case "cancelled":
+      return <XCircle size={10} className="text-muted-foreground shrink-0" />;
     case "running":
     case "processing":
       return <Loader2 size={10} className="animate-spin text-primary shrink-0" />;
@@ -1120,15 +1147,17 @@ export function UtilityExecutionRow({ exec }: { exec: ToolExecution }) {
 
 function UtilityToolsGroup({ execs }: { execs: ToolExecution[] }) {
   const [open, setOpen] = useState(false);
-  const allDone = execs.every(e => e.status === "completed" || e.status === "error");
+  const allDone = execs.every(e => e.status === "completed" || e.status === "error" || e.status === "cancelled");
   const hasError = execs.some(e => e.status === "error");
+  const hasCancelled = execs.some(e => e.status === "cancelled");
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <CollapsibleTrigger className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-muted/50 transition-colors cursor-pointer text-xs text-muted-foreground">
         <Wrench size={12} />
         <span>{tr(`${execs.length} 个文件操作`, `${execs.length} file operation${execs.length === 1 ? "" : "s"}`)}</span>
-        {allDone && !hasError && <CheckCircle2 size={10} className="text-green-600 dark:text-green-400" />}
+        {allDone && !hasError && !hasCancelled && <CheckCircle2 size={10} className="text-green-600 dark:text-green-400" />}
+        {allDone && !hasError && hasCancelled && <XCircle size={10} className="text-muted-foreground" />}
         {hasError && <XCircle size={10} className="text-destructive" />}
         {!allDone && <Loader2 size={10} className="animate-spin text-primary" />}
         <ChevronDown size={10} className={`transition-transform ${open ? "rotate-180" : ""}`} />

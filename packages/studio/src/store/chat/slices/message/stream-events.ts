@@ -270,16 +270,36 @@ export function attachSessionStreamListeners({
   set,
   get,
 }: AttachSessionStreamListenersInput): void {
+  let phaseBeforeReconnect: RunPhaseKey | null = null;
+  let labelBeforeReconnect = "";
+  let firstThinkingRecorded = false;
+  let firstTextRecorded = false;
+  const TERMINAL_PHASES = new Set<RunPhaseKey>(["idle", "completed", "cancelled", "error"]);
   try {
     streamEs.onopen = () => {
       const run = useRunStatusStore.getState().runs[sessionId];
-      if (run && (run.phase === "submitting" || run.phase === "reconnecting")) {
+      if (!run) return;
+      if (run.phase === "reconnecting") {
+        const restorePhase = phaseBeforeReconnect && !TERMINAL_PHASES.has(phaseBeforeReconnect)
+          ? phaseBeforeReconnect
+          : "received";
+        const restoreLabel = phaseBeforeReconnect ? labelBeforeReconnect : "已接收请求";
+        phaseBeforeReconnect = null;
+        labelBeforeReconnect = "";
+        useRunStatusStore.getState().setPhase(sessionId, restorePhase, restoreLabel ? { label: restoreLabel } : undefined);
+      } else if (run.phase === "submitting") {
         useRunStatusStore.getState().setPhase(sessionId, "received", { label: "已接收请求" });
       }
     };
     streamEs.onerror = () => {
       const runtime = get().sessions[sessionId];
-      if (runtime?.isChatStreaming) useRunStatusStore.getState().setPhase(sessionId, "reconnecting");
+      if (!runtime?.isChatStreaming) return;
+      const run = useRunStatusStore.getState().runs[sessionId];
+      if (run && run.phase !== "reconnecting" && !TERMINAL_PHASES.has(run.phase)) {
+        phaseBeforeReconnect = run.phase;
+        labelBeforeReconnect = run.label;
+      }
+      useRunStatusStore.getState().setPhase(sessionId, "reconnecting");
     };
   } catch {
     /* 测试桩可能不支持 onopen/onerror 赋值。 */
@@ -289,15 +309,40 @@ export function attachSessionStreamListeners({
       sessions: updateSession(state.sessions, sessionId, (runtime) => {
         const [messages, stream] = getOrCreateStream(runtime.messages, streamTs);
         const parts = applyStreamTextDeltas(stream.parts ?? [], deltas);
-        const flat = deriveFlat(parts);
-        return { messages: replaceLast(messages, { ...stream, ...flat, parts }) };
+        let addedText = "";
+        let addedThinking = "";
+        let hasTextDelta = false;
+        let hasThinkingDelta = false;
+        for (const delta of deltas) {
+          if (!delta.text) continue;
+          if (delta.kind === "text") {
+            addedText += delta.text;
+            hasTextDelta = true;
+          } else {
+            addedThinking += delta.text;
+            hasThinkingDelta = true;
+          }
+        }
+        const nextStream = {
+          ...stream,
+          ...(hasTextDelta ? { content: stream.content + addedText } : {}),
+          ...(hasThinkingDelta
+            ? {
+                thinking: `${stream.thinking ?? ""}${addedThinking}`,
+                thinkingStreaming: parts.some((part) => part.type === "thinking" && part.streaming),
+              }
+            : {}),
+          parts,
+        };
+        return { messages: replaceLast(messages, nextStream) };
       }),
     }));
     const run = useRunStatusStore.getState().runs[sessionId];
-    if (!run || run.phase !== "generating") {
+    if (run && !TERMINAL_PHASES.has(run.phase) && run.phase !== "generating") {
+      useRunStatusStore.getState().setPhase(sessionId, "generating", { label: "正在生成" });
+    } else if (!run) {
       useRunStatusStore.getState().setPhase(sessionId, "generating", { label: "正在生成" });
     }
-    if (!run?.meta?.firstTextAt) useRunStatusStore.getState().mergeMeta(sessionId, { firstTextAt: Date.now() });
   });
 
   const flushTextDeltas = () => textDeltaBatcher.flush();
@@ -392,8 +437,8 @@ export function attachSessionStreamListeners({
     try {
       const data = event.data ? JSON.parse(event.data) : null;
       if (!sessionMatchesEvent(sessionId, data)) return;
-      const runtime = get().sessions[sessionId];
-      if (data.executionId && !runtime?.isChatStreaming) return;
+      // 后台任务阶段事件带 executionId，绝不覆盖聊天轮状态栏。
+      if (data.executionId) return;
       const phase = typeof data.phase === "string" ? data.phase : "";
       const phaseMap: Record<string, RunPhaseKey> = {
         received: "received",
@@ -483,6 +528,10 @@ export function attachSessionStreamListeners({
     try {
       const data = event.data ? JSON.parse(event.data) : null;
       if (!sessionMatchesEvent(sessionId, data) || !data?.text) return;
+      if (!firstThinkingRecorded) {
+        firstThinkingRecorded = true;
+        useRunStatusStore.getState().mergeMeta(sessionId, { firstThinkingAt: Date.now() });
+      }
       textDeltaBatcher.enqueue({ kind: "thinking", text: data.text as string });
     } catch {
       // ignore
@@ -518,6 +567,10 @@ export function attachSessionStreamListeners({
     try {
       const data = event.data ? JSON.parse(event.data) : null;
       if (!sessionMatchesEvent(sessionId, data) || !data?.text) return;
+      if (!firstTextRecorded) {
+        firstTextRecorded = true;
+        useRunStatusStore.getState().mergeMeta(sessionId, { firstTextAt: Date.now() });
+      }
       textDeltaBatcher.enqueue({ kind: "text", text: data.text as string });
     } catch {
       // ignore
@@ -528,7 +581,7 @@ export function attachSessionStreamListeners({
     try {
       const data = event.data ? JSON.parse(event.data) : null;
       if (!sessionMatchesEvent(sessionId, data) || !data?.tool) return;
-      if (data.background !== true) {
+      if (data.background !== true && !eventExecutionId(data)) {
         useRunStatusStore.getState().setPhase(sessionId, "checking", { label: `正在执行：${String(data.tool)}` });
       }
       // 服务端在确认式生产任务的 tool:start 上带 background: true。free-text
@@ -705,8 +758,7 @@ export function attachSessionStreamListeners({
             return messages ? { messages } : {};
           }
           const [messages, stream] = getOrCreateStream(runtime.messages, streamTs);
-          const parts = [...(stream.parts ?? [])];
-          applyContextCompressionToParts(parts, category, phase, data);
+          const parts = applyContextCompressionToParts(stream.parts ?? [], category, phase, data);
           const flat = deriveFlat(parts);
           return { messages: replaceLast(messages, { ...stream, ...flat, parts }) };
         }),
@@ -788,38 +840,50 @@ function applyContextCompressionToExecution(
 }
 
 function applyContextCompressionToParts(
-  parts: MessagePart[],
+  parts: ReadonlyArray<MessagePart>,
   category: ContextCompressionCategory,
   phase: ContextCompressionPhase,
   data: ContextCompressionEventPayload,
-): void {
-  const running = category === "session_context" ? undefined : findRunningExecution(parts);
+): MessagePart[] {
+  const running = category === "session_context" ? undefined : findRunningExecution([...parts]);
   if (running) {
-    running.stages = upsertCompressionStage(running.stages, category, phase, data);
-    if (phase === "error") {
-      running.status = "error";
-      running.error = data.message ?? `${compressionLabel(category)}${tr("失败", " failed")}`;
-    }
-    return;
+    const nextExecution: ToolExecution = {
+      ...running,
+      stages: upsertCompressionStage(running.stages, category, phase, data),
+      ...(phase === "error"
+        ? { status: "error" as const, error: data.message ?? `${compressionLabel(category)}${tr("失败", " failed")}` }
+        : {}),
+    };
+    return parts.map((part) => (
+      part.type === "tool" && part.execution.id === running.id
+        ? { type: "tool" as const, execution: nextExecution }
+        : part
+    ));
   }
 
   const id = `context-${category}`;
-  const existing = parts.find((part): part is { type: "tool"; execution: ToolExecution } =>
-    part.type === "tool" && part.execution.id === id
-  );
+  const existingIndex = parts.findIndex((part) => part.type === "tool" && part.execution.id === id);
+  const existing = existingIndex >= 0 ? (parts[existingIndex] as { type: "tool"; execution: ToolExecution }).execution : undefined;
   const status: ToolExecution["status"] = phase === "start" ? "running" : phase === "error" ? "error" : "completed";
-  const execution = existing?.execution ?? {
-    id,
-    tool: "context_compression",
-    label: compressionLabel(category),
+  const nextExecution: ToolExecution = {
+    ...(existing ?? {
+      id,
+      tool: "context_compression",
+      label: compressionLabel(category),
+      status,
+      stages: [],
+      startedAt: Date.now(),
+    }),
     status,
-    stages: [],
-    startedAt: Date.now(),
+    label: compressionLabel(category),
+    stages: upsertCompressionStage(existing?.stages, category, phase, data),
+    ...(phase !== "start" ? { completedAt: Date.now() } : {}),
+    ...(phase === "error"
+      ? { error: data.message ?? `${compressionLabel(category)}${tr("失败", " failed")}` }
+      : {}),
   };
-  execution.status = status;
-  execution.label = compressionLabel(category);
-  execution.stages = upsertCompressionStage(execution.stages, category, phase, data);
-  if (phase !== "start") execution.completedAt = Date.now();
-  if (phase === "error") execution.error = data.message ?? `${compressionLabel(category)}${tr("失败", " failed")}`;
-  if (!existing) parts.push({ type: "tool", execution });
+  if (existingIndex >= 0) {
+    return parts.map((part, idx) => (idx === existingIndex ? { type: "tool" as const, execution: nextExecution } : part));
+  }
+  return [...parts, { type: "tool", execution: nextExecution }];
 }

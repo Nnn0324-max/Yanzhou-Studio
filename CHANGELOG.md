@@ -2,6 +2,33 @@
 
 [English](CHANGELOG.en.md) | 中文
 
+## 砚舟小说工作台 v1.3.1（2026-12-30）
+
+### 新增
+- Codex 官方 app-server 长连接适配器（默认推荐，cli 作为回退）：支持 model/list、真流式正文、公开思考摘要、真实用量与上下文窗口、官方 5h/7d 账户额度（严格脱敏）与 turn/interrupt 安全中断。
+- 统一动态 8 项能力声明层、零 Token probeCapabilities()、getQuota()、getDiagnostics() 与无副作用 test()。
+- 内置性能诊断页（#/diagnostics，GET /api/v1/diagnostics）：可见时每 3 秒采集脱敏指标。
+- 创作现场增强：64 KiB 实时流式正文缓冲与 task:preview SSE、Markdown 渲染/原文切换、产物分类筛选、修订前后 diff 与逐段采纳（expectedHash）、新版 story/roles 子目录兼容、稳定产物 ID、悬浮「回到最新」、查看对应日志、检查点恢复（resume/retry）、<1024px 分页标签布局。
+- 重构独立验收框架：acceptance-v131.cjs（零预置任务、动态倒序校验词、多内核遍历、5 视口裁切检测）与 negative-acceptance-test.cjs（19 项负向测试）。
+
+### 修复
+- 首次使用启用本机内核后常驻对话页未同步刷新模型列表（use-api.ts 失效 /api/v1/services/models*、LocalAgentPanel 刷新 useServiceStore、ChatPage /services/config 改用 useApi、action.ts !selectedModel 同步更新错误状态）。
+- GET /api/v1/model-status 对同步 getQuota() 返回值安全包裹，消除 HTTP 500。
+- DiagnosticsPage 字段映射、LocalAgentPanel 能力徽标属性、LiveStudio 产物标签换行。
+- 本机 Agent / Core LLM：B-01/B-03/B-07/B-11、pi-stream 前缀缓冲与 cancelled→aborted、provider <think> 尾缓冲与 Anthropic max_tokens、agent-session 活跃运行防回收与 signal 取消。
+- 状态/可靠性/日志/安全：atomicWriteFile 全量原子写入、只读 GET /books/:id 不写盘、损坏 JSON .corrupt.<ts>.bak 备份、reject 单书锁与草稿清理、baseSha256 草稿冲突与 expectedHash（409）、task-store 长中文文件名哈希、log-store 水合防重复 seq / instanceId / EBUSY 重试 / 清空删轮转 / 脱敏扩展、server.ts 实例隔离 / 路径遍历修复 / 移除 ?apiKey=、updater.cjs HTTPS 与来源校验。
+- 性能：修复 Dashboard 误卸载与全部常驻页缺少 active 门控、根外壳隔离 SSE 风暴、pageScrollRefs 泄漏、移除外网字体与全屏 feTurbulence、长篇章节 50 行分页、Sidebar 宽度与题材中文化。
+
+### 性能（Windows 11，50 本 + 200 章，无帧节流）
+- 书架 API：245.7ms (v1.2.1) → 21.9ms (v1.3.0) → 12.8ms (v1.3.1，-94.8% vs v1.2.1)。
+- 长篇详情 API：31.0ms → 69.9ms → 31.4ms（-55.1% vs v1.3.0）。
+- 稳态 200 次切页 P95：R1 201.5 → 252.7 → 92.6ms（-63.4% vs v1.3.0）；R2 162.9 → 195.8 → 85.4ms（-56.4% vs v1.3.0）。
+- 6 路由含日志与表单 P95：R1 316.3 → 76.3ms（-75.9%）；R2 258.9 → 78.4ms（-69.7%）。
+- 进程树 RSS：1,079.7 → 1,081.9 → 742.0 MB（-31.4%）；编辑输入 P95：22.5–25.1ms。
+
+### 已知问题
+- 跨内核从 Codex 切换到其他内核后额度缓存残留显示 Codex 6%/9%（V131-FOLLOWUP-01）；安装包未商业签名；Windows 无管理员权限下 skill-agent-tool.test.ts 2 项软链测试 EPERM；Claude Code/Gemini CLI 未安装实测。
+
 ## 砚舟小说工作台 v1.3.0（2026-12-30）
 
 ### 新增

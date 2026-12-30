@@ -86,6 +86,16 @@ import {
   type ActivatedSkillGuidance,
 } from "./skill-tool.js";
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
+import {
+  LOCAL_AGENT_PI_BASE_URL,
+  type LocalAgentCapabilities,
+  type LocalAgentEvent,
+  type LocalAgentMeta,
+  type LocalAgentQuota,
+  type LocalAgentReasoningInfo,
+  type LocalAgentTiming,
+  type UsageSource,
+} from "../llm/local-agent.js";
 import { guardedPiStream } from "./pi-stream.js";
 
 // ---------------------------------------------------------------------------
@@ -127,6 +137,10 @@ export interface AgentSessionConfig {
   allowSystemFileRead?: boolean;
   /** Optional listener for streaming events (for SSE forwarding). */
   onEvent?: (event: AgentEvent) => void;
+  /** Optional listener for local-agent diagnostic events (phase / tool / thinking_delta / text_delta). */
+  onLocalAgentEvent?: (event: LocalAgentEvent) => void;
+  /** Optional abort signal checked during pre-prompt setup and forwarded to the active Agent turn. */
+  signal?: AbortSignal;
   /** Optional listener for context compression lifecycle events. */
   onContextCompression?: ContextCompressionCallback;
   /** Attachments uploaded with this user turn. Text is injected as protected user context; images use pi-ai ImageContent. */
@@ -156,19 +170,31 @@ export interface AgentSessionResult {
   messages: AgentMessage[];
   /** Upstream model error surfaced by pi-agent-core, if the final assistant turn failed. */
   errorMessage?: string;
-  /** 内核返回的结束原因（本机 Agent 通道可用）。 */
+  /** 内核或上游返回的结束原因。 */
   stopReason?: string;
   /** 输出达到 max_tokens 被截断：正文保留，但属于不完整候选稿。 */
   truncated?: boolean;
-  usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source: "kernel" | "estimated" };
-  /** 思考强度的用户请求值与内核确认结果（仅本机 Agent 通道提供）。 */
-  reasoning?: {
-    readonly requested?: string;
-    readonly supported: boolean;
-    readonly applied?: string;
-    readonly options?: ReadonlyArray<string>;
-    readonly error?: string;
+  usage?: {
+    readonly promptTokens?: number;
+    readonly completionTokens?: number;
+    readonly reasoningOutputTokens?: number;
+    readonly totalTokens?: number;
+    readonly source: UsageSource;
   };
+  /** 思考强度的用户请求值与内核确认结果（仅本机 Agent 通道提供）。 */
+  reasoning?: LocalAgentReasoningInfo;
+  /** 本机 Agent 性能与诊断元数据。 */
+  timing?: LocalAgentTiming;
+  kernel?: string;
+  mode?: string;
+  model?: string;
+  kernelSessionId?: string;
+  streamed?: boolean;
+  quota?: LocalAgentQuota;
+  contextWindow?: number;
+  capabilities?: LocalAgentCapabilities;
+  firstEventAt?: number | null;
+  firstTextAt?: number | null;
 }
 
 export interface AgentSessionAttachment {
@@ -194,6 +220,7 @@ interface CachedAgent {
   projectRoot: string;
   bookId: string | null;
   sessionKind: SessionKind;
+  playMode: PlayMode | undefined;
   actionSource: NonNullable<AgentSessionConfig["actionSource"]>;
   requestedIntent: AgentSessionConfig["requestedIntent"];
   actionPayloadKey: string;
@@ -213,10 +240,37 @@ interface CachedAgent {
 }
 
 const agentCache = new Map<string, CachedAgent>();
+/** Tracks in-flight turns separately so TTL / LRU eviction never drops an active run. */
+const activeAgentRuns = new Map<string, number>();
 const agentSessionQueues = new Map<string, Promise<void>>();
 
-/** TTL for cached agents: 5 minutes. */
+/** TTL for idle cached agents: 5 minutes. */
 const CACHE_TTL_MS = 5 * 60 * 1000;
+/** Max idle cached agents kept in memory (LRU eviction). */
+const MAX_IDLE_CACHED_AGENTS = 20;
+
+function markRunActive(cacheKey: string): void {
+  activeAgentRuns.set(cacheKey, (activeAgentRuns.get(cacheKey) ?? 0) + 1);
+}
+
+function markRunInactive(cacheKey: string): void {
+  const count = (activeAgentRuns.get(cacheKey) ?? 0) - 1;
+  if (count <= 0) activeAgentRuns.delete(cacheKey);
+  else activeAgentRuns.set(cacheKey, count);
+}
+
+function pruneIdleAgentCache(): void {
+  const idleEntries: Array<[string, CachedAgent]> = [];
+  for (const [id, entry] of agentCache) {
+    if (!activeAgentRuns.has(id)) idleEntries.push([id, entry]);
+  }
+  if (idleEntries.length <= MAX_IDLE_CACHED_AGENTS) return;
+  idleEntries.sort((a, b) => a[1].lastActive - b[1].lastActive);
+  const toEvict = idleEntries.length - MAX_IDLE_CACHED_AGENTS;
+  for (let i = 0; i < toEvict; i += 1) {
+    agentCache.delete(idleEntries[i]![0]);
+  }
+}
 
 const EMPTY_USAGE = {
   input: 0,
@@ -235,10 +289,12 @@ function ensureCleanupTimer(): void {
   cleanupTimer = setInterval(() => {
     const now = Date.now();
     for (const [id, entry] of agentCache) {
+      if (activeAgentRuns.has(id)) continue;
       if (now - entry.lastActive > CACHE_TTL_MS) {
         agentCache.delete(id);
       }
     }
+    pruneIdleAgentCache();
     // Stop the timer when nothing left to watch.
     if (agentCache.size === 0 && cleanupTimer) {
       clearInterval(cleanupTimer);
@@ -277,12 +333,27 @@ function envFlagEnabled(value: string | undefined, defaultValue: boolean): boole
   return defaultValue;
 }
 
+function canonicalJson(value: unknown): string {
+  if (!value || typeof value !== "object") return JSON.stringify(value ?? null);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  const entries = Object.keys(record)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`);
+  return `{${entries.join(",")}}`;
+}
+
 function agentModelIdentity(model: Model<Api>): string {
   return [
     model.api,
     model.provider,
     model.baseUrl ?? "",
     model.id,
+    String(Boolean(model.reasoning)),
+    String(model.contextWindow ?? ""),
+    String(model.maxTokens ?? ""),
+    canonicalJson(model.headers ?? {}),
+    canonicalJson((model as { compat?: unknown }).compat ?? {}),
   ].join("::");
 }
 
@@ -374,7 +445,10 @@ function attachmentImages(attachments: ReadonlyArray<AgentSessionAttachment> | u
     }));
 }
 
-function localAssistantStopStream(model: Model<Api>): AssistantMessageEventStream {
+function localAssistantStopStream(
+  model: Model<Api>,
+  preservedMeta?: LocalAgentMeta,
+): AssistantMessageEventStream {
   const stream = createAssistantMessageEventStream();
   const message: AssistantMessage = {
     role: "assistant",
@@ -386,6 +460,9 @@ function localAssistantStopStream(model: Model<Api>): AssistantMessageEventStrea
     stopReason: "stop",
     timestamp: Date.now(),
   };
+  if (preservedMeta) {
+    (message as unknown as Record<string, unknown>).localAgentMeta = preservedMeta;
+  }
   queueMicrotask(() => {
     stream.push({ type: "done", reason: "stop", message });
     stream.end(message);
@@ -1063,7 +1140,9 @@ async function runAgentSessionUnlocked(
   const requestedIntent = config.requestedIntent;
   const actionPayload = config.actionPayload;
   const actionPayloadKey = actionPayloadCacheKey(actionPayload);
+  config.signal?.throwIfAborted();
   const configuredSkills = await loadAvailableAgentSkills({ projectRoot });
+  config.signal?.throwIfAborted();
   const skillRegistry = createSkillRegistry({ skills: configuredSkills.skills });
   const skillResolution = skillRegistry.resolveSkills({
     requestedSkills: config.requestedSkills,
@@ -1078,6 +1157,7 @@ async function runAgentSessionUnlocked(
   const playWorldExists = sessionKind === "play"
     ? Boolean(await new PlayStore(projectRoot).loadWorld(sessionId))
     : false;
+  config.signal?.throwIfAborted();
   const cacheKey = agentCacheKey(projectRoot, sessionId);
 
   // ----- Resolve or create Agent -----
@@ -1086,6 +1166,7 @@ async function runAgentSessionUnlocked(
 
   if (cached) {
     currentCommittedSeq = await latestCommittedSeq(projectRoot, sessionId);
+    config.signal?.throwIfAborted();
     // Evict and rebuild if model protocol identity OR bookId changed. Both are
     // captured into the Agent at construction time (model via initialState,
     // bookId via closures in systemPrompt / tools / transformContext), so a
@@ -1094,6 +1175,7 @@ async function runAgentSessionUnlocked(
     const projectRootChanged = cached.projectRoot !== projectRoot;
     const bookChanged = cached.bookId !== bookId;
     const sessionKindChanged = cached.sessionKind !== sessionKind;
+    const playModeChanged = cached.playMode !== playMode;
     const actionSourceChanged = cached.actionSource !== actionSource;
     const requestedIntentChanged = cached.requestedIntent !== requestedIntent;
     const actionPayloadChanged = cached.actionPayloadKey !== actionPayloadKey;
@@ -1112,6 +1194,7 @@ async function runAgentSessionUnlocked(
       projectRootChanged ||
       bookChanged ||
       sessionKindChanged ||
+      playModeChanged ||
       actionSourceChanged ||
       requestedIntentChanged ||
       actionPayloadChanged ||
@@ -1132,6 +1215,7 @@ async function runAgentSessionUnlocked(
 
   if (!cached) {
     const restoredHistory = await restoreAgentMessagesFromTranscript(projectRoot, sessionId, sessionKind);
+    config.signal?.throwIfAborted();
     if (restoredHistory.length > 0) {
       onContextCompression?.({
         category: "session_context",
@@ -1203,8 +1287,9 @@ async function runAgentSessionUnlocked(
       },
       productionSkills,
     });
+    const isLocalAgent = model.provider === "local-agent" || model.baseUrl === LOCAL_AGENT_PI_BASE_URL;
     const mappedThinkingLevel = reasoningEffort && reasoningEffort !== "auto" && reasoningEffort !== "default"
-      ? (reasoningEffort === "max" ? "xhigh" : reasoningEffort)
+      ? (!isLocalAgent && reasoningEffort === "max" ? "xhigh" : reasoningEffort)
       : undefined;
     const agent = new Agent({
       sessionId,
@@ -1229,10 +1314,23 @@ async function runAgentSessionUnlocked(
       streamFn: (streamModel, context, options) => {
         if (terminalToolResultTail) {
           terminalToolResultTail = false;
-          return localAssistantStopStream(streamModel);
+          let prevMeta: LocalAgentMeta | undefined;
+          for (let i = agent.state.messages.length - 1; i >= 0; i -= 1) {
+            const msg = agent.state.messages[i] as { readonly role?: unknown; readonly localAgentMeta?: LocalAgentMeta } | undefined;
+            if (!msg) continue;
+            if (msg.role === "user") break;
+            if (msg.localAgentMeta) {
+              prevMeta = msg.localAgentMeta;
+              break;
+            }
+          }
+          return localAssistantStopStream(streamModel, prevMeta);
         }
         if (isLlmStubEnabled()) return stubAgentStream(streamModel, context);
-        return guardedPiStream(streamModel, context, options);
+        return guardedPiStream(streamModel, context, {
+          ...options,
+          ...(config.onLocalAgentEvent ? { onLocalAgentEvent: config.onLocalAgentEvent } : {}),
+        });
       },
       getApiKey: (provider: string) => {
         if (config.apiKey) return config.apiKey;
@@ -1246,6 +1344,7 @@ async function runAgentSessionUnlocked(
       projectRoot,
       bookId,
       sessionKind,
+      playMode,
       actionSource,
       requestedIntent,
       actionPayloadKey,
@@ -1282,9 +1381,11 @@ async function runAgentSessionUnlocked(
   const promptMessage = attachmentBlock ? `${userMessage}${attachmentBlock}` : userMessage;
   const promptImages = attachmentImages(config.attachments);
 
+  config.signal?.throwIfAborted();
   // ----- Prepare transcript persistence -----
   const requestId = randomUUID();
   await ensureSessionCreatedEvent(projectRoot, sessionId, bookId, sessionKind);
+  config.signal?.throwIfAborted();
   await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
     type: "request_started",
     version: 1,
@@ -1343,13 +1444,20 @@ async function runAgentSessionUnlocked(
     await persistAgentEvent(event);
     onEvent?.(event);
   });
+  const onExternalAbort = () => {
+    agent.abort();
+    agent.clearAllQueues?.();
+  };
+  config.signal?.addEventListener("abort", onExternalAbort, { once: true });
 
   // ----- Execute the turn -----
   let finalAssistant: AssistantMessage | undefined;
   let errorMessage: string | undefined;
   const turnMessageStartIndex = agent.state.messages.length;
+  markRunActive(cacheKey);
 
   try {
+    config.signal?.throwIfAborted();
     await runWithAgentTrajectory({
       conversationId: opaqueConversationId(sessionId),
       runId: requestId,
@@ -1370,7 +1478,19 @@ async function runAgentSessionUnlocked(
       )
     ));
     errorMessage = assistantErrorMessage(finalAssistant);
-    if (errorMessage) {
+    const turnMetaForStatus = agent.state.messages
+      .slice(turnMessageStartIndex)
+      .reverse()
+      .map((msg) => (msg as unknown as { readonly localAgentMeta?: LocalAgentMeta }).localAgentMeta)
+      .find((meta): meta is LocalAgentMeta => Boolean(meta));
+    const isCancelled = config.signal?.aborted === true
+      || finalAssistant?.stopReason === "aborted"
+      || turnMetaForStatus?.stopReason === "cancelled";
+
+    if (isCancelled) {
+      console.info(`[agent-session] Turn cancelled for session "${sessionId}" (requestId=${requestId})`);
+      agentCache.delete(cacheKey);
+    } else if (errorMessage) {
       const failedError = errorMessage;
       await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
         type: "request_failed",
@@ -1394,59 +1514,113 @@ async function runAgentSessionUnlocked(
       cached.lastCommittedSeq = committed.seq;
     }
   } catch (error) {
-    await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
-      type: "request_failed",
-      version: 1,
-      sessionId,
-      requestId,
-      seq,
-      timestamp: Date.now(),
-      error: error instanceof Error ? error.message : String(error),
-    }));
+    if (config.signal?.aborted === true) {
+      console.info(`[agent-session] Turn aborted for session "${sessionId}" (requestId=${requestId})`);
+    } else {
+      await appendAgentTranscriptEvent(projectRoot, sessionId, (seq) => ({
+        type: "request_failed",
+        version: 1,
+        sessionId,
+        requestId,
+        seq,
+        timestamp: Date.now(),
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    }
     agentCache.delete(cacheKey);
     throw error;
   } finally {
+    config.signal?.removeEventListener("abort", onExternalAbort);
     unsubscribe();
+    cached.lastActive = Date.now();
+    markRunInactive(cacheKey);
+    pruneIdleAgentCache();
   }
 
   // ----- Extract result -----
   const allMessages = agent.state.messages;
+  const turnMessages = allMessages.slice(turnMessageStartIndex);
   finalAssistant ??= lastAssistantMessage(allMessages);
   const responseText = finalAssistant ? extractTextFromAssistant(finalAssistant) : "";
   errorMessage ??= assistantErrorMessage(finalAssistant);
-  const localMeta = (finalAssistant as unknown as {
-    readonly localAgentMeta?: {
-      readonly stopReason?: string;
-      readonly truncated?: boolean;
-      readonly usageSource?: "kernel" | "estimated";
-      readonly reasoning?: {
-        readonly requested?: string;
-        readonly supported: boolean;
-        readonly applied?: string;
-        readonly options?: ReadonlyArray<string>;
-        readonly error?: string;
-      };
-    };
-  } | undefined)?.localAgentMeta;
-  const resultUsage = localMeta || finalAssistant?.stopReason === "length"
+  const localMeta = [...turnMessages]
+    .reverse()
+    .filter((msg): msg is AssistantMessage => Boolean(msg && typeof msg === "object" && (msg as { role?: unknown }).role === "assistant"))
+    .map((msg) => (msg as unknown as { readonly localAgentMeta?: LocalAgentMeta }).localAgentMeta)
+    .find((meta): meta is LocalAgentMeta => Boolean(meta));
+
+  // Accumulate usage across all assistant messages produced in this turn (ignoring empty localAssistantStopStream placeholders).
+  const turnAssistantMessages = turnMessages.filter(
+    (msg): msg is AssistantMessage => Boolean(msg && typeof msg === "object" && (msg as { role?: unknown }).role === "assistant"),
+  );
+  let promptSum: number | undefined;
+  let completionSum: number | undefined;
+  let reasoningSum: number | undefined;
+  let totalSum: number | undefined;
+  const sources = new Set<UsageSource>();
+  for (const msg of turnAssistantMessages) {
+    const msgMeta = (msg as unknown as { readonly localAgentMeta?: LocalAgentMeta }).localAgentMeta;
+    const isEmptyStopPlaceholder = msg.content.length === 0
+      && msg.stopReason === "stop"
+      && !msg.usage?.input
+      && !msg.usage?.output
+      && !msg.usage?.totalTokens
+      && !msgMeta?.rawUsage;
+    if (isEmptyStopPlaceholder) continue;
+    if (msgMeta?.rawUsage) {
+      if (typeof msgMeta.rawUsage.promptTokens === "number") promptSum = (promptSum ?? 0) + msgMeta.rawUsage.promptTokens;
+      if (typeof msgMeta.rawUsage.completionTokens === "number") completionSum = (completionSum ?? 0) + msgMeta.rawUsage.completionTokens;
+      if (typeof msgMeta.rawUsage.reasoningOutputTokens === "number") reasoningSum = (reasoningSum ?? 0) + msgMeta.rawUsage.reasoningOutputTokens;
+      if (typeof msgMeta.rawUsage.totalTokens === "number") totalSum = (totalSum ?? 0) + msgMeta.rawUsage.totalTokens;
+      sources.add(msgMeta.usageSource ?? msgMeta.rawUsage.source ?? "estimated");
+    } else if (msg.usage) {
+      const hasNumbers = msg.usage.input > 0 || msg.usage.output > 0 || msg.usage.totalTokens > 0;
+      if (hasNumbers || typeof msg.usage.input === "number" || typeof msg.usage.output === "number" || typeof msg.usage.totalTokens === "number") {
+        if (typeof msg.usage.input === "number" && (hasNumbers || !msgMeta)) promptSum = (promptSum ?? 0) + msg.usage.input;
+        if (typeof msg.usage.output === "number" && (hasNumbers || !msgMeta)) completionSum = (completionSum ?? 0) + msg.usage.output;
+        if (typeof msg.usage.totalTokens === "number" && (hasNumbers || !msgMeta)) totalSum = (totalSum ?? 0) + msg.usage.totalTokens;
+        sources.add(msgMeta?.usageSource ?? (hasNumbers ? "actual" : "unknown"));
+      }
+    }
+  }
+  const usageSource: UsageSource = sources.has("estimated")
+    ? "estimated"
+    : sources.has("kernel")
+      ? "kernel"
+      : sources.has("actual")
+        ? "actual"
+        : "unknown";
+  const resultUsage = (promptSum !== undefined || completionSum !== undefined || totalSum !== undefined || reasoningSum !== undefined)
     ? {
-        ...(typeof finalAssistant?.usage?.input === "number" ? { promptTokens: finalAssistant.usage.input } : {}),
-        ...(typeof finalAssistant?.usage?.output === "number" ? { completionTokens: finalAssistant.usage.output } : {}),
-        ...(typeof finalAssistant?.usage?.totalTokens === "number" ? { totalTokens: finalAssistant.usage.totalTokens } : {}),
-        source: (localMeta?.usageSource ?? "estimated") as "kernel" | "estimated",
+        ...(promptSum !== undefined ? { promptTokens: promptSum } : {}),
+        ...(completionSum !== undefined ? { completionTokens: completionSum } : {}),
+        ...(reasoningSum !== undefined ? { reasoningOutputTokens: reasoningSum } : {}),
+        ...(totalSum !== undefined ? { totalTokens: totalSum } : {}),
+        source: usageSource,
       }
     : undefined;
+  const resolvedStopReason = localMeta?.stopReason
+    ?? (finalAssistant?.stopReason === "aborted" ? "cancelled" : finalAssistant?.stopReason === "length" ? "max_tokens" : undefined);
 
   return {
     responseText,
     messages: allMessages.slice(),
     ...(errorMessage ? { errorMessage } : {}),
-    ...(localMeta?.stopReason || finalAssistant?.stopReason === "length"
-      ? { stopReason: localMeta?.stopReason ?? "max_tokens" }
-      : {}),
+    ...(resolvedStopReason ? { stopReason: resolvedStopReason } : {}),
     ...(localMeta?.truncated === true || finalAssistant?.stopReason === "length" ? { truncated: true } : {}),
     ...(resultUsage ? { usage: resultUsage } : {}),
     ...(localMeta?.reasoning ? { reasoning: localMeta.reasoning } : {}),
+    ...(localMeta?.timing ? { timing: localMeta.timing } : {}),
+    ...(localMeta?.kernel ? { kernel: localMeta.kernel } : {}),
+    ...(localMeta?.mode ? { mode: localMeta.mode } : {}),
+    ...(localMeta?.model ? { model: localMeta.model } : {}),
+    ...(localMeta?.kernelSessionId ? { kernelSessionId: localMeta.kernelSessionId } : {}),
+    ...(localMeta?.streamed !== undefined ? { streamed: localMeta.streamed } : {}),
+    ...(localMeta?.quota ? { quota: localMeta.quota } : {}),
+    ...(localMeta?.contextWindow !== undefined ? { contextWindow: localMeta.contextWindow } : {}),
+    ...(localMeta?.capabilities ? { capabilities: localMeta.capabilities } : {}),
+    ...(localMeta?.firstEventAt !== undefined ? { firstEventAt: localMeta.firstEventAt } : {}),
+    ...(localMeta?.firstTextAt !== undefined ? { firstTextAt: localMeta.firstTextAt } : {}),
   };
 }
 
