@@ -16,7 +16,7 @@ $env:npm_config_cache = Join-Path $build 'npm-cache'
 $env:ELECTRON_CACHE = Join-Path $build 'electron-cache'
 $env:ELECTRON_BUILDER_CACHE = Join-Path $build 'electron-builder-cache'
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
-$env:ELECTRON_BUILDER_COMPRESSION_LEVEL = '3'
+$env:ELECTRON_BUILDER_COMPRESSION_LEVEL = '1'
 
 function Invoke-BuildCommand([string]$Command, [string[]]$CommandArguments) {
     & $Command @CommandArguments
@@ -40,11 +40,15 @@ try {
     if (!(Test-Path (Join-Path $runtime 'electron.exe'))) { throw 'Electron Windows runtime is missing.' }
     Copy-Item -LiteralPath $runtime -Destination $appDirectory -Recurse
     Rename-Item -LiteralPath (Join-Path $appDirectory 'electron.exe') -NewName 'Yanzhou Studio.exe'
-    Move-Item -LiteralPath $stage -Destination (Join-Path $appDirectory 'resources\app')
+    $resources = Join-Path $appDirectory 'resources'
+    foreach ($name in '快速上手.txt', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'icon.ico') {
+        Copy-Item -LiteralPath (Join-Path $stage $name) -Destination $resources
+    }
+    Invoke-BuildCommand 'node' @('desktop/node_modules/@electron/asar/bin/asar.js', 'pack', $stage, (Join-Path $resources 'app.asar'))
     if (!$PrepareOnly) {
         Push-Location $PSScriptRoot
         try {
-            Invoke-BuildCommand 'node' @('run-builder.cjs', '--win', '--x64', '--prepackaged', $appDirectory, '--config', 'builder.yml', "--config.directories.app=$(Join-Path $appDirectory 'resources\app')", "--config.directories.output=$out")
+            Invoke-BuildCommand 'node' @('run-builder.cjs', '--win', '--x64', '--prepackaged', $appDirectory, '--config', 'builder.yml', "--config.directories.app=$stage", "--config.directories.output=$out")
         } finally {
             Pop-Location
         }

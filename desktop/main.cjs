@@ -1,6 +1,6 @@
 const { app, BrowserWindow, dialog, Menu, session, shell } = require("electron");
 const { randomBytes, randomUUID } = require("node:crypto");
-const { mkdirSync } = require("node:fs");
+const { existsSync, mkdirSync } = require("node:fs");
 const { createRequire } = require("node:module");
 const { cp, mkdir, readFile, readdir, rename, stat, writeFile } = require("node:fs/promises");
 const { basename, dirname, extname, isAbsolute, join, relative, resolve } = require("node:path");
@@ -14,7 +14,11 @@ mkdirSync(dataHome, { recursive: true });
 app.setPath("userData", dataHome);
 
 const sourceCommit = "52075bb97422a07315a27094c666dd87e60506b7";
-const guideFile = join(__dirname, "快速上手.txt");
+function resourceFile(name) {
+  const installed = join(process.resourcesPath, name);
+  return existsSync(installed) ? installed : join(__dirname, name);
+}
+const guideFile = resourceFile("快速上手.txt");
 const settingsFile = join(dataHome, "workspace.json");
 const directories = ["books", "worlds", "dramas", "storyboards", "translations", "genres", "skills", "prompt", "interactive-films", ".inkos"];
 const mime = { ".js": "application/javascript", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".woff": "font/woff", ".wasm": "application/wasm", ".html": "text/html; charset=utf-8" };
@@ -171,7 +175,7 @@ async function start() {
   viewSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   viewSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => callback({ requestHeaders: { ...details.requestHeaders, "x-yanzhou-session": secret } }));
 
-  window = new BrowserWindow({ title: edition, icon: join(__dirname, "icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
+  window = new BrowserWindow({ title: edition, icon: resourceFile("icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
     webPreferences: { session: viewSession, sandbox: true, contextIsolation: true, nodeIntegration: false } });
   window.on("ready-to-show", () => window.show());
   window.webContents.on("page-title-updated", (event) => event.preventDefault());

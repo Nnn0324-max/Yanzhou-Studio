@@ -2,7 +2,7 @@ appId: org.yanzhou.studio
 productName: Yanzhou Studio
 electronVersion: 45.8.3
 npmRebuild: false
-asar: false
+asar: true
 compression: normal
 files:
   - '**/*'
