@@ -330,6 +330,10 @@ vi.mock("@actalk/inkos-core", async (importOriginal) => {
     chatCompletion: chatCompletionMock,
     runWorkerAgent: runWorkerAgentMock,
     loadProjectConfig: loadProjectConfigMock,
+    registerLocalAgentRunner: vi.fn(),
+    LOCAL_AGENT_SERVICE: actual.LOCAL_AGENT_SERVICE,
+    LOCAL_AGENT_DEFAULT_MODEL: actual.LOCAL_AGENT_DEFAULT_MODEL,
+    LOCAL_AGENT_BASE_URL: actual.LOCAL_AGENT_BASE_URL,
     processProjectInteractionRequest: processProjectInteractionRequestMock,
     createInteractionToolsFromDeps: createInteractionToolsFromDepsMock,
     deleteLatestChapter: deleteLatestChapterMock,
@@ -1665,7 +1669,7 @@ describe("createStudioServer daemon lifecycle", () => {
 
     expect(save.status).toBe(400);
     await expect(save.json()).resolves.toMatchObject({
-      error: expect.stringContaining("Studio 运行时不支持"),
+        error: expect.stringContaining("砚舟工作台运行时不支持"),
     });
   });
 
@@ -5859,7 +5863,7 @@ describe("createStudioServer daemon lifecycle", () => {
     expect(response.status).toBe(500);
     const json = await response.json() as { error: { code: string; message: string }; response: string };
     expect(json.error.code).toBe("AGENT_INTERNAL_ERROR");
-    expect(json.error.message).toContain("InkOS 内部流程错误");
+    expect(json.error.message).toContain("砚舟内部流程错误");
     expect(json.error.message).toContain("missing YAML frontmatter delimiters");
     expect(json.error.message).not.toMatch(/kkaiapi/i);
     expect(json.response).toBe(json.error.message);

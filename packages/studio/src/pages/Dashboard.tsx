@@ -7,6 +7,7 @@ import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
 import { deriveActiveBookIds, shouldRefetchBookCollections } from "../hooks/use-book-activity";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { FeedbackFooter } from "../components/FeedbackLink";
 import {
   Plus,
   BookOpen,
@@ -162,21 +163,24 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
 
   if (!data?.books.length) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[60vh] text-center fade-in">
-        <div className="w-20 h-20 rounded-full bg-primary/5 flex items-center justify-center mb-8">
-          <BookOpen size={40} className="text-primary/20" />
+      <div className="flex flex-col fade-in">
+        <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
+          <div className="w-20 h-20 rounded-full bg-primary/5 flex items-center justify-center mb-8">
+            <BookOpen size={40} className="text-primary/20" />
+          </div>
+          <h2 className="font-serif text-3xl italic text-foreground/80 mb-3">{t("dash.noBooks")}</h2>
+          <p className="text-sm text-muted-foreground max-w-xs leading-relaxed mb-10">
+            {t("dash.createFirst")}
+          </p>
+          <button
+            onClick={nav.toBookCreate}
+            className="group flex items-center gap-2 px-8 py-3.5 rounded-xl text-sm font-bold bg-primary text-primary-foreground hover:scale-105 active:scale-95 transition-all shadow-lg shadow-primary/20"
+          >
+            <Plus size={18} />
+            {t("nav.newBook")}
+          </button>
         </div>
-        <h2 className="font-serif text-3xl italic text-foreground/80 mb-3">{t("dash.noBooks")}</h2>
-        <p className="text-sm text-muted-foreground max-w-xs leading-relaxed mb-10">
-          {t("dash.createFirst")}
-        </p>
-        <button
-          onClick={nav.toBookCreate}
-          className="group flex items-center gap-2 px-8 py-3.5 rounded-xl text-sm font-bold bg-primary text-primary-foreground hover:scale-105 active:scale-95 transition-all shadow-lg shadow-primary/20"
-        >
-          <Plus size={18} />
-          {t("nav.newBook")}
-        </button>
+        <FeedbackFooter />
       </div>
     );
   }
@@ -364,6 +368,8 @@ export function Dashboard({ nav, sse, theme, t }: { nav: Nav; sse: { messages: R
           </div>
         </div>
       )}
+
+      <FeedbackFooter />
 
       <style>{`
         @keyframes progress {

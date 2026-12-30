@@ -1,10 +1,10 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$BuildDirectory = (Join-Path $PSScriptRoot '..\..\windows-build'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\..\outputs'),
     [ValidateSet('standard', 'auto', 'all')]
     [string]$Edition = 'all',
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.2.1',
     [string]$UpdateBaseUrl = 'https://update.fossradar.com',
     [switch]$ReuseDependencies,
     [switch]$ReuseBuild,

@@ -6,6 +6,7 @@ import { getEndpoint } from "../llm/providers/index.js";
 import { guessServiceFromBaseUrl, resolveServicePreset, resolveServiceProviderFamily } from "../llm/service-presets.js";
 import { isApiKeyOptionalForEndpoint } from "./llm-endpoint-auth.js";
 import { cliOverlayEnv, legacyEnv, studioIgnoredEnv, type LLMEnvLayers, type LLMEnvMap } from "./llm-env.js";
+import { LOCAL_AGENT_BASE_URL, LOCAL_AGENT_SERVICE, isLocalAgentService } from "../llm/local-agent.js";
 
 export type LLMConsumer = "studio" | "cli" | "daemon" | "deploy";
 export type LLMConfigMode = "studio-project" | "cli-project" | "legacy-env";
@@ -100,7 +101,7 @@ export async function resolveEffectiveLLMConfig(
   const provider = typeof llm.provider === "string" ? llm.provider : undefined;
   const baseUrl = typeof llm.baseUrl === "string" ? llm.baseUrl : undefined;
   const apiKey = typeof llm.apiKey === "string" ? llm.apiKey : "";
-  if (!apiKey && input.requireApiKey !== false && !isApiKeyOptionalForEndpoint({ provider, baseUrl })) {
+  if (!apiKey && input.requireApiKey !== false && !isLocalAgentService(llm.service) && !isApiKeyOptionalForEndpoint({ provider, baseUrl })) {
     throw new Error(
       configMode === "studio-project"
         ? "Studio LLM API key not set. Open Studio services and save an API key for the selected service."
@@ -125,7 +126,7 @@ async function readProjectConfig(root: string): Promise<Record<string, unknown>>
     await access(configPath);
   } catch {
     throw new Error(
-      `inkos.json not found in ${root}.\nMake sure you are inside an InkOS project directory (cd into the project created by 'inkos init').`,
+      `inkos.json not found in ${root}.\nMake sure you are inside an Yanzhou project directory (cd into the project created by 'inkos init').`,
     );
   }
 
@@ -307,6 +308,15 @@ async function applyLegacyEnvConfig(
 }
 
 function applyServiceEntry(llm: Record<string, unknown>, entry: ServiceConfigEntry): void {
+  if (isLocalAgentService(entry.service)) {
+    llm.service = LOCAL_AGENT_SERVICE;
+    llm.provider = "custom";
+    llm.baseUrl = entry.baseUrl ?? LOCAL_AGENT_BASE_URL;
+    if (entry.temperature !== undefined) llm.temperature = entry.temperature;
+    llm.apiFormat = entry.apiFormat ?? "chat";
+    llm.stream = entry.stream ?? false;
+    return;
+  }
   const endpoint = getEndpoint(entry.service);
   const transportDefaults = endpoint?.transportDefaults;
   llm.service = entry.service;
@@ -424,6 +434,9 @@ function selectServiceEntry(
 
 function synthesizeServiceEntry(service: unknown): ServiceConfigEntry | undefined {
   if (typeof service !== "string" || service.length === 0) return undefined;
+  if (isLocalAgentService(service)) {
+    return { service: LOCAL_AGENT_SERVICE };
+  }
   if (service.startsWith("custom:")) {
     return { service: "custom", name: service.slice("custom:".length) || "Custom" };
   }

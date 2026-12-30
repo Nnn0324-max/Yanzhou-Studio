@@ -14,6 +14,7 @@ import {
 interface Nav {
   toDashboard: () => void;
   toBook: (id: string) => void;
+  toBookCreate?: () => void;
 }
 
 interface PlatformOption {
@@ -163,13 +164,13 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     draftHeading: "当前基础设定草案",
     missingHeading: "还缺这些关键信息",
     missingHint: "这些字段未必都要一次填满，但缺得太多时不要急着建书。",
-    syncedHint: "这份草案和 TUI / Studio Chat 共享。",
+    syncedHint: "这份草案和 TUI / 砚舟对话共享。",
     helperTitle: "建议这样推进",
     helperBody: "先定世界观和主角，再定核心冲突、简介和卷一方向。想看当前草案时，可以在 TUI 里用 /draft。",
   },
   en: {
     idleTitle: "Start from a rough idea",
-    idleBody: "Fill in the title, genre, and story core first. InkOS will generate the foundation and open the new workspace.",
+    idleBody: "Fill in the title, genre, and story core first. Yanzhou will generate the foundation and open the new workspace.",
     formHeading: "Book basics",
     formHint: "These fields go straight into creation. A concrete brief gives the foundation generator better material.",
     titleLabel: "Title",
@@ -199,7 +200,7 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     draftHeading: "Current foundation draft",
     missingHeading: "Still missing",
     missingHint: "You do not need every field immediately, but do not create the book while the foundation is still vague.",
-    syncedHint: "This draft is shared with TUI and Studio Chat.",
+    syncedHint: "This draft is shared with TUI and Yanzhou Chat.",
     helperTitle: "Recommended flow",
     helperBody: "Lock the world and protagonist first, then settle the conflict, blurb, and volume-one direction. In TUI, use /draft to inspect the same draft.",
   },
@@ -579,6 +580,8 @@ export async function waitForBookReady(
 export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunction }) {
   const c = useColors(theme);
   const { data: project } = useApi<{ language: string }>("/project");
+  const { data: defaultModelInfo } = useApi<{ service: string | null; defaultModel: string | null }>("/project/default-model");
+  const usingLocalAgent = defaultModelInfo?.service === "local-agent";
   const projectLang = (project?.language ?? "zh") as "zh" | "en";
   const copy = PAGE_COPY[projectLang];
   const platformChoices = platformOptionsForLanguage(projectLang);
@@ -801,9 +804,21 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
         <span>{t("bread.newBook")}</span>
       </div>
 
-      <div className="space-y-3">
-        <h1 className="font-serif text-4xl">{t("create.title")}</h1>
-        <p className="text-sm text-muted-foreground leading-7 max-w-2xl">{copy.idleBody}</p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="space-y-3">
+          <h1 className="font-serif text-4xl">{t("create.title")}</h1>
+          <p className="text-sm text-muted-foreground leading-7 max-w-2xl">{copy.idleBody}</p>
+        </div>
+        {nav.toBookCreate && (
+          <button
+            type="button"
+            data-testid="book-create-chat-link"
+            onClick={nav.toBookCreate}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/60 px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+          >
+            {projectLang === "zh" ? "改用对话创建" : "Switch to chat creation"}
+          </button>
+        )}
       </div>
 
       {error && (
@@ -818,7 +833,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]">
+      <div className={usingLocalAgent ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]"}>
         <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-5">
           <div className="space-y-1">
             <div className="text-[11px] uppercase text-muted-foreground font-bold">
@@ -826,6 +841,13 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
             </div>
             <p className="text-xs text-muted-foreground leading-6">{copy.formHint}</p>
           </div>
+          {usingLocalAgent && (
+            <div data-testid="book-create-local-agent-note" className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-6 text-primary">
+              {projectLang === "zh"
+                ? "当前使用本机 Agent：填写信息后点击「创建书籍」，将由本机内核完成规划与基础设定。首次生成可能需要几分钟，期间请保持工作台打开。"
+                : "Local agent is active: fill in the form and choose Create book. The local kernel will plan the book and generate its foundation; the first run may take a few minutes, so keep the app open."}
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="space-y-2">
@@ -915,7 +937,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           </button>
         </section>
 
-        <aside className="space-y-4">
+        {!usingLocalAgent && (<aside className="space-y-4">
           <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
             <div className="space-y-1">
               <div className="text-[11px] uppercase text-muted-foreground font-bold">
@@ -1044,7 +1066,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
               </div>
             )}
           </section>
-        </aside>
+        </aside>)}
       </div>
     </div>
   );

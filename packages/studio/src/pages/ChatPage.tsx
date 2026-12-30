@@ -76,7 +76,38 @@ interface Nav {
   toServices: () => void;
   toFilm: (projectId: string) => void;
   toFilmStudio: (projectId: string) => void;
+  toBookCreateForm?: () => void;
 }
+
+const BOOK_CREATE_STARTERS = [
+  {
+    key: "mystery",
+    titleZh: "都市悬疑",
+    titleEn: "Urban mystery",
+    descZh: "海港邮差在退潮时收到未来来信",
+    descEn: "A harbor postman receives letters from tomorrow",
+    promptZh: "我想写一部都市悬疑小说：主角是一名海港邮差，在退潮时收到一封来自未来的信，信里预告了一起事故。目标 10 章，每章 2000 字。",
+    promptEn: "Write an urban mystery: a harbor postman receives a letter from tomorrow that predicts an accident. Target 10 chapters, 2000 words each.",
+  },
+  {
+    key: "scifi",
+    titleZh: "近未来科幻",
+    titleEn: "Near-future sci-fi",
+    descZh: "记忆像邮件一样被寄送",
+    descEn: "Memories delivered like mail",
+    promptZh: "我想写一部近未来科幻小说：记忆可以像邮件一样寄送，主角是一名负责投递记忆的邮差，却发现一封寄给自己的空白信。目标 10 章，每章 2000 字。",
+    promptEn: "Write a near-future sci-fi: memories can be mailed, and a memory courier finds a blank letter addressed to himself. Target 10 chapters, 2000 words each.",
+  },
+  {
+    key: "cozy",
+    titleZh: "日常治愈",
+    titleEn: "Cozy slice of life",
+    descZh: "海边旧邮局重新开张",
+    descEn: "An old seaside post office reopens",
+    promptZh: "我想写一部日常治愈小说：海边旧邮局重新开张，主角替不会写信的人代笔，慢慢解开街坊们的心结。目标 10 章，每章 2000 字。",
+    promptEn: "Write a cozy slice-of-life: an old seaside post office reopens, and the protagonist writes letters for neighbors and slowly untangles their knots. Target 10 chapters, 2000 words each.",
+  },
+] as const;
 
 export interface ChatPageProps {
   readonly activeBookId?: string;
@@ -767,8 +798,8 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const emptyGuidance = (() => {
     if (currentSessionKind === "short") {
       return isZh
-        ? "说一个短篇方向、标题灵感、人物压力或核心冲突，我会走 InkOS Short 生成正文、简介和封面。"
-        : "Describe a short-fiction direction, title hook, pressure, or core conflict to run InkOS Short.";
+        ? "说一个短篇方向、标题灵感、人物压力或核心冲突，我会走砚舟短篇生成正文、简介和封面。"
+        : "Describe a short-fiction direction, title hook, pressure, or core conflict to run Yanzhou Short.";
     }
     if (currentSessionKind === "play") {
       return isZh
@@ -782,6 +813,24 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
 
   return (
     <div className="flex flex-col h-full flex-1 min-w-0 relative">
+      {mode === "book-create" && (
+        <div data-testid="book-create-modebar" className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 bg-card/30 px-5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{isZh ? "对话创建" : "Chat creation"}</span>
+            <span>{isZh ? "先描述创意，确认后再开始创作" : "Describe the idea, confirm, then start writing"}</span>
+          </div>
+          {nav.toBookCreateForm && (
+            <button
+              type="button"
+              data-testid="book-create-form-link"
+              onClick={nav.toBookCreateForm}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+            >
+              {isZh ? "用表单精确创建" : "Use structured form"}
+            </button>
+          )}
+        </div>
+      )}
       {/* Message scroll area */}
       <div
         ref={scrollRef}
@@ -823,14 +872,57 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
             </div>
           </div>
         ) : messages.length === 0 && !loading ? (
-          <div className="h-full flex flex-col items-center justify-center text-center select-none">
-            <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center mb-4 bg-secondary/30 opacity-40">
-              <BotMessageSquare size={24} className="text-muted-foreground" />
+          mode === "book-create" ? (
+            <div className="h-full flex flex-col items-center justify-center text-center select-none px-4 py-8">
+              <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center mb-4 bg-secondary/30 opacity-60">
+                <BotMessageSquare size={24} className="text-muted-foreground" />
+              </div>
+              <h2 className="font-serif text-3xl text-foreground">{isZh ? "从一个想法开始" : "Start with an idea"}</h2>
+              <p className="mt-2 text-sm text-muted-foreground/80 max-w-xl leading-7">
+                {isZh
+                  ? "告诉我题材、主角和核心冲突。我会先整理成一张确认卡，由你确认后再开始创作。"
+                  : "Tell me the genre, protagonist and core conflict. I will prepare a confirmation card before any writing starts."}
+              </p>
+              <div data-testid="book-create-starters" className="mt-6 grid w-full max-w-2xl gap-2 sm:grid-cols-3">
+                {BOOK_CREATE_STARTERS.map((starter) => (
+                  <button
+                    key={starter.key}
+                    type="button"
+                    onClick={() => setInput(isZh ? starter.promptZh : starter.promptEn)}
+                    className="rounded-xl border border-border/50 bg-card/70 p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5"
+                  >
+                    <div className="text-xs font-semibold text-foreground">{isZh ? starter.titleZh : starter.titleEn}</div>
+                    <div className="mt-1 text-[11px] leading-5 text-muted-foreground/80">{isZh ? starter.descZh : starter.descEn}</div>
+                  </button>
+                ))}
+              </div>
+              <p className="mt-3 text-[11px] text-muted-foreground/60">
+                {isZh ? "点击卡片只会把灵感填入输入框，不会自动发送；可修改后再发送。" : "Clicking a card only fills the input; nothing is sent until you press send."}
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground/70">
+                {isZh ? `当前模型：${selectedModelLabel}` : `Current model: ${selectedModelLabel}`}
+              </p>
+              {nav.toBookCreateForm && (
+                <button
+                  type="button"
+                  data-testid="book-create-form-link-empty"
+                  onClick={nav.toBookCreateForm}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3.5 py-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+                >
+                  {isZh ? "想精确控制书名、平台和字数？用表单创建" : "Prefer exact title, platform and length? Use the structured form"}
+                </button>
+              )}
             </div>
-            <p className="text-sm text-muted-foreground/70 max-w-md leading-7">
-              {emptyGuidance}
-            </p>
-          </div>
+          ) : (
+            <div className="h-full flex flex-col items-center justify-center text-center select-none">
+              <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center mb-4 bg-secondary/30 opacity-40">
+                <BotMessageSquare size={24} className="text-muted-foreground" />
+              </div>
+              <p className="text-sm text-muted-foreground/70 max-w-md leading-7">
+                {emptyGuidance}
+              </p>
+            </div>
+          )
         ) : (
           <div className="max-w-3xl mx-auto space-y-4">
             {messages.map((msg, i) => (
@@ -1087,7 +1179,9 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void onSend(input); } }}
-                  placeholder={isZh ? "输入指令..." : "Enter command..."}
+                  placeholder={isZh
+                    ? (mode === "book-create" ? "描述你想写的故事：题材、主角、核心冲突…" : "输入指令...")
+                    : (mode === "book-create" ? "Describe your story: genre, protagonist, core conflict..." : "Enter command...")}
                   disabled={!activeSessionId}
                   rows={1}
                   className="flex-1 bg-transparent text-base leading-7 placeholder:text-muted-foreground/50 outline-none! border-none! ring-0! shadow-none focus:outline-none! focus:ring-0! focus:border-none! resize-none disabled:opacity-50 max-h-[200px] overflow-y-auto"

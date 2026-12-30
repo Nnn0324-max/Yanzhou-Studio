@@ -7,6 +7,7 @@ import { useServiceStore } from "../store/service";
 import type { EndpointGroup, ServiceInfo } from "../store/service";
 import { ServiceQuickLinks, getServiceQuickLinks } from "../components/ServiceQuickLinks";
 import { ServiceConfigSourceCard } from "../components/ServiceConfigSourceCard";
+import { LocalAgentPanel } from "../components/LocalAgentPanel";
 
 interface Nav {
   toDashboard: () => void;
@@ -347,6 +348,8 @@ export function ServiceListPage({ nav }: { nav: Nav }) {
       <h1 className="font-serif text-2xl">{tr("服务商管理", "Providers")}</h1>
 
       <ServiceConfigSourceCard onChange={() => { void refreshServices(); }} />
+
+      <LocalAgentPanel onChanged={() => { void refreshServices(); }} />
 
       <CoverConfigCard />
 

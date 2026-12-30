@@ -3,6 +3,7 @@ import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
 import { Sidebar } from "./components/Sidebar";
 import { Dashboard } from "./pages/Dashboard";
+import { BookCreate } from "./pages/BookCreate";
 import { ChatPage } from "./pages/ChatPage";
 import { BookDetail } from "./pages/BookDetail";
 import { ChapterReader } from "./pages/ChapterReader";
@@ -33,7 +34,7 @@ import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
 import { Sun, Moon } from "lucide-react";
 import { House } from "lucide-react";
-import { DesktopWelcome } from "./pages/DesktopWelcome";
+import { FeedbackHeaderLink } from "./components/FeedbackLink";
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -55,8 +56,6 @@ export function deriveStartupGate(input: {
 }
 
 export function App() {
-  const desktop = document.documentElement.dataset.desktop === "true";
-  const [showGuided, setShowGuided] = useState(desktop && !window.location.hash);
   const { route, setRoute } = useHashRoute();
   const sse = useSSE();
   const { theme, setTheme } = useTheme();
@@ -98,6 +97,7 @@ export function App() {
     toBook: (bookId: string) => setRoute({ page: "book", bookId }),
     toBookSettings: (bookId: string) => setRoute({ page: "book-settings", bookId }),
     toBookCreate: () => setRoute({ page: "book-create" }),
+    toBookCreateForm: () => setRoute({ page: "book-create-form" }),
     toChapter: (bookId: string, chapterNumber: number) =>
       setRoute({ page: "chapter", bookId, chapterNumber }),
     toAnalytics: (bookId: string) => setRoute({ page: "analytics", bookId }),
@@ -176,15 +176,6 @@ export function App() {
     );
   }
 
-  if (desktop && showGuided) return <div className="min-h-screen bg-background text-foreground">
-    <DesktopWelcome
-      onAdvanced={() => { setShowGuided(false); nav.toDashboard(); }}
-      onServices={() => { setShowGuided(false); nav.toServices(); }}
-      onBook={(id) => { setShowGuided(false); nav.toBookSettings(id); }}
-      onChapter={(id, chapter) => { setShowGuided(false); nav.toChapter(id, chapter); }}
-    />
-  </div>;
-
   return (
     <div className="h-screen bg-background text-foreground flex overflow-hidden font-sans">
       {/* Left Sidebar */}
@@ -195,19 +186,19 @@ export function App() {
         {/* Header Strip */}
         <header className="h-14 shrink-0 flex items-center justify-between px-8 border-b border-border/40">
           <div className="flex items-center gap-2">
-             <button
-               onClick={nav.toDashboard}
-               className="inline-flex items-center gap-2 rounded-lg border border-border/50 bg-card/70 px-3.5 py-2 text-[17px] font-semibold text-foreground hover:bg-secondary/50 transition-colors"
-             >
-               <House size={18} />
-               <span>{t("bread.home")}</span>
-               <span className="text-muted-foreground/70">/</span>
-               <span className="font-serif">{desktop ? "砚舟" : "InkOS Studio"}</span>
-             </button>
-             {desktop && <button className="rounded-lg border border-border px-3 py-2 text-sm" onClick={() => setShowGuided(true)}>新手创作</button>}
+            <button
+              onClick={nav.toDashboard}
+              className="inline-flex items-center gap-2 rounded-lg border border-border/50 bg-card/70 px-3.5 py-2 text-[17px] font-semibold text-foreground hover:bg-secondary/50 transition-colors"
+            >
+              <House size={18} />
+              <span>{t("bread.home")}</span>
+              <span className="text-muted-foreground/70">/</span>
+              <span className="font-serif">砚舟小说工作台</span>
+            </button>
           </div>
 
           <div className="flex items-center gap-3">
+            <FeedbackHeaderLink />
             <div className="flex gap-0.5 bg-muted/50 rounded-lg p-0.5">
               <button
                 onClick={async () => {
@@ -254,6 +245,11 @@ export function App() {
                 t={t}
                 sse={sse}
               />
+            </div>
+          )}
+          {route.page === "book-create-form" && (
+            <div className="mx-auto w-full max-w-5xl px-6 py-12 md:px-12 lg:py-16 fade-in">
+              <BookCreate nav={nav} theme={theme} t={t} />
             </div>
           )}
           {route.page === "chat" && (

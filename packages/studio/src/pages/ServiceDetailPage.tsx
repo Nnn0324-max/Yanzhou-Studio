@@ -3,6 +3,7 @@ import { fetchJson } from "../hooks/use-api";
 import { useServiceStore } from "../store/service";
 import { Eye, EyeOff, Loader2, ArrowLeft, Plus, Trash2, X } from "lucide-react";
 import { ServiceQuickLinks } from "../components/ServiceQuickLinks";
+import { LocalAgentPanel, LOCAL_AGENT_SERVICE_ID } from "../components/LocalAgentPanel";
 import { tr } from "../lib/app-language";
 import {
   deleteServiceConfig,
@@ -33,6 +34,38 @@ function DetailSkeleton() {
 }
 
 export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: Nav }) {
+  if (serviceId === LOCAL_AGENT_SERVICE_ID) return <LocalAgentDetailPage nav={nav} />;
+  return <GenericServiceDetailPage serviceId={serviceId} nav={nav} />;
+}
+
+/** 本机 Agent 内核：直接复用 LocalAgentPanel，不显示 API Key / Base URL / 协议等通用表单。 */
+function LocalAgentDetailPage({ nav }: { nav: Nav }) {
+  const refreshServices = useServiceStore((s) => s.refreshServices);
+  return (
+    <div className="max-w-xl mx-auto space-y-6">
+      {/* Back */}
+      <button
+        onClick={nav.toServices}
+        className="inline-flex items-center gap-2 rounded-lg border border-border/50 bg-card/60 px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary/50 transition-colors"
+      >
+        <ArrowLeft size={14} />
+        {tr("返回服务商管理", "Back to providers")}
+      </button>
+
+      <div className="flex items-center gap-3">
+        <h1 className="font-serif text-2xl">{tr("本机 Agent 内核", "Local agent kernel")}</h1>
+      </div>
+
+      <LocalAgentPanel
+        variant="detailed"
+        hideWhenUnavailable={false}
+        onChanged={() => { void refreshServices(); }}
+      />
+    </div>
+  );
+}
+
+function GenericServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: Nav }) {
   // -- Service store --
   const services = useServiceStore((s) => s.services);
   const loading = useServiceStore((s) => s.servicesLoading);

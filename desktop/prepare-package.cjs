@@ -4,7 +4,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const stage = path.resolve(process.argv[2]);
 const channel = (process.argv[3] || process.env.YANZHOU_EDITION || "standard") === "auto" ? "auto" : "standard";
-const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.1.0";
+const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.2.1";
 const updateBaseUrl = process.argv[5] || process.env.YANZHOU_UPDATE_URL || (channel === "auto" ? "https://update.fossradar.com" : "");
 const workspaceCli = path.join(root, "packages", "cli");
 const packageEntries = new Map();
@@ -93,7 +93,7 @@ const editionMeta = {
   updateBaseUrl: channel === "auto" ? updateBaseUrl : "",
 };
 fs.writeFileSync(path.join(stage, "edition.json"), JSON.stringify(editionMeta, null, 2));
-for (const file of ["main.cjs", "local-agent.cjs", "updater.cjs", "preload-updater.cjs", "updater-ui.html", "快速上手.txt", "icon.ico"]) {
+for (const file of ["main.cjs", "local-agent.cjs", "local-agent-presets.cjs", "updater.cjs", "preload-updater.cjs", "updater-ui.html", "快速上手.txt", "icon.ico"]) {
   fs.copyFileSync(path.join(__dirname, file), path.join(stage, file));
 }
 fs.copyFileSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));

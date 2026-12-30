@@ -2,6 +2,7 @@ import { useApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
+import { tr } from "../lib/app-language";
 import { Stethoscope, CheckCircle2, XCircle, Loader2 } from "lucide-react";
 
 interface DoctorChecks {
@@ -64,7 +65,13 @@ export function DoctorView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           <CheckRow label={t("doctor.booksDir")} ok={data.booksDir} detail={`${data.bookCount} book(s)`} />
           {data.llmConfigured === undefined
             ? <CheckRow label={t("doctor.llmApi")} ok={data.llmConnected} detail={data.llmConnected ? t("doctor.connected") : t("doctor.failed")} />
-            : <CheckRow label="模型配置" ok={data.llmConfigured} detail={data.llmConfigured ? "已配置，可在模型设置测试连接" : "未配置，可继续使用免密钥演练"} />}
+            : <CheckRow
+                label={tr("模型配置", "Model config")}
+                ok={data.llmConfigured}
+                detail={data.llmConfigured
+                  ? tr("已配置，可在模型设置测试连接", "Configured — test the connection in Model Config")
+                  : tr("未配置，请在“模型配置”中添加模型服务", "Not configured — add a model service in Model Config")}
+              />}
         </div>
       )}
 

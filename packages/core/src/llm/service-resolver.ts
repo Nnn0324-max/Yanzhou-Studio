@@ -5,6 +5,10 @@ import { getServiceApiKey } from "./secrets.js";
 import { getEndpoint } from "./providers/index.js";
 import type { InkosEndpoint } from "./providers/types.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
+import {
+  LOCAL_AGENT_PI_BASE_URL,
+  isLocalAgentService,
+} from "./local-agent.js";
 
 export interface ResolvedModel {
   model: Model<Api>;
@@ -32,6 +36,23 @@ export async function resolveServiceModel(
   customBaseUrl?: string,
   customApiFormat?: "chat" | "responses",
 ): Promise<ResolvedModel> {
+  if (isLocalAgentService(service)) {
+    return {
+      model: {
+        id: modelId,
+        name: "本机 Agent",
+        api: "openai-completions" as Api,
+        provider: "local-agent",
+        baseUrl: LOCAL_AGENT_PI_BASE_URL,
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 200_000,
+        maxTokens: 32_768,
+      },
+      apiKey: "local-agent",
+    };
+  }
   // Determine pi-ai provider
   const baseService = service.startsWith("custom:") ? "custom" : service;
   const preset = resolveServicePreset(baseService);

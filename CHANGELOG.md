@@ -2,6 +2,94 @@
 
 [English](CHANGELOG.en.md) | 中文
 
+## 砚舟小说工作台 v1.2.1（2026-12-30）
+
+### 修复
+
+- 修复 `isLikelyFailedToolResult` 误判：此前会扫描工具结果全文中的“失败/error/failed”等词，导致本机 Agent 通过对话创建作品时，只要 `propose_action` 成功确认卡的简介里出现“调查失败”等创作用语，就被当成工具失败并返回 502 `AGENT_ACTION_NOT_EXECUTED`。现在以工具执行状态为准，`propose_action` 的成功结果不再做全文关键词匹配。
+- 修复/完善本机 Agent 对话创建的参数规范：工具协议补充 `propose_action`（`create_book`）的 schema 示例，明确 `createBook` 只包含 `title/genre/platform/language/targetChapters/chapterWordCount`，不要加入 `blurb` 等 schema 外字段，故事简介写入 `instruction`。
+
+### 优化
+
+- 新书创作体验升级：
+  - 对话创建页新增顶部模式条与「用表单精确创建」入口；空状态改为「从一个想法开始」，提供都市悬疑/近未来科幻/日常治愈 3 个灵感卡，**点击只填入输入框，不自动发送**，并显示当前模型。
+  - 输入框提示改为「描述你想写的故事：题材、主角、核心冲突…」，降低首次使用门槛。
+  - 新增 `/book/new/form` 结构化创建表单：可精确填写书名、题材、平台、目标章数、每章字数和故事简介；当默认模型为本机 Agent 时，表单隐藏 AI 草案助手并显示「本机 Agent 直连创建」说明，直接调用本机内核完成规划与基础设定。
+  - 表单页提供「改用对话创建」按钮，两种创作方式可随时切换。
+- `desktop/smoke-windows.cjs` 新增 `--no-model` 模式：不调用任何真实模型/本机 Agent，仅验证界面、旧作品库兼容、草稿自动保存/恢复与导出，便于不消耗模型额度时做回归。
+
+### 测试结果
+
+- Studio 全量测试：64 个测试文件 / 609 项通过（新增工具失败判定、本机 Agent 对话提案、创建表单路由等测试）。
+- Core 受影响测试：5 个测试文件 / 160 项通过。
+- 1.2.1 `auto` 打包（纯 ASCII 构建/输出路径）：通过，产出 `Yanzhou-Studio-1.2.1-auto-win-x64-setup.exe` 与 `Yanzhou-Studio-1.2.1-auto-win-x64-portable.exe`；`app.asar` 含 `local-agent-presets.cjs`、`edition.json`（`auto` / `https://update.fossradar.com` / `1.2.1`）、会话草稿与最新前端资源。
+- 安装版 `--no-model` GUI 回归：通过（约 16s，不调用任何真实模型/本机 Agent）：工作台启动、无新手模式、旧作品库读取、新书对话空状态与 3 个灵感卡填词、表单切换、本机 Agent 表单直连说明（隐藏 AI 草案助手）、章节草稿自动保存/退出重启恢复/保存、UI 导出 TXT+Word、下载导出校验。
+- 便携版 `--no-model` GUI 回归：通过（约 25s，不调用任何真实模型/本机 Agent），覆盖同上链路。
+- 说明：1.2.1 的修复与界面改动仅通过单元测试、类型检查、构建与 `--no-model` GUI 回归验证，**未调用 Codex 或其他真实模型**，避免消耗用户额度；本机 Agent 真实创作链路的最后一次实测来自 1.2.0（Codex/DSH/OpenCode/Antigravity 等见 1.2.0 条目）。
+
+### 已知问题
+
+- 与 1.2.0 相同：安装包无商业签名；Claude Code/Gemini CLI 未真实安装验证；DSH 长文本创作可能较慢；1.2.1 未新增真实模型调用验证，依靠单元测试与无模型 GUI 回归验证界面与流程。
+
+### 升级与回滚注意事项
+
+- 由 1.2.0 原地升级到 1.2.1，不会清空 `%APPDATA%\YanzhouStudio\作品库`；`v1.2.0` 发行目录保持不变。
+- 使用真实本机 Agent 创作仍会消耗对应内核账号的额度；本次 1.2.1 回归未调用 Codex。
+
+## 砚舟小说工作台 v1.2.0（2026-12-30）
+
+### 新增
+
+- 本机 Agent 内核升级为一等模型服务（`service: "local-agent"`），无需填写 API Key：
+  - 自动探测本机已安装并登录的 DeepSeek Harness（DSH）、OpenCode、Codex、Antigravity（agy）、Claude Code、Gemini CLI，以及「选择本机程序...」支持的自定义 CLI / ACP 程序。
+  - 在「模型配置」页新增「本机 Agent 内核」面板，支持一键启用、设为当前默认模型、测试连接，并显示实际检测到的程序路径、可用模式、模型候选与隐私/计费说明。
+  - Core 的普通补全通道（`chatCompletion`）与 Agent 对话通道（`guardedPiStream`）均支持本机 Agent；Studio 的模型列表、默认模型、服务探测、健康检查（Doctor）同步支持。
+  - 新增 DSH 与 OpenCode 预设：DSH 通过 `ELECTRON_RUN_AS_NODE=1` 运行内置 CLI，使用 ACP JSON-RPC 或 headless `--json`，并生成 `--patch` 让 headless/ACP 复用桌面端已登录的 DeepSeek 账号；OpenCode 支持 ACP 与 `run --format json --standalone`；Codex、Antigravity、Claude Code、Gemini CLI 使用各自无界面参数。
+  - 大提示词（20–60KB）通过 stdin 或 ACP JSON-RPC 传输；统一处理超时、取消、非零退出、输出上限与多种 JSON/NDJSON 输出解析；ACP 权限请求默认拒绝。
+- 新增反馈邮箱 `contact@fossradar.com`：主界面顶栏「反馈与支持」、侧边栏「问题反馈」、仪表盘页脚与桌面菜单「帮助 → 问题反馈...」均支持直接唤起邮件客户端。
+
+### 优化
+
+- 前台统一使用「砚舟小说工作台」品牌：主界面、侧边栏、页面标题、错误/提示文案、系统提示词与工具描述不再出现 InkOS 字样；仅在桌面「帮助 → 关于与许可证」、`LICENSE` 以及内部包名/协议头/路径/配置键中保留必要标识。
+- 模型配置页、服务详情页与模型选择器的「本机 Agent 内核」入口在 Web/非桌面环境静默隐藏或给出温和提示，不显示通用 API Key 表单。
+- `desktop/prepare-package.cjs` 显式打包 `local-agent-presets.cjs`，并更新 1.2.0 版本号与构建说明；`desktop/快速上手.txt` 重写为本机 Agent 优先的 1.2.0 使用说明。
+
+### 修复
+
+- 修复旧版本本机 Agent 仅支持 Codex/Antigravity 自定义路径、提示词只能走命令行参数、缺少取消/超时/结构化输出解析的问题。
+- 修复服务端错误文案与任务中断提示仍使用旧品牌/旧服务名称的问题。
+- 更新 Studio 测试中模拟 `@actalk/inkos-core` 的 mock，补齐本机 Agent 注册与常量导出，避免服务端测试因缺少导出失败。
+
+### 移除
+
+- 删除新手模式：移除 `DesktopWelcome` 页面、顶部「新手创作」按钮、启动时的新手流程拦截，以及 `desktop-guided.ts`、`guided-budget.ts` 与相关导出/引用；桌面端启动后直接进入主工作台。
+- 移除「免密钥演练」「新手创作」等用户可见文案与对应自检提示；1.2.0 正式发行包只构建自动更新版（`auto`），`standard` 仍保留在构建脚本中供后续使用。
+
+### 测试结果（实测）
+
+- `node desktop/smoke-local-agent.cjs <临时目录>`：通过。覆盖 CLI stdin、`{prompt}`/`{model}`、>30KB 大提示词、ACP、模型选择、超时/取消、错误退出、输出上限、多种输出解析、`discover`、`configure(auto,dsh,opencode,antigravity,custom)` 与旧配置兼容。
+- 本机真实内核调用（`node desktop/smoke-local-agent-real.cjs`，实测日期 2026-12-30）：DSH ACP ~6.3s、DSH headless ~8.1s、DSH 30KB 提示词 ~6.0s、OpenCode ACP ~5.2s、OpenCode CLI ~5.7s、Codex ~7.5s、Antigravity ACP ~9.0s、Antigravity CLI ~11.1s，均真实返回 `OK`；Claude Code 与 Gemini CLI 本机未安装，仅由 mock 覆盖参数与解析。
+- 真实创作链路（Codex 通过 `local-agent` 模型服务）：完整 `initBook` 135s；`writeNextChapter` 255s；作品基础设定与章节成功落盘（章节 710 字，审阅发现问题并按既有流程标记 `state-degraded`，未阻断保存）。
+- `node desktop/smoke-updater.cjs`：通过（SemVer、自动更新版元数据、本地模拟更新服务端、更新口令校验与 SHA-256 校验）。
+- Studio 全量测试：64 个测试文件 / 604 项通过（含本机 Agent API、章节草稿、LocalAgentPanel、反馈入口、服务详情和既有服务端测试）；Core 受影响测试：5 个测试文件 / 160 项通过。
+- 1.2.0 `auto` 打包（构建/输出目录使用纯 ASCII 路径以规避 NSIS 中文路径问题）：通过，产出 `Yanzhou-Studio-1.2.0-auto-win-x64-setup.exe`、`Yanzhou-Studio-1.2.0-auto-win-x64-portable.exe`、blockmap 与源码包；解包确认 `app.asar` 含 `local-agent-presets.cjs`、`edition.json`（`auto` / `https://update.fossradar.com` / `1.2.0`）及章节草稿接口。
+- GUI 实测（Windows 11 实机，Codex 真实本机内核）：
+  - 安装版：静默安装到 `D:\yz-install-1.2.0` 成功；完整 `smoke-windows.cjs --agent=codex` 通过（总耗时约 525s：工作台启动、无新手模式、反馈邮箱、旧作品库兼容、启用本机 Agent 并真实测试连接 12.6s、续写下一章 492s、草稿自动保存、退出重启恢复并保存、UI 导出 TXT 与 Word、下载导出校验）。
+  - 便携版：完整 `smoke-windows.cjs --agent=codex` 通过（总耗时约 526s：中文/空格路径启动、旧作品库兼容、启用本机 Agent 并真实测试连接 12.3s、续写下一章 485s、草稿自动保存、退出重启恢复并保存、UI 导出 TXT 与 Word、下载导出校验；NSIS 自解压包装器不参与第二进程退出探测）。
+
+### 已知问题
+
+- 安装包暂无商业代码签名证书，Windows 首次打开可能弹出 SmartScreen 提示，需核对来源与 SHA-256 后选择「更多信息 → 仍要运行」。
+- Claude Code / Gemini CLI 未在本机真实安装验证；仅使用官方 CLI 参数实现并由 mock 覆盖。
+- DSH ACP 在本机短提示词与 30KB 提示词调用正常，但长文本创作链路耗时明显高于 Codex，实测时可能超出 300 秒默认超时；1.2.0 的长文本 GUI 实测使用 Codex。若 DSH 长任务超时，可在「本机 Agent 内核」改用 Codex/OpenCode，或为 DSH 选择更快的账号模型。
+- Windows 10 实机兼容性、以及线上 `https://update.fossradar.com` 部署 1.2.0 后的端到端更新下载未在本次构建机验证；安装包、源码包与校验值需由分发方上传到更新服务端。
+
+### 升级与回滚注意事项
+
+- 用户作品库仍位于 `%APPDATA%\YanzhouStudio\作品库`，升级到 1.2.0 不会清空作品；旧版布局作品（如 `story_bible.md`、`volume_outline.md`、`character_matrix.md`）可继续读取与续写。升级前仍建议使用「作品 → 备份作品」。
+- 更新口令校验与 SHA-256 校验逻辑未改动；1.2.0 仅发布 `auto` 版安装包/便携版，v1.1.0 发行目录保持不动。
+- 需要回退时，先备份作品并退出工作台，再重新安装/运行旧版本；`local-agent.json` 为新增可选配置，删除后重新启用内核即可，不影响作品数据。
+
 ## 砚舟小说工作台 v1.1.0（2026-12-30）
 
 ### 新增

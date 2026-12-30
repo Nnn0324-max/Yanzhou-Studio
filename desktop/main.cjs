@@ -73,8 +73,8 @@ async function copyWorkspace(source, target) {
 }
 
 async function checkIdle() {
-  const response = await studio.request("/api/v1/desktop/guided");
-  if ((await response.json()).job?.status === "running") throw new Error("当前正在创作。请等待保存完成后再备份或恢复。");
+  const response = await studio.request("/api/v1/desktop/activity");
+  if ((await response.json()).busy) throw new Error("当前正在创作。请等待保存完成后再备份或恢复。");
 }
 
 async function backup() {
@@ -118,6 +118,7 @@ function installMenu() {
   const helpSubmenu = [
     { label: "中文快速上手", click: guarded(async () => { await shell.openPath(guideFile); }) },
     { label: "故障自检", click: () => window?.loadURL(`${window.webContents.getURL().split("#")[0]}#/doctor`) },
+    { label: "问题反馈...", click: guarded(async () => { await shell.openExternal("mailto:contact@fossradar.com?subject=" + encodeURIComponent("砚舟小说工作台反馈")); }) },
   ];
   if (updater?.meta?.autoUpdate) {
     helpSubmenu.push(
@@ -132,7 +133,7 @@ function installMenu() {
   }
   helpSubmenu.push(
     { type: "separator" },
-    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `基于 InkOS v1.8.0，非上游官方发行版。\n上游提交 ${sourceCommit}\nGNU AGPL-3.0-only\n安装目录附 LICENSE 和第三方许可证，请向分发方获取本版完整对应源码。` }) },
+    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `本软件按 GNU AGPL-3.0-only 许可分发。\n基于 InkOS v1.8.0（提交 ${sourceCommit}）修改，非上游官方发行版。\n对应完整源码、构建说明与许可证随发行包提供；安装目录附 LICENSE 和第三方许可证。\n问题反馈：contact@fossradar.com` }) },
   );
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -207,10 +208,10 @@ async function start() {
   window.webContents.on("will-navigate", (event, url) => {
     if (new URL(url).origin === origin) return;
     event.preventDefault();
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+    if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url);
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https:\/\//i.test(url) && new URL(url).origin !== origin) void shell.openExternal(url);
+    if (/^(https?:|mailto:)/i.test(url) && (url.startsWith("mailto:") || new URL(url).origin !== origin)) void shell.openExternal(url);
     return { action: "deny" };
   });
   installMenu();

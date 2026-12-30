@@ -71,6 +71,10 @@ vi.mock("@actalk/inkos-core", async (importOriginal) => {
     isSafeBookId: actual.isSafeBookId,
     chatCompletion: vi.fn(),
     loadProjectConfig: loadProjectConfigMock,
+    registerLocalAgentRunner: vi.fn(),
+    LOCAL_AGENT_SERVICE: actual.LOCAL_AGENT_SERVICE,
+    LOCAL_AGENT_DEFAULT_MODEL: actual.LOCAL_AGENT_DEFAULT_MODEL,
+    LOCAL_AGENT_BASE_URL: actual.LOCAL_AGENT_BASE_URL,
     GLOBAL_ENV_PATH: join(tmpdir(), "inkos-global.env"),
   };
 });

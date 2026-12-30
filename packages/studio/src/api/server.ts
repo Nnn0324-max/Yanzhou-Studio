@@ -39,6 +39,11 @@ import {
   fetchWithProxy,
   chatCompletion,
   runWorkerAgent,
+  registerLocalAgentRunner,
+  LOCAL_AGENT_SERVICE,
+  LOCAL_AGENT_DEFAULT_MODEL,
+  LOCAL_AGENT_BASE_URL,
+  type LocalAgentRunner,
   buildExportArtifact,
   writeExportArtifact,
   evaluateBookQuality,
@@ -134,13 +139,20 @@ import {
   type AgentSessionAttachment,
 } from "@actalk/inkos-core";
 import { isConfirmedProductionAction } from "../shared/confirmed-production.js";
-import { summarizeToolResult } from "../shared/tool-result.js";
+import { isLikelyFailedToolResult, summarizeToolResult } from "../shared/tool-result.js";
 import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { ApiError } from "./errors.js";
 import { buildStudioBookConfig } from "./book-create.js";
-import { registerDesktopGuided, type LocalAgent } from "./desktop-guided.js";
+import {
+  LOCAL_AGENT_LABEL,
+  LOCAL_AGENT_SERVICE_ID,
+  isLocalAgentServiceId,
+  type LocalAgent,
+  type LocalAgentKernelInfo,
+  type LocalAgentStatus,
+} from "./local-agent.js";
 import {
   deleteStudioTaskSnapshot,
   loadStudioTaskSnapshot,
@@ -515,12 +527,6 @@ function resolveProjectTextArtifactFile(root: string, rawPath: string): { readon
     throw new ApiError(415, "UNSUPPORTED_PROJECT_ARTIFACT_TYPE", "Unsupported project artifact type");
   }
   return { ...file, contentType };
-}
-
-function isLikelyFailedToolResult(exec: CollectedToolExec): boolean {
-  if (exec.status === "error") return true;
-  const text = `${exec.error ?? ""}\n${exec.result ?? ""}`.toLowerCase();
-  return /\bfailed\b|\berror\b|失败|异常|出错/.test(text);
 }
 
 function hasSuccessfulSubAgentExec(
@@ -1063,7 +1069,7 @@ type AgentFailureKind = "busy" | "llm" | "internal" | "unknown";
 function classifyAgentFailure(message: string): AgentFailureKind {
   const text = message.trim();
   if (!text) return "unknown";
-  if (/BookWriteLockError|locked by an active InkOS write|BOOK_BUSY/i.test(text)) {
+  if (/BookWriteLockError|locked by an active (?:InkOS|Yanzhou) write|BOOK_BUSY/i.test(text)) {
     return "busy";
   }
   if (
@@ -1093,7 +1099,7 @@ function formatAgentFailure(
   if (kind === "internal") {
     return {
       code: "AGENT_INTERNAL_ERROR",
-      message: pick(lang, `InkOS 内部流程错误：${message}`, `InkOS internal pipeline error: ${message}`),
+      message: pick(lang, `砚舟内部流程错误：${message}`, `Yanzhou internal pipeline error: ${message}`),
       status: 500,
     };
   }
@@ -1867,6 +1873,28 @@ function syncTopLevelLlmMirror(llm: Record<string, unknown>): void {
   const selectedService = typeof llm.service === "string" ? llm.service : undefined;
   if (!selectedService) return;
 
+  if (isLocalAgentServiceId(selectedService)) {
+    const defaultModel = typeof llm.defaultModel === "string" && llm.defaultModel.trim()
+      ? llm.defaultModel.trim()
+      : LOCAL_AGENT_DEFAULT_MODEL;
+    const services = normalizeServiceConfig(llm.services);
+    if (!services.some((entry) => serviceConfigKey(entry) === selectedService)) {
+      llm.services = [...services, {
+        service: LOCAL_AGENT_SERVICE_ID,
+        models: [defaultModel],
+        apiFormat: "chat",
+        stream: false,
+      }];
+    }
+    llm.provider = "custom";
+    llm.baseUrl = LOCAL_AGENT_BASE_URL;
+    llm.defaultModel = defaultModel;
+    llm.model = defaultModel;
+    llm.apiFormat = "chat";
+    llm.stream = false;
+    return;
+  }
+
   const services = normalizeServiceConfig(llm.services);
   const selectedEntry = services.find((entry) => serviceConfigKey(entry) === selectedService)
     ?? (!isCustomServiceId(selectedService) ? { service: selectedService } : undefined);
@@ -2551,12 +2579,188 @@ async function probeServiceCapabilities(args: {
   };
 }
 
+// --- Local agent model service helpers ---
+
+function localAgentModelEntries(status: LocalAgentStatus | null | undefined): Array<{ id: string; name: string }> {
+  const models: Array<{ id: string; name: string }> = [
+    { id: LOCAL_AGENT_DEFAULT_MODEL, name: "自动（当前本机内核）" },
+  ];
+  const preset = status?.preset?.trim();
+  if (preset && preset !== "auto" && preset !== "custom" && !models.some((model) => model.id === preset)) {
+    models.push({ id: preset, name: `${status?.label ?? preset}（本机）` });
+  }
+  return models;
+}
+
+function isLocalAgentReady(status: LocalAgentStatus | null | undefined): boolean {
+  return Boolean(status?.configured && status?.available !== false);
+}
+
+async function localAgentStatusSafe(localAgent?: LocalAgent): Promise<LocalAgentStatus> {
+  if (!localAgent) return { configured: false, available: false };
+  try {
+    return await localAgent.status();
+  } catch {
+    return { configured: false, available: false };
+  }
+}
+
+async function localAgentDiscoverSafe(localAgent?: LocalAgent): Promise<LocalAgentKernelInfo[]> {
+  if (!localAgent?.discover) return [];
+  try {
+    const discovered = await localAgent.discover();
+    return Array.isArray(discovered?.kernels) ? [...discovered.kernels] : [];
+  } catch {
+    return [];
+  }
+}
+
+async function probeLocalAgent(localAgent?: LocalAgent): Promise<{ ok: boolean; text?: string; error?: string }> {
+  if (!localAgent) {
+    return { ok: false, error: "本机 Agent 仅在 Windows 桌面版可用。" };
+  }
+  try {
+    if (localAgent.test) return await localAgent.test();
+    const status = await localAgent.status();
+    if (!status.configured) return { ok: false, error: "请先选择并启用本机 Agent 内核。" };
+    const text = await localAgent.run("只回复：OK");
+    return { ok: true, text };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function activateLocalAgentService(root: string): Promise<void> {
+  const raw = await loadRawConfig(root);
+  raw.llm = raw.llm && typeof raw.llm === "object" && !Array.isArray(raw.llm) ? raw.llm : {};
+  const llm = raw.llm as Record<string, unknown>;
+  const existing = normalizeServiceConfig(llm.services);
+  llm.services = mergeServiceConfig(existing, [{
+    service: LOCAL_AGENT_SERVICE_ID,
+    models: [LOCAL_AGENT_DEFAULT_MODEL],
+    apiFormat: "chat",
+    stream: false,
+  }]);
+  llm.service = LOCAL_AGENT_SERVICE_ID;
+  llm.defaultModel = LOCAL_AGENT_DEFAULT_MODEL;
+  llm.configSource = "studio";
+  syncTopLevelLlmMirror(llm);
+  await saveRawConfig(root, raw);
+}
+
+function localAgentServiceProbeResult(
+  ok: boolean,
+  status: LocalAgentStatus,
+  error?: string,
+  text?: string,
+): Record<string, unknown> {
+  const models = localAgentModelEntries(status);
+  if (!ok) {
+    return {
+      ok: false,
+      error: error ?? "本机 Agent 测试失败。",
+      probe: { ok: false, models: 0, error: error ?? "本机 Agent 测试失败。" },
+      chat: null,
+    };
+  }
+  return {
+    ok: true,
+    modelCount: models.length,
+    models,
+    selectedModel: LOCAL_AGENT_DEFAULT_MODEL,
+    detected: {
+      apiFormat: "chat",
+      stream: false,
+      baseUrl: LOCAL_AGENT_BASE_URL,
+      modelsSource: "fallback",
+    },
+    ...(text ? { sample: text.slice(0, 200) } : {}),
+    probe: { ok: true, models: models.length },
+    chat: null,
+  };
+}
+
+function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined, root: string): void {
+  if (!localAgent) return;
+
+  app.get("/api/v1/local-agent", async (c) => {
+    const [status, kernels, raw] = await Promise.all([
+      localAgentStatusSafe(localAgent),
+      localAgentDiscoverSafe(localAgent),
+      loadRawConfig(root).catch(() => ({} as Record<string, unknown>)),
+    ]);
+    const llm = (raw.llm as Record<string, unknown> | undefined) ?? {};
+    return c.json({
+      service: LOCAL_AGENT_SERVICE_ID,
+      label: LOCAL_AGENT_LABEL,
+      active: llm.service === LOCAL_AGENT_SERVICE_ID,
+      status,
+      kernels,
+    });
+  });
+
+  app.put("/api/v1/local-agent", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    try {
+      const result = await localAgent.configure(body) as { configured?: boolean } | undefined;
+      if (!result?.configured) return c.json({ ...(result ?? {}), configured: false, activated: false });
+      const activate = body.activate !== false;
+      if (activate) await activateLocalAgentService(root);
+      const status = await localAgentStatusSafe(localAgent);
+      return c.json({ ...result, configured: true, activated: activate, status });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error), configured: false }, 400);
+    }
+  });
+
+  app.post("/api/v1/local-agent/activate", async (c) => {
+    await activateLocalAgentService(root);
+    return c.json({ ok: true, service: LOCAL_AGENT_SERVICE_ID, status: await localAgentStatusSafe(localAgent) });
+  });
+
+  app.post("/api/v1/local-agent/test", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    try {
+      if (body.preset || body.mode) {
+        const configInput = { ...body };
+        delete configInput.activate;
+        const result = await localAgent.configure(configInput) as { configured?: boolean } | undefined;
+        if (!result?.configured) return c.json({ ok: false, error: "未选择可用的本机 Agent 内核。" }, 400);
+      }
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+    const probe = await probeLocalAgent(localAgent);
+    return c.json(probe, probe.ok ? 200 : 400);
+  });
+
+  app.get("/api/v1/desktop/agent", async (c) => {
+    const status = await localAgentStatusSafe(localAgent);
+    return c.json({ ...status, kernels: await localAgentDiscoverSafe(localAgent) });
+  });
+
+  app.put("/api/v1/desktop/agent", async (c) => {
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    try {
+      return c.json(await localAgent.configure(body));
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+    }
+  });
+}
+
 // --- Server factory ---
 
 export function createStudioServer(initialConfig: ProjectConfig, root: string, overrides: { readonly nodeImageGenerator?: NodeImageDeps; readonly desktop?: boolean; readonly localAgent?: LocalAgent } = {}) {
   const app = new Hono();
   const state = new StateManager(root);
   let cachedConfig = initialConfig;
+  const localAgentRunner: LocalAgentRunner | null = overrides.localAgent
+    ? async ({ prompt, signal }) => ({
+        content: await overrides.localAgent!.run(prompt, { signal }),
+      })
+    : null;
+  registerLocalAgentRunner(localAgentRunner);
   const activeConfirmedTasks = new Map<string, AbortController>();
   // 确认式生产任务的单任务名额（sessionId → taskId）。原来的检查是"await 读快照
   // → 之后才 set controller"的 check-then-act：两个并发确认请求都能通过检查，
@@ -2626,8 +2830,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         status: "error",
         error: pick(
           lang,
-          "任务已中断：Studio 服务在任务运行期间重启，任务未能继续。请重新发起。",
-          "Task interrupted: the Studio server restarted while this task was running. Please start it again.",
+          "任务已中断：砚舟工作台服务在任务运行期间重启，任务未能继续。请重新发起。",
+          "Task interrupted: the Yanzhou workbench server restarted while this task was running. Please start it again.",
         ),
         completedAt,
       },
@@ -2792,10 +2996,37 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   // --- Books ---
 
+  registerLocalAgentRoutes(app, overrides.localAgent, root);
   if (overrides.desktop) {
-    registerDesktopGuided(app, state, root, async (bookId) => new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: bookId })),
-      (bookId) => broadcast("book:created", { bookId }), overrides.localAgent);
+    app.get("/api/v1/desktop/activity", (c) => c.json({ busy: activeConfirmedTasks.size > 0 }));
   }
+
+  // 桌面版章节编辑草稿（自动保存 / 恢复 / 丢弃）。作品正文仍以章节文件为准。
+  app.all("/api/v1/desktop/drafts/:id/:num", async (c) => {
+    const { id, num } = c.req.param();
+    if (!isSafeBookId(id) || !/^[1-9][0-9]{0,5}$/.test(num)) return c.json({ error: "章节编号无效。" }, 400);
+    const draft = join(root, ".inkos", "desktop-drafts", id, `${num}.md`);
+    if (c.req.method === "GET") {
+      const content = await readFile(draft, "utf8").catch(() => null);
+      return c.json({ content });
+    }
+    if (c.req.method === "DELETE") {
+      await rm(draft, { force: true });
+      return c.json({ ok: true });
+    }
+    if (c.req.method === "PUT") {
+      const { content } = await c.req.json<{ content?: unknown }>();
+      if (typeof content !== "string" || Buffer.byteLength(content) > 2_000_000) {
+        return c.json({ error: "草稿内容无效或过大。" }, 400);
+      }
+      const temporary = `${draft}.${randomUUID()}.tmp`;
+      await mkdir(join(draft, ".."), { recursive: true });
+      await writeFile(temporary, content, "utf8");
+      await rename(temporary, draft);
+      return c.json({ ok: true });
+    }
+    return c.notFound();
+  });
 
   app.get("/api/v1/books", async (c) => {
     const bookIds = await state.listBooks();
@@ -3503,7 +3734,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     );
 
     // Fast: only check connection status from secrets, no external API calls.
-    const services = endpoints.map((ep) => {
+    const services: Array<Record<string, unknown>> = endpoints.map((ep) => {
       const apiKeyOptional = isApiKeyOptionalForEndpoint({
         provider: resolveServiceProviderFamily(ep.id) ?? "openai",
         baseUrl: resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
@@ -3536,8 +3767,40 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       }
     }
 
+    if (overrides.localAgent) {
+      const agentStatus = await localAgentStatusSafe(overrides.localAgent);
+      services.unshift({
+        service: LOCAL_AGENT_SERVICE_ID,
+        label: LOCAL_AGENT_LABEL,
+        group: "local",
+        apiKeyOptional: true,
+        connected: isLocalAgentReady(agentStatus),
+        localAgent: true,
+        ...(agentStatus.preset ? { preset: agentStatus.preset } : {}),
+        ...(agentStatus.label ? { agentLabel: agentStatus.label } : {}),
+      });
+    }
+
     return c.json({ services });
   });
+
+  app.post("/api/v1/services/local-agent/test", async (c) => {
+    if (!overrides.localAgent) {
+      return c.json({ ok: false, error: "本机 Agent 仅在 Windows 桌面版可用。" }, 400);
+    }
+    const probe = await probeLocalAgent(overrides.localAgent);
+    const status = await localAgentStatusSafe(overrides.localAgent);
+    return c.json(localAgentServiceProbeResult(probe.ok, status, probe.error, probe.text), probe.ok ? 200 : 400);
+  });
+
+  app.get("/api/v1/services/local-agent/models", async (c) => {
+    const status = await localAgentStatusSafe(overrides.localAgent);
+    return c.json({ models: localAgentModelEntries(status) });
+  });
+
+  app.put("/api/v1/services/local-agent/secret", async (c) => c.json({ ok: true }));
+
+  app.get("/api/v1/services/local-agent/secret", async (c) => c.json({ apiKey: "" }));
 
   app.get("/api/v1/services/config", async (c) => {
     const config = await loadRawConfig(root);
@@ -3619,8 +3882,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({
         error: pick(
           await currentProjectLanguage(),
-          "Studio 运行时不支持切换到 env；env 只在 CLI/daemon/部署运行时作为覆盖层使用。",
-          "The Studio runtime does not support switching to env; env only acts as an override layer in the CLI/daemon/deployment runtimes.",
+          "砚舟工作台运行时不支持切换到 env；env 只在 CLI/daemon/部署运行时作为覆盖层使用。",
+          "The Yanzhou workbench runtime does not support switching to env; env only acts as an override layer in the CLI/daemon/deployment runtimes.",
         ),
       }, 400);
     }
@@ -3761,6 +4024,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/services/:service/test", async (c) => {
     const service = c.req.param("service");
+    if (isLocalAgentServiceId(service)) {
+      const probe = await probeLocalAgent(overrides.localAgent);
+      const status = await localAgentStatusSafe(overrides.localAgent);
+      return c.json(localAgentServiceProbeResult(probe.ok, status, probe.error, probe.text), probe.ok ? 200 : 400);
+    }
     const { apiKey, baseUrl, apiFormat, stream } = await c.req.json<{
       apiKey: string;
       baseUrl?: string;
@@ -3904,6 +4172,17 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return { service: ep.id, label: ep.label, models };
     });
 
+    if (overrides.localAgent) {
+      const agentStatus = await localAgentStatusSafe(overrides.localAgent);
+      if (isLocalAgentReady(agentStatus)) {
+        groups.unshift({
+          service: LOCAL_AGENT_SERVICE_ID,
+          label: LOCAL_AGENT_LABEL,
+          models: localAgentModelEntries(agentStatus),
+        });
+      }
+    }
+
     return c.json({ groups });
   });
 
@@ -3938,6 +4217,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.get("/api/v1/services/:service/models", async (c) => {
     const service = c.req.param("service");
+    if (isLocalAgentServiceId(service)) {
+      const status = await localAgentStatusSafe(overrides.localAgent);
+      return c.json({ models: localAgentModelEntries(status) });
+    }
     const refresh = c.req.query("refresh") === "1";
     const secrets = await loadSecrets(root);
     const apiKey = c.req.query("apiKey") || secrets.services[service]?.apiKey || "";
@@ -6278,7 +6561,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
     if (overrides.desktop) {
       const config = await loadCurrentProjectConfig({ requireApiKey: false }).catch(() => null);
-      const llmConfigured = Boolean(config && (config.llm.apiKey || isApiKeyOptionalForEndpoint(config.llm)));
+      const llmConfigured = Boolean(config && (config.llm.apiKey || isLocalAgentServiceId(config.llm.service) || isApiKeyOptionalForEndpoint(config.llm)));
       return c.json({ ...checks, llmConfigured });
     }
 
@@ -6668,6 +6951,6 @@ export async function startStudioServer(
     }
   }
 
-  console.log(`InkOS Studio running on http://localhost:${port}`);
+  console.log(`砚舟小说工作台服务已启动：http://localhost:${port}`);
   serve({ fetch: app.fetch, port });
 }

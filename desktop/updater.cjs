@@ -19,7 +19,7 @@ function loadEditionMeta(resourceDir) {
         return {
           channel: parsed.channel === "auto" ? "auto" : "standard",
           editionLabel: parsed.editionLabel || (parsed.channel === "auto" ? "自动更新版" : "单版买断版"),
-          version: parsed.version || app?.getVersion?.() || "1.1.0",
+          version: parsed.version || app?.getVersion?.() || "1.2.1",
           autoUpdate: Boolean(parsed.autoUpdate),
           updateBaseUrl: typeof parsed.updateBaseUrl === "string" ? parsed.updateBaseUrl.replace(/\/+$/, "") : "",
         };
@@ -31,7 +31,7 @@ function loadEditionMeta(resourceDir) {
   return {
     channel: "standard",
     editionLabel: "单版买断版",
-    version: app?.getVersion?.() || "1.1.0",
+    version: app?.getVersion?.() || "1.2.1",
     autoUpdate: false,
     updateBaseUrl: "",
   };

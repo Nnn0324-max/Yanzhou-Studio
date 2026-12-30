@@ -13,7 +13,7 @@ const strings = {
   "nav.createScript": { zh: "剧本创作", en: "Script" },
   "nav.createStoryboard": { zh: "分镜创作", en: "Storyboard" },
   "nav.createInteractiveFilm": { zh: "互动影游", en: "Interactive Film" },
-  "nav.createPlay": { zh: "InkOS 互动", en: "InkOS Play" },
+  "nav.createPlay": { zh: "砚舟互动", en: "Yanzhou Play" },
   "nav.createBranching": { zh: "分支互动", en: "Branching Play" },
   "nav.createFree": { zh: "开放世界", en: "Open World" },
   "nav.createFanfic": { zh: "同人创作", en: "Fanfic" },
@@ -128,6 +128,7 @@ const strings = {
   "nav.import": { zh: "导入", en: "Import" },
   "nav.radar": { zh: "市场雷达", en: "Radar" },
   "nav.doctor": { zh: "环境诊断", en: "Doctor" },
+  "nav.support": { zh: "帮助与支持", en: "Help & Support" },
 
   // Translation
   "translation.title": { zh: "多语翻译 / 译介", en: "Multilingual Translation" },

@@ -18,8 +18,15 @@ import { lookupModel } from "./providers/lookup.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { isLlmStubEnabled, stubChatCompletion } from "../agent/llm-stub.js";
-import { chargeGuidedRequest } from "./guided-budget.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
+import {
+  LOCAL_AGENT_PI_BASE_URL,
+  LOCAL_AGENT_SERVICE,
+  estimateLocalAgentUsage,
+  formatChatPrompt,
+  getLocalAgentRunner,
+  isLocalAgentService,
+} from "./local-agent.js";
 import {
   agentTrajectoryHeaders,
   beginAgentModelCall,
@@ -316,12 +323,15 @@ export function createLLMClient(config: LLMConfig): LLMClient {
 
   // --- Build pi-ai Model object ---
   const serviceName = config.service ?? "custom";
+  const localAgent = isLocalAgentService(serviceName);
   const preset = resolveServicePreset(serviceName);
   const inkosProvider = getEndpoint(serviceName);
   const modelCard = lookupModel(serviceName, config.model);
 
   const piApi = resolvePiApi(serviceName, config.apiFormat, (inkosProvider?.api ?? preset?.api) as PiApi) as PiApi;
-  const baseUrl = config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
+  const baseUrl = localAgent
+    ? LOCAL_AGENT_PI_BASE_URL
+    : (config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "");
   const extraHeaders = sanitizeHttpHeaders(config.headers ?? parseEnvHeaders());
   const compat = piApi === "openai-completions"
     ? resolveProviderCompat(inkosProvider, baseUrl)
@@ -331,7 +341,8 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   // pi-ai provider 字段：大多数情况 pi-ai 会按 baseUrl 自动嗅探（openrouter.ai / api.z.ai /
   // api.x.ai / deepseek.com / anthropic.com 等）。这里只列 pi-ai 嗅探不到、需要显式指定的少数情况。
   let piProvider: string;
-  if (inkosProvider?.id === "google") piProvider = "google";
+  if (localAgent) piProvider = "local-agent";
+  else if (inkosProvider?.id === "google") piProvider = "google";
   else if (inkosProvider?.id === "zhipu") piProvider = "zai";
   else if (inkosProvider?.id === "openrouter") piProvider = "openrouter";
   else if (inkosProvider?.id === "githubCopilot") piProvider = "githubCopilot";
@@ -444,10 +455,10 @@ export class ContextWindowExceededError extends Error {
     readonly model: string;
   }) {
     super(
-      `InkOS context window guard: estimated input ${params.estimatedInputTokens} tokens + ` +
+      `Yanzhou context window guard: estimated input ${params.estimatedInputTokens} tokens + ` +
       `reserved output ${params.reservedOutputTokens} tokens exceeds context window ${params.contextWindow} ` +
       `for model "${params.model}". Please compress the active book/session context before retrying; ` +
-      `InkOS will not truncate semantic text automatically.`,
+      `Yanzhou will not truncate semantic text automatically.`,
     );
     this.name = "ContextWindowExceededError";
     this.estimatedInputTokens = params.estimatedInputTokens;
@@ -1451,6 +1462,40 @@ export async function chatCompletion(
   },
 ): Promise<LLMResponse> {
   if (isLlmStubEnabled()) return Promise.resolve(stubChatCompletion(messages, model));
+  if (client.service === LOCAL_AGENT_SERVICE) {
+    const runner = getLocalAgentRunner();
+    if (!runner) {
+      throw new Error(
+        "本机 Agent 内核尚未配置。请打开「模型设置 → 本机 Agent 内核」，选择并启用 DSH、OpenCode、Codex 等本机内核。",
+      );
+    }
+    options?.signal?.throwIfAborted();
+    const prompt = [
+      "你正在作为砚舟小说工作台的纯文本模型被调用。只输出本次任务要求的最终文本；不要调用工具、不要运行命令、不要读写文件、不要向用户提问。",
+      formatChatPrompt(messages),
+    ].join("\n\n");
+    const monitor = createStreamMonitor(options?.onStreamProgress);
+    try {
+      const result = await runner({
+        prompt,
+        model,
+        signal: options?.signal,
+        maxTokens: options?.maxTokens,
+      });
+      const content = result.content.trim();
+      if (!content) {
+        throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
+      }
+      monitor.onChunk(content);
+      options?.onTextDelta?.(content);
+      return {
+        content,
+        usage: result.usage ?? estimateLocalAgentUsage(prompt, content),
+      };
+    } finally {
+      monitor.stop();
+    }
+  }
   // C1 (v2.0.0)：删除 maxTokensCap 机制。per-call 显式传的 maxTokens 永远不被裁剪。
   const resolved = {
     temperature: clampTemperatureForModel(
@@ -1471,7 +1516,6 @@ export async function chatCompletion(
     return await withTransientLLMRetry(
       async (attempt) => {
         signal?.throwIfAborted();
-        chargeGuidedRequest();
         const traceHeaders = agentTrajectoryHeaders(client._piModel?.baseUrl, modelCall, attempt, {
           effort: client.defaults.thinkingBudget > 0 ? "enabled" : "disabled",
           ...(client.defaults.thinkingBudget > 0

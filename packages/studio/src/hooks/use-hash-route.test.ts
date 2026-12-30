@@ -31,6 +31,10 @@ describe("hash route", () => {
       expect(parseHash("#/book/new")).toEqual({ page: "book-create" });
     });
 
+    it("parses book/new/form as the structured creation form", () => {
+      expect(parseHash("#/book/new/form")).toEqual({ page: "book-create-form" });
+    });
+
     it("parses config as services (redirect)", () => {
       expect(parseHash("#/config")).toEqual({ page: "services" });
     });
@@ -89,6 +93,10 @@ describe("hash route", () => {
 
     it("book-create -> #/book/new", () => {
       expect(routeToHash({ page: "book-create" })).toBe("#/book/new");
+    });
+
+    it("book-create-form -> #/book/new/form", () => {
+      expect(routeToHash({ page: "book-create-form" })).toBe("#/book/new/form");
     });
 
     it("services -> #/services", () => {
