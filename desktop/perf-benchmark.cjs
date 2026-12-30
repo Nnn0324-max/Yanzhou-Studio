@@ -320,6 +320,19 @@ async function main() {
       apiRequestsTotal: longResults.reduce((sum, item) => sum + item.apiRequests, 0),
       navEntries: await app.page.evaluate(() => performance.getEntriesByType("navigation").length),
     };
+    // 第二轮 100 次切页：区分“常驻页面首次填充”与持续泄漏（缓存有上限，第二轮应趋于平稳）。
+    const mid = { heapMb: await heapMb(app.page), rssMb: await processWorkingSetMb() };
+    const secondResults = await measureSwitches(app.page, longSequence);
+    await new Promise((done) => setTimeout(done, 1500));
+    const end = { heapMb: await heapMb(app.page), rssMb: await processWorkingSetMb() };
+    result.longSwitches.secondRound = {
+      before: mid,
+      after: end,
+      heapDeltaMb: mid.heapMb != null && end.heapMb != null ? Math.round((end.heapMb - mid.heapMb) * 10) / 10 : null,
+      rssDeltaMb: mid.rssMb != null && end.rssMb != null ? Math.round((end.rssMb - mid.rssMb) * 10) / 10 : null,
+      apiRequestsTotal: secondResults.reduce((sum, item) => sum + item.apiRequests, 0),
+      switch: summarize(secondResults.map((item) => item.ms).filter((value) => value != null)),
+    };
   } catch (error) {
     result.errors.push(`cold-run: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
@@ -349,6 +362,7 @@ async function main() {
     booksApiBooks: result.api?.books?.books ?? null,
     inputP95Ms: result.input?.summary?.p95 ?? null,
     heapDelta100SwitchesMb: result.longSwitches?.heapDeltaMb ?? null,
+    heapDeltaSecond100SwitchesMb: result.longSwitches?.secondRound?.heapDeltaMb ?? null,
     apiRequests100Switches: result.longSwitches?.apiRequestsTotal ?? null,
     fullPageNavs: result.longSwitches?.navEntries ?? null,
   };

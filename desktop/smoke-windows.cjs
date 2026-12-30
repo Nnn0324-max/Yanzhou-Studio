@@ -361,9 +361,10 @@ async function main() {
     assert.match(savedChapter.content, new RegExp(MARKER));
     console.log("PASS reopen, restore draft and save chapter to disk");
 
-    // 章节路由不会写入 hash；刷新后回到此前记录的 book-settings 路由。
+    // v1.3.0 起章节路由写入 hash（刷新后仍停留在章节页）；导出回归显式进入作品设置页。
     await page.reload();
     await page.getByText(BOOK_TITLE, { exact: true }).first().waitFor({ timeout: 30000 });
+    await page.evaluate((bookId) => { window.location.hash = `#/book/${encodeURIComponent(bookId)}/settings`; }, BOOK_ID);
     const formatSelect = page.locator("select").filter({ has: page.locator('option[value="docx"]') }).first();
     await formatSelect.waitFor({ timeout: 20000 });
     const exportButtons = page.getByRole("button", { name: "导出" });
