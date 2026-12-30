@@ -6,6 +6,7 @@ const { cp, mkdir, readFile, readdir, rename, stat, writeFile } = require("node:
 const { basename, dirname, extname, isAbsolute, join, relative, resolve } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { createLocalAgent } = require("./local-agent.cjs");
+const { createUpdater } = require("./updater.cjs");
 
 const edition = "砚舟小说工作台";
 const dataArg = process.argv.find((argument) => argument.startsWith("--data-dir="));
@@ -26,6 +27,7 @@ let window;
 let server;
 let workspace;
 let studio;
+let updater;
 const agentChildren = new Set();
 
 async function workspacePath() {
@@ -112,6 +114,27 @@ function guarded(action) {
 }
 
 function installMenu() {
+  const versionLabel = updater?.meta ? `${updater.meta.version}（${updater.meta.editionLabel}）` : app.getVersion();
+  const helpSubmenu = [
+    { label: "中文快速上手", click: guarded(async () => { await shell.openPath(guideFile); }) },
+    { label: "故障自检", click: () => window?.loadURL(`${window.webContents.getURL().split("#")[0]}#/doctor`) },
+  ];
+  if (updater?.meta?.autoUpdate) {
+    helpSubmenu.push(
+      { type: "separator" },
+      { label: "检查更新...", click: () => updater.openUpdaterWindow("check") },
+      { label: "设置更新口令...", click: () => updater.openUpdaterWindow("key") },
+    );
+  } else {
+    helpSubmenu.push(
+      { label: "版本与升级", click: () => updater.openUpdaterWindow("info") },
+    );
+  }
+  helpSubmenu.push(
+    { type: "separator" },
+    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `基于 InkOS v1.8.0，非上游官方发行版。\n上游提交 ${sourceCommit}\nGNU AGPL-3.0-only\n安装目录附 LICENSE 和第三方许可证，请向分发方获取本版完整对应源码。` }) },
+  );
+
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: "作品", submenu: [
       { label: "打开作品文件夹", click: guarded(async () => { const error = await shell.openPath(workspace); if (error) throw new Error(error); }) },
@@ -123,12 +146,7 @@ function installMenu() {
       { label: "撤销", role: "undo" }, { label: "重做", role: "redo" }, { type: "separator" },
       { label: "剪切", role: "cut" }, { label: "复制", role: "copy" }, { label: "粘贴", role: "paste" }, { label: "全选", role: "selectAll" },
     ] },
-    { label: "帮助", submenu: [
-      { label: "中文快速上手", click: guarded(async () => { await shell.openPath(guideFile); }) },
-      { label: "故障自检", click: () => window?.loadURL(`${window.webContents.getURL().split("#")[0]}#/doctor`) },
-      { label: "版本与升级", click: () => dialog.showMessageBox(window, { type: "info", message: `砚舟 ${app.getVersion()}`, detail: "更新时退出砚舟，双击同一分发方提供的新版安装包。便携版直接更换 EXE。建议先用「作品」菜单备份。更新包、校验值和对应源码由分发方一并提供。" }) },
-      { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${app.getVersion()}`, detail: `基于 InkOS v1.8.0，非上游官方发行版。\n上游提交 ${sourceCommit}\nGNU AGPL-3.0-only\n安装目录附 LICENSE 和第三方许可证，请向分发方获取本版完整对应源码。` }) },
-    ] },
+    { label: "帮助", submenu: helpSubmenu },
   ]));
 }
 
@@ -175,7 +193,14 @@ async function start() {
   viewSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   viewSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => callback({ requestHeaders: { ...details.requestHeaders, "x-yanzhou-session": secret } }));
 
-  window = new BrowserWindow({ title: edition, icon: resourceFile("icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
+  updater = createUpdater({
+    dataHome,
+    resourceFile,
+    getMainWindow: () => window,
+    editionTitle: edition,
+  });
+  const windowTitle = updater.meta.autoUpdate ? `${edition}（自动更新版）` : edition;
+  window = new BrowserWindow({ title: windowTitle, icon: resourceFile("icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
     webPreferences: { session: viewSession, sandbox: true, contextIsolation: true, nodeIntegration: false } });
   window.on("ready-to-show", () => window.show());
   window.webContents.on("page-title-updated", (event) => event.preventDefault());
@@ -190,6 +215,7 @@ async function start() {
   });
   installMenu();
   await window.loadURL(origin);
+  updater.scheduleSilentCheck();
 }
 
 if (!app.requestSingleInstanceLock()) {

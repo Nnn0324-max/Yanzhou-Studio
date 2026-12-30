@@ -2,6 +2,36 @@
 
 [English](CHANGELOG.en.md) | 中文
 
+## 砚舟小说工作台 v1.1.0（2026-12-30）
+
+### 新增
+
+- 支持一次构建双发行版：`standard`（买一次当前版本 / 单版买断版）与 `auto`（自动更新版），同步区分安装包与便携版文件名及菜单入口。
+- 自动更新版新增内置更新器（`desktop/updater.cjs` 与独立更新窗口 `desktop/updater-ui.html`），对接 `https://update.fossradar.com`：
+  - 支持启动静默检查新版本、手动「检查更新」、跳过指定版本。
+  - 支持「设置更新口令」验证（按口令与设备配额授权下载，未填写口令不影响本地离线创作）。
+  - 支持软件内带进度条下载、强制 SHA-256 完整性校验、安装版一键启动覆盖安装、便携版保存到同目录并定位文件，以及直接获取对应 AGPL 源码包链接。
+- 打包脚本 `desktop/package-windows.ps1` 新增 `-Edition (standard|auto|all)`、`-Version`、`-UpdateBaseUrl` 参数。
+
+### 优化
+
+- 更新 `desktop/快速上手.txt` 与 `desktop/BUILD.md`，补充单版买断版与自动更新版的升级说明与双版本构建命令。
+
+### 测试结果（实测）
+
+- `node desktop/smoke-updater.cjs`：通过（SemVer 版本比较、`edition.json` 加载、本地模拟更新服务端校验与 SHA-256 校验）。
+- `node desktop/smoke-windows.cjs`（Windows 11 实机运行 `1.1.0` 自动更新版解包 EXE）：通过（中文路径启动、单实例锁、免密钥演练规划/写作/审阅/修订/通过、TXT/Word 导出、草稿自动保存与重启恢复）。
+- 双版本打包 `desktop/package-windows.ps1 -Version 1.1.0 -Edition all`：通过，产出 4 个 Windows x64 EXE（`standard` 安装版/便携版、`auto` 安装版/便携版）。
+
+### 已知问题
+
+- 安装包暂无商业代码签名证书，Windows 首次打开可能弹出 SmartScreen 提示，需点击“更多信息 → 仍要运行”。
+- Windows 10 实机兼容性及线上真实 `https://update.fossradar.com` 部署后的端到端下载需在域名部署完成后实测确认。
+
+### 升级与回滚注意事项
+
+- 用户作品库独立保存在 `%APPDATA%\YanzhouStudio\作品库`，从 `1.0.0` 覆盖安装到 `1.1.0` 或回退到 `1.0.0` 均不会删除作品数据；升级前仍建议通过「作品 → 备份作品」备份。
+
 ## v1.8.0
 
 ### Release Focus

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>砚舟小说工作台 · 自动更新</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 24px;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      font-size: 13.5px;
+      color: #1f2329;
+      background: #f6f7f9;
+      user-select: none;
+    }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+    .sub { color: #5c6670; font-size: 12.5px; margin-bottom: 16px; }
+    .card {
+      background: #fff;
+      border: 1px solid #e3e7ed;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 13px; }
+    input[type="text"] {
+      flex: 1;
+      height: 34px;
+      padding: 0 10px;
+      border: 1px solid #cfd6df;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: Consolas, monospace;
+      user-select: text;
+    }
+    button {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 6px;
+      border: 1px solid #cfd6df;
+      background: #fff;
+      color: #1f2329;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: #f0f3f7; }
+    button.primary {
+      background: #2254d3;
+      border-color: #2254d3;
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: #1a44b2; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    .hint { margin-top: 8px; font-size: 12.5px; color: #5c6670; line-height: 1.5; }
+    .hint.ok { color: #16794c; }
+    .hint.err { color: #c43131; }
+    .notes {
+      margin-top: 10px;
+      padding: 10px 12px;
+      background: #f8f9fb;
+      border: 1px solid #e7ebf0;
+      border-radius: 6px;
+      white-space: pre-wrap;
+      max-height: 125px;
+      overflow-y: auto;
+      font-size: 12.5px;
+      line-height: 1.6;
+      user-select: text;
+    }
+    .progress-wrap { margin-top: 12px; display: none; }
+    .bar-bg { width: 100%; height: 8px; background: #e5e9f0; border-radius: 99px; overflow: hidden; }
+    .bar-fill { width: 0%; height: 100%; background: #2254d3; transition: width 0.15s ease; }
+    .checkbox-row { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12.5px; color: #4a5562; }
+    .link-btn { background: none; border: none; color: #2254d3; padding: 0; height: auto; font-size: 12.5px; text-decoration: underline; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <h1>砚舟小说工作台 · 自动更新通道</h1>
+  <div class="sub" id="metaLine">正在读取版本信息...</div>
+
+  <div class="card">
+    <label for="keyInput">更新口令（闲鱼自动更新版专属）</label>
+    <div class="row">
+      <input id="keyInput" type="text" placeholder="例如：YZ-XXXX-XXXX-XXXX" autocomplete="off">
+      <button id="verifyBtn">保存并验证</button>
+    </div>
+    <div class="hint" id="keyStatus">填写分发方提供的更新口令后，可一键下载并校验新版安装包。未填写口令不影响本地离线创作。</div>
+    <label class="checkbox-row">
+      <input id="autoCheckBox" type="checkbox">
+      <span>启动工作台时自动检查新版本</span>
+    </label>
+  </div>
+
+  <div class="card">
+    <div class="row-between">
+      <strong id="updateTitle">版本状态</strong>
+      <button id="checkBtn">检查更新</button>
+    </div>
+    <div class="hint" id="updateStatus">点击「检查更新」连接更新通道查询最新版本。</div>
+    <div class="notes" id="updateNotes" style="display:none;"></div>
+
+    <div class="progress-wrap" id="progressWrap">
+      <div class="bar-bg"><div class="bar-fill" id="barFill"></div></div>
+      <div class="row-between hint">
+        <span id="progressText">准备下载...</span>
+        <button id="cancelBtn" style="height:24px;padding:0 10px;font-size:12px;">取消</button>
+      </div>
+    </div>
+
+    <div class="actions" id="updateActions" style="display:none;">
+      <button class="primary" id="installBtn">一键下载并更新</button>
+      <button id="skipBtn">跳过此版本</button>
+      <button class="link-btn" id="sourceBtn" style="display:none;">下载对应源码 (AGPL)</button>
+    </div>
+  </div>
+
+  <script>
+    const api = window.yanzhouUpdater;
+    const metaLine = document.getElementById("metaLine");
+    const keyInput = document.getElementById("keyInput");
+    const verifyBtn = document.getElementById("verifyBtn");
+    const keyStatus = document.getElementById("keyStatus");
+    const autoCheckBox = document.getElementById("autoCheckBox");
+    const checkBtn = document.getElementById("checkBtn");
+    const updateTitle = document.getElementById("updateTitle");
+    const updateStatus = document.getElementById("updateStatus");
+    const updateNotes = document.getElementById("updateNotes");
+    const updateActions = document.getElementById("updateActions");
+    const installBtn = document.getElementById("installBtn");
+    const skipBtn = document.getElementById("skipBtn");
+    const sourceBtn = document.getElementById("sourceBtn");
+    const progressWrap = document.getElementById("progressWrap");
+    const barFill = document.getElementById("barFill");
+    const progressText = document.getElementById("progressText");
+    const cancelBtn = document.getElementById("cancelBtn");
+
+    let latestResult = null;
+
+    function formatMB(bytes) {
+      return (Number(bytes || 0) / (1024 * 1024)).toFixed(1) + " MB";
+    }
+
+    function setHint(el, text, kind = "") {
+      el.textContent = text;
+      el.className = "hint" + (kind ? " " + kind : "");
+    }
+
+    async function init() {
+      const info = await api.getInfo();
+      metaLine.textContent = `当前版本：${info.meta.version}（${info.meta.editionLabel} · ${info.isPortable ? "便携版" : "安装版"}）｜更新源：${info.baseUrl}`;
+      keyInput.value = info.updateKey || "";
+      autoCheckBox.checked = Boolean(info.autoCheck);
+
+      const mode = new URLSearchParams(location.search).get("mode");
+      if (mode !== "key") {
+        void runCheck();
+      }
+    }
+
+    async function runCheck() {
+      checkBtn.disabled = true;
+      updateActions.style.display = "none";
+      updateNotes.style.display = "none";
+      setHint(updateStatus, "正在连接更新通道检查最新版本...");
+      try {
+        const res = await api.check();
+        latestResult = res;
+        if (!res.hasUpdate) {
+          updateTitle.textContent = `已是最新版本（${res.currentVersion}）`;
+          setHint(updateStatus, `服务器最新版本为 ${res.manifest.version}，当前无需更新。`, "ok");
+          return;
+        }
+        updateTitle.textContent = `发现新版本 ${res.manifest.version}`;
+        const sizeText = res.asset?.size ? `（约 ${formatMB(res.asset.size)}）` : "";
+        setHint(updateStatus, `发布日期：${res.manifest.releaseDate || "最新"}${sizeText}。升级会自动保留您的作品库。`, "ok");
+        updateNotes.textContent = res.manifest.notes || "包含功能增强与稳定性修复。";
+        updateNotes.style.display = "block";
+        updateActions.style.display = "flex";
+        if (res.manifest.source?.url) {
+          sourceBtn.style.display = "inline";
+        } else {
+          sourceBtn.style.display = "none";
+        }
+      } catch (err) {
+        updateTitle.textContent = "检查更新失败";
+        setHint(updateStatus, err.message || "无法连接更新服务器，请检查网络或稍后重试。", "err");
+      } finally {
+        checkBtn.disabled = false;
+      }
+    }
+
+    verifyBtn.addEventListener("click", async () => {
+      const key = keyInput.value.trim();
+      if (!key) {
+        setHint(keyStatus, "请先粘贴更新口令。", "err");
+        return;
+      }
+      verifyBtn.disabled = true;
+      setHint(keyStatus, "正在验证更新口令...");
+      try {
+        const res = await api.verifyKey(key);
+        if (res.valid) {
+          const planText = res.plan === "lifetime" ? "永久更新" : (res.expiresAt ? `有效期至 ${res.expiresAt.slice(0, 10)}` : "有效");
+          const devText = res.maxDevices ? `（已绑定 ${res.devicesUsed ?? 1}/${res.maxDevices} 台设备）` : "";
+          setHint(keyStatus, `口令验证通过：${planText}${devText}`, "ok");
+        } else {
+          setHint(keyStatus, res.message || "口令无效或已停用。", "err");
+        }
+      } catch (err) {
+        setHint(keyStatus, err.message || "验证失败，请检查网络连接。", "err");
+      } finally {
+        verifyBtn.disabled = false;
+      }
+    });
+
+    autoCheckBox.addEventListener("change", () => {
+      void api.saveSettings({ autoCheck: autoCheckBox.checked });
+    });
+
+    checkBtn.addEventListener("click", () => { void runCheck(); });
+
+    skipBtn.addEventListener("click", async () => {
+      if (!latestResult?.manifest?.version) return;
+      await api.skipVersion(latestResult.manifest.version);
+      setHint(updateStatus, `已跳过 ${latestResult.manifest.version} 的启动提醒，您仍可随时手动点击检查更新。`);
+    });
+
+    sourceBtn.addEventListener("click", () => {
+      if (latestResult?.manifest?.source?.url) {
+        void api.openExternal(latestResult.manifest.source.url);
+      }
+    });
+
+    installBtn.addEventListener("click", async () => {
+      const key = keyInput.value.trim();
+      if (!key) {
+        setHint(keyStatus, "请先输入并验证更新口令，再下载更新。", "err");
+        keyInput.focus();
+        return;
+      }
+      await api.saveSettings({ updateKey: key });
+      installBtn.disabled = true;
+      checkBtn.disabled = true;
+      progressWrap.style.display = "block";
+      barFill.style.width = "0%";
+      progressText.textContent = "正在申请下载通道...";
+      try {
+        const res = await api.downloadAndInstall();
+        if (res.action === "portable-ready") {
+          setHint(updateStatus, `新版便携程序已保存到 ${res.destPath} 并校验通过，请关闭本窗口后运行新文件。`, "ok");
+        } else if (res.action === "setup-saved") {
+          setHint(updateStatus, `新版安装程序已保存到 ${res.destPath}，可随时双击安装。`, "ok");
+        }
+      } catch (err) {
+        setHint(updateStatus, err.message || "更新下载失败。", "err");
+      } finally {
+        installBtn.disabled = false;
+        checkBtn.disabled = false;
+        progressWrap.style.display = "none";
+      }
+    });
+
+    cancelBtn.addEventListener("click", () => { void api.cancelDownload(); });
+
+    api.onProgress((p) => {
+      barFill.style.width = `${p.percent || 0}%`;
+      progressText.textContent = p.total
+        ? `已下载 ${formatMB(p.received)} / ${formatMB(p.total)}（${p.percent}%）`
+        : `已下载 ${formatMB(p.received)}`;
+    });
+
+    api.onMode((mode) => {
+      if (mode === "check") void runCheck();
+      if (mode === "key") keyInput.focus();
+    });
+
+    void init();
+  </script>
+</body>
+</html>

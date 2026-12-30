@@ -2,7 +2,7 @@
 
 上游来源为 InkOS v1.8.0，提交 `52075bb97422a07315a27094c666dd87e60506b7`。砚舟修改日期为 2026-12-30。保留上游版权、许可证和历史。发行方应随二进制提供完整对应源码及构建脚本，并遵循 GNU AGPL-3.0-only。允许收费分发及依照许可证再分发。
 
-在 Windows x64 构建机上准备 Node.js 24 或 26、npm 和 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File desktop/package-windows.ps1 -BuildDirectory C:\path\to\build -OutputDirectory C:\path\to\delivery`。构建将从 lockfile 获取 Node 依赖，下载固定的 Electron Windows 运行时和 NSIS 工具。最终安装程序与便携程序使用本地应用运行时。源码和工具锁文件可复现依赖版本，编译时间戳和压缩元数据可能因机器而异。
+在 Windows x64 构建机上准备 Node.js 24 或 26、npm 和 PowerShell，运行 `powershell -ExecutionPolicy Bypass -File desktop/package-windows.ps1 -Version 1.1.0 -Edition all -UpdateBaseUrl https://update.fossradar.com -BuildDirectory C:\path\to\build -OutputDirectory C:\path\to\delivery`。`-Edition` 支持 `standard`（单版买断版）、`auto`（自动更新版）或 `all`（一次构建两套）。构建将从 lockfile 获取 Node 依赖，下载固定的 Electron Windows 运行时和 NSIS 工具。最终安装程序与便携程序使用本地应用运行时。源码和工具锁文件可复现依赖版本，编译时间戳和压缩元数据可能因机器而异。
 
 验证可运行 `npx --yes pnpm@10.15.1 build`、`npx --yes pnpm@10.15.1 typecheck` 和 `npx --yes pnpm@10.15.1 test`。建议先构建 Core，再运行 Studio 的独立类型检查。构建机联网下载依赖，终端用户无需这些工具。
 

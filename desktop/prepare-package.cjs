@@ -3,6 +3,9 @@ const path = require("node:path");
 
 const root = path.resolve(__dirname, "..");
 const stage = path.resolve(process.argv[2]);
+const channel = (process.argv[3] || process.env.YANZHOU_EDITION || "standard") === "auto" ? "auto" : "standard";
+const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.1.0";
+const updateBaseUrl = process.argv[5] || process.env.YANZHOU_UPDATE_URL || (channel === "auto" ? "https://update.fossradar.com" : "");
 const workspaceCli = path.join(root, "packages", "cli");
 const packageEntries = new Map();
 const candidates = new Map();
@@ -73,7 +76,7 @@ const manifest = path.join(stage, "package.json");
 const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
 Object.assign(pkg, {
   name: "yanzhou-studio",
-  version: "1.0.0",
+  version: appVersion,
   main: "main.cjs",
   description: "Yanzhou Studio for Windows, based on InkOS",
   author: "Yanzhou Studio contributors; upstream InkOS contributors",
@@ -82,7 +85,17 @@ delete pkg.devDependencies;
 delete pkg.scripts;
 delete pkg.bin;
 fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2));
-for (const file of ["main.cjs", "local-agent.cjs", "快速上手.txt", "icon.ico"]) fs.copyFileSync(path.join(__dirname, file), path.join(stage, file));
+const editionMeta = {
+  channel,
+  editionLabel: channel === "auto" ? "自动更新版" : "单版买断版",
+  version: appVersion,
+  autoUpdate: channel === "auto",
+  updateBaseUrl: channel === "auto" ? updateBaseUrl : "",
+};
+fs.writeFileSync(path.join(stage, "edition.json"), JSON.stringify(editionMeta, null, 2));
+for (const file of ["main.cjs", "local-agent.cjs", "updater.cjs", "preload-updater.cjs", "updater-ui.html", "快速上手.txt", "icon.ico"]) {
+  fs.copyFileSync(path.join(__dirname, file), path.join(stage, file));
+}
 fs.copyFileSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
 
 const notices = new Map();
