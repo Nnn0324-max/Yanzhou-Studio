@@ -24,8 +24,12 @@ export const STUDIO_SSE_EVENTS = [
   "daemon:stopped",
   "daemon:error",
   "agent:start",
+  "agent:phase",
   "agent:complete",
   "agent:error",
+  "agent:aborted",
+  "task:update",
+  "task:retry:error",
   "session:title",
   "audit:start",
   "audit:complete",
@@ -75,6 +79,11 @@ export function useNewSSEMessages(
   const cursorRef = useRef<number | null>(null);
 
   useEffect(() => {
+    // 首次渲染时若缓冲为空，游标从 0 开始：应用启动后的第一条事件不能被
+    // 当成“历史积压”丢掉。缓冲非空说明是后挂载的消费者，跳过已有历史。
+    if (cursorRef.current === null) {
+      cursorRef.current = messages.length > 0 ? messages[messages.length - 1]!.seq : 0;
+    }
     const { fresh, nextCursor } = collectNewSSEMessages(messages, cursorRef.current);
     cursorRef.current = nextCursor;
     for (const message of fresh) {
@@ -103,7 +112,7 @@ export function useSSE(url = "/api/v1/events") {
         // updaters twice to verify purity.
         seqRef.current += 1;
         const message: SSEMessage = { event: e.type, data, timestamp: Date.now(), seq: seqRef.current };
-        setMessages((prev) => [...prev.slice(-99), message]);
+        setMessages((prev) => [...prev.slice(-149), message]);
       } catch {
         // ignore parse errors
       }

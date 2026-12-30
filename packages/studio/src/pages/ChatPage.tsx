@@ -44,6 +44,8 @@ import {
   Plus,
 } from "lucide-react";
 import { Shimmer } from "../components/ai-elements/shimmer";
+import { ModelStatusBar } from "../components/ModelStatusBar";
+import { useReasoningEffortStore } from "../hooks/use-reasoning-effort";
 import {
   Message,
   MessageContent,
@@ -77,6 +79,7 @@ interface Nav {
   toFilm: (projectId: string) => void;
   toFilmStudio: (projectId: string) => void;
   toBookCreateForm?: () => void;
+  toCreation?: () => void;
 }
 
 const BOOK_CREATE_STARTERS = [
@@ -116,6 +119,8 @@ export interface ChatPageProps {
   readonly theme: Theme;
   readonly t: TFunction;
   readonly sse: { messages: ReadonlyArray<SSEMessage>; connected: boolean };
+  /** 页面保持常驻时，只有当前可见的实例负责恢复其会话焦点。 */
+  readonly active?: boolean;
 }
 
 interface ServiceConfigPayload {
@@ -325,7 +330,7 @@ function SkillPickerPanel({
 
 // -- Component --
 
-export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse: _sse }: ChatPageProps) {
+export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse, active = true }: ChatPageProps) {
   // -- Store selectors --
   const messages = useChatStore(chatSelectors.activeMessages);
   const activeSession = useChatStore(chatSelectors.activeSession);
@@ -347,7 +352,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const markProposalResolved = useChatStore((s) => s.markProposalResolved);
   const loadSessionDetail = useChatStore((s) => s.loadSessionDetail);
   const activateSession = useChatStore((s) => s.activateSession);
+  const focusSession = useChatStore((s) => s.focusSession);
   const setSessionPlayMode = useChatStore((s) => s.setSessionPlayMode);
+  const reasoningEffort = useReasoningEffortStore((s) => s.value);
+  const requestReasoningEffort = reasoningEffort && reasoningEffort !== "auto" ? reasoningEffort : undefined;
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollFrameRef = useRef<ScrollFrameId | null>(null);
@@ -532,6 +540,8 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
 
   // Entering a book loads its latest session; book-create mode persists its orphan session in localStorage.
   useEffect(() => {
+    // 保活页面被隐藏时不抢占会话焦点；重新显示时再恢复本页对应会话。
+    if (!active) return undefined;
     let cancelled = false;
 
     void (async () => {
@@ -555,7 +565,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         }
         const ids = state.sessionIdsByBook[activeBookId] ?? [];
         if (ids.length > 0) {
-          activateSession(ids[0]);
+          focusSession(ids[0]);
           await loadSessionDetail(ids[0]);
           return;
         }
@@ -574,7 +584,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         const state = useChatStore.getState();
         const session = state.sessions[existingId];
         if (session && session.bookId === null && (mode !== "project-chat" || session.messages.length > 0)) {
-          activateSession(existingId);
+          focusSession(existingId);
           return;
         }
       }
@@ -585,7 +595,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
 
         const reusableSessionId = pickProjectChatSessionId(projectSessions);
         if (reusableSessionId) {
-          activateSession(reusableSessionId);
+          focusSession(reusableSessionId);
           await loadSessionDetail(reusableSessionId);
           if (!cancelled) setProjectChatSessionId(reusableSessionId);
           return;
@@ -605,7 +615,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
     return () => {
       cancelled = true;
     };
-  }, [activeBookId, activateSession, createSession, loadSessionDetail, loadSessionList, mode]);
+  }, [active, activeBookId, createSession, focusSession, loadSessionDetail, loadSessionList, mode]);
 
   const addAttachedFiles = (files: FileList | File[]) => {
     const incoming = Array.from(files);
@@ -644,6 +654,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       actionSource: "free-text",
       requestedSkills,
       attachments,
+      ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
     });
     setAttachedFiles([]);
     setAttachmentError(null);
@@ -676,12 +687,29 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       sessionKind: currentSessionKind,
       actionSource: "quick-action",
       requestedIntent,
+      ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
     });
   };
 
   const handleProposedAction = async (details: ProposedActionDetails) => {
+    // 发送前置条件不满足时不锁定确认卡：先让 sendMessage 给出错误提示，卡片保持可重试。
+    if (!selectedModel) {
+      await sendMessage(activeSessionId ?? "", details.instruction ?? "", {
+        activeBookId,
+        sessionKind: details.targetSessionKind,
+        actionSource: "button",
+        requestedIntent: details.action,
+        actionPayload: details.actionPayload,
+      });
+      return;
+    }
     // Lock the proposal card so the production action can't be re-fired.
     markProposalResolved(details.execId, "confirmed");
+    // 同意创作后立即进入“创作现场”，用户可自由切回其他页面；任务在后台继续。
+    if (details.action !== "play_start") {
+      if (nav.toCreation) nav.toCreation();
+      else window.location.hash = "#/creation";
+    }
     const targetPlayMode = details.targetSessionKind === "play"
       ? details.actionPayload?.playStart?.mode ?? activeSession?.playMode ?? (details.action === "play_start" ? "open" : undefined)
       : undefined;
@@ -695,19 +723,21 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         requestedIntent: details.action,
         actionPayload: details.actionPayload,
         requestedSkills: details.requestedSkills,
+        ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
       });
-      return;
+    } else {
+      const targetSessionId = await createSession(null, details.targetSessionKind, targetPlayMode);
+      autoScrollPinnedRef.current = true;
+      await sendMessage(targetSessionId, details.instruction ?? "", {
+        sessionKind: details.targetSessionKind,
+        playMode: targetPlayMode,
+        actionSource: "button",
+        requestedIntent: details.action,
+        actionPayload: details.actionPayload,
+        requestedSkills: details.requestedSkills,
+        ...(requestReasoningEffort ? { reasoningEffort: requestReasoningEffort } : {}),
+      });
     }
-    const targetSessionId = await createSession(null, details.targetSessionKind, targetPlayMode);
-    autoScrollPinnedRef.current = true;
-    await sendMessage(targetSessionId, details.instruction ?? "", {
-      sessionKind: details.targetSessionKind,
-      playMode: targetPlayMode,
-      actionSource: "button",
-      requestedIntent: details.action,
-      actionPayload: details.actionPayload,
-      requestedSkills: details.requestedSkills,
-    });
   };
 
   const handleRejectProposedAction = async (details: ProposedActionDetails) => {
@@ -1077,6 +1107,13 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       {needsPlayModeChoice ? null : (
       <div className={`shrink-0 border-t border-border/40 px-4 py-3 transition-[padding] duration-200 ${worldPanelInsetClass}`}>
         <div className="max-w-3xl mx-auto">
+          <ModelStatusBar
+            sessionId={activeSessionId}
+            service={selectedService}
+            model={selectedModel}
+            sseConnected={sse.connected}
+            className="mb-2"
+          />
           <div className="flex items-start gap-2">
             <div className="relative flex-1 rounded-xl bg-secondary/30 transition-all">
               {skillPanelOpen ? (
@@ -1178,7 +1215,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   ref={textareaRef}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void onSend(input); } }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void onSend(input); }
+                  }}
                   placeholder={isZh
                     ? (mode === "book-create" ? "描述你想写的故事：题材、主角、核心冲突…" : "输入指令...")
                     : (mode === "book-create" ? "Describe your story: genre, protagonist, core conflict..." : "Enter command...")}

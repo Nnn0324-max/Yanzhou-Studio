@@ -23,7 +23,7 @@ export interface ToolExecution {
   tool: string;
   agent?: string;
   label: string;
-  status: "running" | "processing" | "completed" | "error";
+  status: "running" | "processing" | "completed" | "error" | "cancelled";
   args?: Record<string, unknown>;
   result?: string;
   details?: unknown;
@@ -76,7 +76,9 @@ export interface SessionSummary {
 
 export interface AgentResponse {
   readonly response?: string;
+  readonly cancelled?: boolean;
   readonly error?: string | { code?: string; message?: string };
+  readonly meta?: AgentResponseMeta;
   readonly details?: {
     readonly draftRaw?: string;
     readonly toolCall?: ToolCall;
@@ -93,6 +95,28 @@ export interface AgentResponse {
     readonly messages?: ReadonlyArray<SessionMessage>;
   };
   readonly request?: unknown;
+}
+
+export interface AgentResponseMeta {
+  readonly model?: string;
+  readonly service?: string;
+  readonly requestedReasoningEffort?: string;
+  readonly stopReason?: string;
+  readonly truncated?: boolean;
+  readonly usage?: {
+    readonly promptTokens?: number;
+    readonly completionTokens?: number;
+    readonly totalTokens?: number;
+    readonly source?: string;
+  };
+  readonly reasoning?: {
+    readonly requested?: string;
+    readonly supported: boolean;
+    readonly applied?: string;
+    readonly options?: ReadonlyArray<string>;
+    readonly error?: string;
+  };
+  readonly timing?: unknown;
 }
 
 export interface SessionResponse {
@@ -141,6 +165,7 @@ export interface SendMessageOptions {
   readonly disabledSkills?: ReadonlyArray<string>;
   readonly attachments?: ReadonlyArray<ChatAttachmentPayload>;
   readonly playMode?: PlayMode;
+  readonly reasoningEffort?: string;
 }
 
 // 一次失败的聊天轮发送的原样参数（sendMessage 的 text 与 options），
@@ -178,6 +203,11 @@ export interface SessionRuntime {
   readonly lastFailedSend?: FailedSendRecord;
   // 仅前端存在、尚未持久化到磁盘的草稿会话。发送第一条消息时才调 POST /sessions 把它落盘。
   readonly isDraft: boolean;
+  /** 当前聊天轮的标识（用于识别用户停止后迟到的响应）。 */
+  readonly activeTurnId?: string;
+  /** 被用户主动停止的轮次标识。 */
+  readonly cancelledTurns?: ReadonlyArray<string>;
+  readonly streamState?: "connecting" | "open" | "reconnecting" | "closed";
 }
 
 export interface MessageState {
@@ -208,6 +238,8 @@ export type ChatState = MessageState & CreateState;
 
 export interface MessageActions {
   activateSession: (sessionId: string | null) => void;
+  /** 仅切换当前查看的会话，不中止其他会话的聊天流（用于保活页面重新激活）。 */
+  focusSession: (sessionId: string | null) => void;
   setInput: (text: string) => void;
   addUserMessage: (sessionId: string, content: string) => void;
   appendStreamChunk: (sessionId: string, text: string, streamTs: number) => void;
@@ -240,6 +272,7 @@ export interface CreateActions {
   closeProjectArtifact: () => void;
   setBookSummary: (summary: BookSummary | null) => void;
   markProposalResolved: (execId: string, resolution: "confirmed" | "rejected") => void;
+  clearProposalResolution: (execId: string) => void;
 }
 
 // -- Composed store type --

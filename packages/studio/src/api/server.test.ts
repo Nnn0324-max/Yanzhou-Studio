@@ -5017,7 +5017,7 @@ describe("createStudioServer daemon lifecycle", () => {
     const response = await pendingResponse;
     expect(response.status).toBeGreaterThanOrEqual(400);
     await expect(loadStudioTaskSnapshot(root, "agent-session-1")).resolves.toMatchObject({
-      execution: { status: "error", completedAt: expect.any(Number) },
+      execution: { status: "cancelled", completedAt: expect.any(Number) },
     });
   });
 

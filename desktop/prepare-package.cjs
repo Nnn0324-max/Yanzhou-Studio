@@ -4,7 +4,7 @@ const path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const stage = path.resolve(process.argv[2]);
 const channel = (process.argv[3] || process.env.YANZHOU_EDITION || "standard") === "auto" ? "auto" : "standard";
-const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.2.1";
+const appVersion = process.argv[4] || process.env.YANZHOU_VERSION || "1.3.0";
 const updateBaseUrl = process.argv[5] || process.env.YANZHOU_UPDATE_URL || (channel === "auto" ? "https://update.fossradar.com" : "");
 const workspaceCli = path.join(root, "packages", "cli");
 const packageEntries = new Map();

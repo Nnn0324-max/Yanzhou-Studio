@@ -271,7 +271,12 @@ export interface LLMResponse {
     readonly promptTokens: number;
     readonly completionTokens: number;
     readonly totalTokens: number;
+    readonly source?: "kernel" | "estimated";
   };
+  /** 内核结束原因（如 end_turn / max_tokens）；未知时省略。 */
+  readonly stopReason?: string;
+  /** 输出达到上限，内容可能不完整。 */
+  readonly truncated?: boolean;
 }
 
 export interface LLMMessage {
@@ -1453,6 +1458,7 @@ export async function chatCompletion(
     readonly webSearch?: boolean;
     readonly onStreamProgress?: OnStreamProgress;
     readonly onTextDelta?: (text: string) => void;
+    readonly reasoningEffort?: string;
     readonly signal?: AbortSignal;
     readonly firstEventTimeoutMs?: number;
     readonly streamIdleTimeoutMs?: number;
@@ -1475,22 +1481,54 @@ export async function chatCompletion(
       formatChatPrompt(messages),
     ].join("\n\n");
     const monitor = createStreamMonitor(options?.onStreamProgress);
+    let streamedText = "";
+    let streamed = false;
     try {
       const result = await runner({
         prompt,
         model,
         signal: options?.signal,
         maxTokens: options?.maxTokens,
+        reasoningEffort: options?.reasoningEffort,
+        onEvent: (event) => {
+          if (event.type === "text_delta" && typeof event.text === "string" && event.text) {
+            streamed = true;
+            streamedText += event.text;
+            monitor.onChunk(event.text);
+            options?.onTextDelta?.(event.text);
+          }
+        },
       });
       const content = result.content.trim();
       if (!content) {
         throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
       }
-      monitor.onChunk(content);
-      options?.onTextDelta?.(content);
+      // 已流式发送过且与最终正文一致时不再整段重复；旧 runner 没有增量事件时仍一次性发送全文。
+      if (!streamed || streamedText.trim() !== content) {
+        monitor.onChunk(content);
+        options?.onTextDelta?.(content);
+      }
+      const truncated = result.truncated === true || result.stopReason === "max_tokens";
       return {
         content,
-        usage: result.usage ?? estimateLocalAgentUsage(prompt, content),
+        usage: result.usage
+          ? {
+              promptTokens: result.usage.promptTokens ?? 0,
+              completionTokens: result.usage.completionTokens ?? 0,
+              totalTokens: result.usage.totalTokens ?? (result.usage.promptTokens ?? 0) + (result.usage.completionTokens ?? 0),
+              source: result.usage.source ?? "kernel",
+            }
+          : (() => {
+              const estimated = estimateLocalAgentUsage(prompt, content);
+              return {
+                promptTokens: estimated.promptTokens ?? 0,
+                completionTokens: estimated.completionTokens ?? 0,
+                totalTokens: estimated.totalTokens ?? 0,
+                source: "estimated" as const,
+              };
+            })(),
+        ...(result.stopReason ? { stopReason: result.stopReason } : {}),
+        ...(truncated ? { truncated: true } : {}),
       };
     } finally {
       monitor.stop();

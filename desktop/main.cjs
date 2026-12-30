@@ -28,6 +28,7 @@ let server;
 let workspace;
 let studio;
 let updater;
+let localAgent;
 const agentChildren = new Set();
 
 async function workspacePath() {
@@ -164,7 +165,7 @@ async function start() {
   const { createStudioServer } = await import(pathToFileURL(join(dirname(studioEntry), "server.js")).href);
   const { loadProjectConfig } = await import("@actalk/inkos-core");
   const config = await loadProjectConfig(workspace, { consumer: "studio", requireApiKey: false });
-  const localAgent = createLocalAgent(dataHome, async () => {
+  localAgent = createLocalAgent(dataHome, async () => {
     const selected = await dialog.showOpenDialog(window, { title: "选择本机 Agent 内核", properties: ["openFile"], filters: [{ name: "Windows 可执行程序", extensions: ["exe"] }] });
     return selected.canceled ? null : selected.filePaths[0];
   }, async (command, args) => {
@@ -229,6 +230,11 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on("before-quit", () => {
     for (const child of agentChildren) child.kill();
+    try {
+      localAgent?.dispose?.();
+    } catch {
+      /* 空闲连接已关闭时忽略。 */
+    }
     server?.close();
     server?.closeAllConnections();
   });

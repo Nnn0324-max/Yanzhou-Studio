@@ -1,34 +1,56 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { BookCreationDraft } from "@actalk/inkos-core";
-import { BookPlus, CheckCircle2, RotateCcw, Sparkles } from "lucide-react";
+import { BookPlus, CheckCircle2, ExternalLink, RotateCcw, Sparkles } from "lucide-react";
 import { fetchJson, useApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
+import { notify } from "../store/ui-feedback";
 import {
   clearBookCreateSessionId,
   getBookCreateSessionId,
   setBookCreateSessionId,
 } from "./chat-page-state";
+import {
+  applyDraftToFormFields,
+  applyLanguageDefaultsToForm,
+  areBookCreateFormsEqual,
+  areCreationDraftsEqual,
+  clearBookCreateFormDraft,
+  createEmptyBookCreateForm,
+  defaultBookCreateForm,
+  isBookCreateRouteHash,
+  loadBookCreateFormDraft,
+  loadBookCreateInput,
+  normalizeProjectLanguage,
+  platformOptionsForLanguage,
+  saveBookCreateFormDraft,
+  saveBookCreateInput,
+} from "./book-create-form-store";
+import type {
+  BookCreateFormField,
+  BookCreateFormState,
+  PersistedBookCreateFormDraft,
+} from "./book-create-form-store";
+
+export {
+  createEmptyBookCreateForm,
+  defaultBookCreateForm,
+  defaultChapterWordsForLanguage,
+  pickValidValue,
+  platformOptionsForLanguage,
+} from "./book-create-form-store";
+export type {
+  BookCreateFormField,
+  BookCreateFormState,
+  PersistedBookCreateFormDraft,
+  PlatformOption,
+} from "./book-create-form-store";
 
 interface Nav {
   toDashboard: () => void;
   toBook: (id: string) => void;
   toBookCreate?: () => void;
-}
-
-interface PlatformOption {
-  readonly value: string;
-  readonly label: string;
-}
-
-export interface BookCreateFormState {
-  readonly title: string;
-  readonly genre: string;
-  readonly platform: string;
-  readonly targetChapters: string;
-  readonly chapterWordCount: string;
-  readonly brief: string;
 }
 
 export interface BookCreatePayload {
@@ -115,21 +137,13 @@ interface PlatformCopy {
   readonly syncedHint: string;
   readonly helperTitle: string;
   readonly helperBody: string;
+  readonly draftApplied: string;
+  readonly draftSkipped: string;
+  readonly completedHint: string;
+  readonly openBook: string;
+  readonly completedToastDetail: string;
+  readonly completedToastAction: string;
 }
-
-const PLATFORMS_ZH: ReadonlyArray<PlatformOption> = [
-  { value: "tomato", label: "番茄小说" },
-  { value: "qidian", label: "起点中文网" },
-  { value: "feilu", label: "飞卢" },
-  { value: "other", label: "其他" },
-];
-
-const PLATFORMS_EN: ReadonlyArray<PlatformOption> = [
-  { value: "royal-road", label: "Royal Road" },
-  { value: "kindle-unlimited", label: "Kindle Unlimited" },
-  { value: "scribble-hub", label: "Scribble Hub" },
-  { value: "other", label: "Other" },
-];
 
 const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
   zh: {
@@ -147,8 +161,8 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     briefLabel: "故事简介 / 核心设定",
     briefPlaceholder: "写清世界观、主角、目标、核心冲突和第一阶段方向。例如：近未来港口城，主角是水货账房，想洗白却被旧账拖回港口旧案。",
     createBook: "创建书籍",
-    creatingBook: "创建中…",
-    creationStatus: "正在创建书籍，完成后会自动进入工作台。",
+    creatingBook: "正在创建…",
+    creationStatus: "正在创建书籍，完成后会在这里提示你，不会自动跳转页面。",
     creationSteps: ["写入书籍配置", "生成基础设定", "准备工作台"],
     assistantHeading: "需要先让 AI 帮你补设定？",
     assistantHint: "这块是辅助草案，不是必须步骤。已有草案可以一键套用到左侧表单。",
@@ -157,9 +171,9 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     promptPlaceholder: "例如：我想写个港风商战悬疑，主角先做灰产再洗白。",
     promptPlaceholderFollowup: "例如：世界观改成近未来港口城；女主不要太早出场；卷一先查账再砸场。",
     submit: "更新草案",
-    submitting: "处理中…",
+    submitting: "正在提交…",
     create: "按当前草案建书",
-    creating: "创建中…",
+    creating: "正在创建…",
     discard: "丢弃草案",
     draftHeading: "当前基础设定草案",
     missingHeading: "还缺这些关键信息",
@@ -167,6 +181,12 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     syncedHint: "这份草案和 TUI / 砚舟对话共享。",
     helperTitle: "建议这样推进",
     helperBody: "先定世界观和主角，再定核心冲突、简介和卷一方向。想看当前草案时，可以在 TUI 里用 /draft。",
+    draftApplied: "已把草案套用到表单里尚未手动修改的字段；你手动改过的字段保持不变。",
+    draftSkipped: "表单字段都已手动修改，未用草案覆盖。",
+    completedHint: "已创建，可打开作品，或前往「创作现场」查看生成过程。",
+    openBook: "打开作品",
+    completedToastDetail: "可打开作品或前往「创作现场」查看生成过程。",
+    completedToastAction: "打开作品",
   },
   en: {
     idleTitle: "Start from a rough idea",
@@ -184,7 +204,7 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     briefPlaceholder: "Include the world, protagonist, goal, core conflict, and first arc direction.",
     createBook: "Create book",
     creatingBook: "Creating…",
-    creationStatus: "Creating the book. The workspace will open automatically when it is ready.",
+    creationStatus: "Creating the book. You will be notified here when it is ready; the page will not navigate away automatically.",
     creationSteps: ["Saving config", "Generating foundation", "Preparing workspace"],
     assistantHeading: "Want AI to shape the idea first?",
     assistantHint: "This draft area is optional. If a draft looks useful, apply it to the form.",
@@ -193,7 +213,7 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     promptPlaceholder: "Example: I want a harbor-noir business thriller about a fixer trying to go legit.",
     promptPlaceholderFollowup: "Example: move the world to a near-future port city; delay the heroine; make volume one about chasing ledgers first.",
     submit: "Update draft",
-    submitting: "Working…",
+    submitting: "Submitting…",
     create: "Create book from draft",
     creating: "Creating…",
     discard: "Discard draft",
@@ -203,34 +223,14 @@ const PAGE_COPY: Record<"zh" | "en", PlatformCopy> = {
     syncedHint: "This draft is shared with TUI and Yanzhou Chat.",
     helperTitle: "Recommended flow",
     helperBody: "Lock the world and protagonist first, then settle the conflict, blurb, and volume-one direction. In TUI, use /draft to inspect the same draft.",
+    draftApplied: "Draft applied to fields you have not edited; fields you changed manually were kept.",
+    draftSkipped: "Every form field has been edited manually, so the draft did not overwrite anything.",
+    completedHint: "Created. Open the book, or go to Creation to follow the generation progress.",
+    openBook: "Open book",
+    completedToastDetail: "Open the book or go to Creation to follow the generation process.",
+    completedToastAction: "Open book",
   },
 };
-
-export function pickValidValue(current: string, available: ReadonlyArray<string>): string {
-  if (current && available.includes(current)) {
-    return current;
-  }
-  return available[0] ?? "";
-}
-
-export function defaultChapterWordsForLanguage(language: "zh" | "en"): string {
-  return language === "en" ? "2000" : "3000";
-}
-
-export function defaultBookCreateForm(language: "zh" | "en"): BookCreateFormState {
-  return {
-    title: "",
-    genre: "",
-    platform: platformOptionsForLanguage(language)[0]?.value ?? "other",
-    targetChapters: "200",
-    chapterWordCount: defaultChapterWordsForLanguage(language),
-    brief: "",
-  };
-}
-
-export function platformOptionsForLanguage(language: "zh" | "en"): ReadonlyArray<PlatformOption> {
-  return language === "en" ? PLATFORMS_EN : PLATFORMS_ZH;
-}
 
 function parsePositiveInteger(value: string): number | null {
   const parsed = Number.parseInt(value.trim(), 10);
@@ -425,17 +425,41 @@ export function buildCreationDraftSummary(
   return rows.filter((row): row is DraftSummaryRow => Boolean(row));
 }
 
-interface WaitForBookReadyOptions {
-  readonly fetchBook?: (bookId: string) => Promise<unknown>;
-  readonly fetchStatus?: (bookId: string) => Promise<{ status: string; error?: string }>;
-  readonly maxAttempts?: number;
-  readonly delayMs?: number;
-  readonly waitImpl?: (ms: number) => Promise<void>;
+export type BookReadySseEventType = "book:creating" | "book:created" | "book:error";
+
+export interface BookReadySseEvent {
+  readonly event: BookReadySseEventType;
+  readonly bookId?: string;
+  readonly error?: string;
 }
 
-const DEFAULT_BOOK_READY_MAX_ATTEMPTS = 120;
-const DEFAULT_BOOK_READY_DELAY_MS = 250;
-const CREATION_DRAFT_SYNC_INTERVAL_MS = 2500;
+export interface WaitForBookReadyOptions {
+  readonly fetchBook?: (bookId: string) => Promise<unknown>;
+  readonly fetchStatus?: (bookId: string) => Promise<{ status: string; error?: string }>;
+  /** Legacy cap on verification attempts. When omitted the 15-minute deadline applies. */
+  readonly maxAttempts?: number;
+  /** Legacy base delay (overrides `initialDelayMs` when provided). */
+  readonly delayMs?: number;
+  readonly waitImpl?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+  readonly random?: () => number;
+  readonly subscribe?: (listener: (event: BookReadySseEvent) => void) => () => void;
+  readonly signal?: AbortSignal;
+  readonly initialDelayMs?: number;
+  readonly maxDelayMs?: number;
+  readonly backoffFactor?: number;
+  readonly jitterRatio?: number;
+  readonly timeoutMs?: number;
+  readonly maxConsecutiveFailures?: number;
+}
+
+export const DEFAULT_BOOK_READY_INITIAL_DELAY_MS = 1000;
+export const DEFAULT_BOOK_READY_MAX_DELAY_MS = 10000;
+export const DEFAULT_BOOK_READY_BACKOFF_FACTOR = 1.6;
+export const DEFAULT_BOOK_READY_JITTER_RATIO = 0.2;
+export const DEFAULT_BOOK_READY_TIMEOUT_MS = 15 * 60 * 1000;
+export const DEFAULT_BOOK_READY_MAX_CONSECUTIVE_FAILURES = 10;
+const BOOK_READY_SSE_URL = "/api/v1/events";
 
 interface BookCreateSessionOptions {
   readonly fetchSession?: (sessionId: string) => Promise<SessionResponse>;
@@ -528,122 +552,616 @@ export async function ensureBookCreateSessionId(
   return pendingDefaultBookCreateSessionId;
 }
 
+export function createBookReadyAbortError(bookId?: string): Error {
+  const message = bookId
+    ? `Waiting for book "${bookId}" was cancelled.`
+    : "Waiting for book was cancelled.";
+  if (typeof DOMException === "function") {
+    try {
+      return new DOMException(message, "AbortError") as unknown as Error;
+    } catch {
+      // fall through to a plain Error with the same name
+    }
+  }
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
+}
+
+export function isBookReadyAbortError(error: unknown): boolean {
+  return Boolean(
+    error
+      && typeof error === "object"
+      && (error as { name?: unknown }).name === "AbortError",
+  );
+}
+
+function throwIfBookReadyAborted(signal: AbortSignal | undefined, bookId: string): void {
+  if (signal?.aborted) {
+    throw createBookReadyAbortError(bookId);
+  }
+}
+
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/**
+ * 404 / "not found" means the book is not on disk yet — a normal wait state,
+ * never a reason to give up early.
+ */
+function isBookNotFoundError(error: unknown): boolean {
+  if (!error) return false;
+  const name = typeof error === "object" ? (error as { name?: unknown }).name : undefined;
+  if (name === "NotFoundError") return true;
+  const message = errorMessageOf(error);
+  return /\b404\b/.test(message) || /not\s*found/i.test(message);
+}
+
+/**
+ * Default SSE bridge used while waiting for one book. It opens its own
+ * EventSource for the duration of the wait and always closes it when the
+ * returned unsubscribe function runs (ready, error, timeout, or abort).
+ */
+function subscribeBookReadyEvents(listener: (event: BookReadySseEvent) => void): () => void {
+  if (typeof window === "undefined" || typeof EventSource === "undefined") {
+    return () => undefined;
+  }
+  let source: EventSource;
+  try {
+    source = new EventSource(BOOK_READY_SSE_URL);
+  } catch {
+    return () => undefined;
+  }
+
+  const eventTypes: ReadonlyArray<BookReadySseEventType> = ["book:creating", "book:created", "book:error"];
+  const handlers = eventTypes.map((eventType) => {
+    const handler = (rawEvent: Event) => {
+      const message = rawEvent as MessageEvent;
+      let data: unknown = null;
+      try {
+        data = message.data ? JSON.parse(String(message.data)) : null;
+      } catch {
+        return;
+      }
+      if (!data || typeof data !== "object") return;
+      const payload = data as { bookId?: unknown; error?: unknown };
+      listener({
+        event: eventType,
+        bookId: typeof payload.bookId === "string" ? payload.bookId : undefined,
+        error: typeof payload.error === "string" ? payload.error : undefined,
+      });
+    };
+    source.addEventListener(eventType, handler);
+    return { eventType, handler };
+  });
+
+  return () => {
+    for (const { eventType, handler } of handlers) {
+      source.removeEventListener(eventType, handler);
+    }
+    source.close();
+  };
+}
+
+function computeBookReadyDelay(
+  attemptIndex: number,
+  initialDelayMs: number,
+  maxDelayMs: number,
+  backoffFactor: number,
+  jitterRatio: number,
+  random: () => number,
+): number {
+  const base = Math.min(maxDelayMs, initialDelayMs * Math.pow(backoffFactor, attemptIndex));
+  const sample = Math.min(1, Math.max(0, random()));
+  const jitterFactor = 1 + (sample * 2 - 1) * jitterRatio;
+  return Math.max(0, Math.round(base * jitterFactor));
+}
+
+/**
+ * Waits until the created book is persisted and readable.
+ *
+ * - A matching SSE `book:created` / `book:error` event triggers an immediate
+ *   verification; polling with exponential backoff (1s → ×1.6 → max 10s, ±20%
+ *   jitter, 15-minute deadline) is the fallback when SSE never arrives.
+ * - Each verification asks `create-status` first: `ready` resolves, `error`
+ *   throws the server error, `creating`/`missing`/404 keep waiting, and
+ *   transient network/5xx failures are retried until the consecutive-failure
+ *   threshold is reached.
+ * - Resolves with the book payload when one was fetched (otherwise
+ *   `undefined`), keeping the historical `Promise<void>` contract for
+ *   callers. Navigation is intentionally left to the caller.
+ * - Rejects with an `AbortError` (`isBookReadyAbortError`) when `signal`
+ *   aborts, and always closes its SSE subscription.
+ */
 export async function waitForBookReady(
   bookId: string,
   options: WaitForBookReadyOptions = {},
-): Promise<void> {
-  const fetchBook = options.fetchBook ?? ((id: string) => fetchJson(`/books/${id}`));
-  const fetchStatus = options.fetchStatus ?? ((id: string) => fetchJson<{ status: string; error?: string }>(`/books/${id}/create-status`));
-  const maxAttempts = options.maxAttempts ?? DEFAULT_BOOK_READY_MAX_ATTEMPTS;
-  const delayMs = options.delayMs ?? DEFAULT_BOOK_READY_DELAY_MS;
+): Promise<unknown> {
+  const fetchBook = options.fetchBook ?? ((id: string) => fetchJson(`/books/${encodeURIComponent(id)}`));
+  const fetchStatus = options.fetchStatus ?? ((id: string) => fetchJson<{ status: string; error?: string }>(
+    `/books/${encodeURIComponent(id)}/create-status`,
+  ));
   const waitImpl = options.waitImpl ?? ((ms: number) => new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
   }));
+  const now = options.now ?? (() => Date.now());
+  const random = options.random ?? Math.random;
+  const subscribe = options.subscribe ?? subscribeBookReadyEvents;
+  const signal = options.signal;
 
+  const initialDelayMs = options.initialDelayMs ?? options.delayMs ?? DEFAULT_BOOK_READY_INITIAL_DELAY_MS;
+  const maxDelayMs = options.maxDelayMs ?? DEFAULT_BOOK_READY_MAX_DELAY_MS;
+  const backoffFactor = options.backoffFactor ?? DEFAULT_BOOK_READY_BACKOFF_FACTOR;
+  const jitterRatio = options.jitterRatio ?? DEFAULT_BOOK_READY_JITTER_RATIO;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_BOOK_READY_TIMEOUT_MS;
+  const maxAttempts = options.maxAttempts;
+  const maxConsecutiveFailures = options.maxConsecutiveFailures ?? DEFAULT_BOOK_READY_MAX_CONSECUTIVE_FAILURES;
+
+  throwIfBookReadyAborted(signal, bookId);
+
+  let pendingSseEvent: BookReadySseEvent | null = null;
+  let sseTriggered = false;
+  let wakeWait: (() => void) | null = null;
+
+  const unsubscribeSse = subscribe((event) => {
+    if (event.bookId !== bookId) return;
+    if (event.event === "book:creating") return;
+    pendingSseEvent = event;
+    sseTriggered = true;
+    wakeWait?.();
+  });
+  const takePendingSseEvent = (): BookReadySseEvent | null => {
+    const event = pendingSseEvent as BookReadySseEvent | null;
+    pendingSseEvent = null;
+    return event;
+  };
+
+  const startedAt = now();
+  const deadline = startedAt + timeoutMs;
+  let attempt = 0;
+  let consecutiveFailures = 0;
   let lastError: unknown;
-  let lastKnownStatus: string | undefined;
+  // Only the latest verification may decide the final timeout message, so a
+  // stale "creating" from an earlier attempt can never mask a later error.
+  let lastAttemptStatus: string | undefined;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    try {
-      await fetchBook(bookId);
-      return;
-    } catch (error) {
-      lastError = error;
+  try {
+    for (;;) {
+      throwIfBookReadyAborted(signal, bookId);
+      if (maxAttempts !== undefined && attempt >= maxAttempts) break;
+      if (attempt > 0 && now() >= deadline) break;
+
+      const incomingEvent = takePendingSseEvent();
+      sseTriggered = false;
+      attempt += 1;
+      lastAttemptStatus = undefined;
+
+      let statusResult: { status?: string; error?: string } | null = null;
+      let statusError: unknown;
       try {
-        const status = await fetchStatus(bookId);
-        lastKnownStatus = status.status;
-        if (status.status === "error") {
-          throw new Error(status.error ?? `Book "${bookId}" failed to create`);
+        statusResult = await fetchStatus(bookId);
+      } catch (cause) {
+        statusError = cause;
+      }
+      throwIfBookReadyAborted(signal, bookId);
+
+      if (statusResult) {
+        lastAttemptStatus = statusResult.status;
+        if (statusResult.status === "error") {
+          throw new Error(
+            statusResult.error?.trim() || `Book "${bookId}" failed to create`,
+          );
         }
-      } catch (statusError) {
-        if (statusError instanceof Error && statusError.message !== "404 Not Found") {
-          throw statusError;
+        if (statusResult.status === "ready") {
+          return undefined;
         }
       }
-      if (attempt === maxAttempts - 1) {
-        if (lastKnownStatus === "creating") {
-          break;
+
+      let bookError: unknown;
+      try {
+        const book = await fetchBook(bookId);
+        throwIfBookReadyAborted(signal, bookId);
+        return book;
+      } catch (cause) {
+        if (isBookReadyAbortError(cause) && signal?.aborted) {
+          throw createBookReadyAbortError(bookId);
         }
-        throw error;
+        throwIfBookReadyAborted(signal, bookId);
+        bookError = cause;
+        lastError = cause;
       }
-      await waitImpl(delayMs);
+
+      if (statusResult) {
+        // The server is reachable and still reports creating/missing/unknown:
+        // a normal wait state, so reset the transient-failure streak.
+        consecutiveFailures = 0;
+      } else if (isBookNotFoundError(statusError) || isBookNotFoundError(bookError)) {
+        // 404 is ambiguous ("not on disk yet" vs "never existed"), but always
+        // means "keep waiting until the deadline" rather than a hard failure.
+        consecutiveFailures = 0;
+      } else {
+        consecutiveFailures += 1;
+        if (consecutiveFailures >= maxConsecutiveFailures) {
+          const failure = bookError ?? statusError;
+          throw failure instanceof Error
+            ? failure
+            : new Error(errorMessageOf(failure) || `Book "${bookId}" was not ready`);
+        }
+      }
+
+      // A book:error event whose status read did not (yet) report the error:
+      // trust the explicit event error instead of waiting for the deadline.
+      if (incomingEvent?.event === "book:error" && incomingEvent.error?.trim()) {
+        throw new Error(incomingEvent.error.trim());
+      }
+
+      if (maxAttempts !== undefined && attempt >= maxAttempts) break;
+      if (now() >= deadline) break;
+      throwIfBookReadyAborted(signal, bookId);
+
+      if (sseTriggered) {
+        // A matching SSE event arrived while verifying: verify again now.
+        continue;
+      }
+
+      const delayMs = computeBookReadyDelay(
+        attempt - 1,
+        initialDelayMs,
+        maxDelayMs,
+        backoffFactor,
+        jitterRatio,
+        random,
+      );
+      const remainingMs = Math.max(0, deadline - now());
+      const waitMs = Math.min(delayMs, remainingMs);
+      if (waitMs <= 0) continue;
+
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cleanupAbort = () => signal?.removeEventListener("abort", onAbort);
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          wakeWait = null;
+          cleanupAbort();
+          resolve();
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          wakeWait = null;
+          cleanupAbort();
+          reject(createBookReadyAbortError(bookId));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        wakeWait = finish;
+        Promise.resolve()
+          .then(() => waitImpl(waitMs))
+          .then(finish, (cause) => {
+            if (settled) return;
+            settled = true;
+            wakeWait = null;
+            cleanupAbort();
+            reject(cause);
+          });
+      });
     }
+  } finally {
+    unsubscribeSse();
   }
 
-  if (lastKnownStatus === "creating") {
+  if (lastAttemptStatus === "creating") {
     throw new Error(`Book "${bookId}" is still being created. Wait a moment and refresh.`);
   }
-
   throw lastError instanceof Error ? lastError : new Error(`Book "${bookId}" was not ready`);
+}
+
+export type CreationTaskKind = "form" | "draft-submit" | "draft-create" | "discard";
+export type CreationTaskPhase = "submitting" | "creating";
+
+export interface CreationTaskResult {
+  readonly kind: "created" | "draft" | "discarded" | "error";
+  readonly title: string;
+  readonly bookId?: string;
+  readonly response?: string | null;
+  readonly draft?: BookCreationDraft;
+  readonly error?: string;
+  /** Form snapshot that was submitted, used to reset only if unchanged. */
+  readonly submittedForm?: BookCreateFormState;
+  /** Input snapshot that was submitted, cleared only if unchanged. */
+  readonly submittedInput?: string;
+}
+
+export interface ActiveCreationTask {
+  readonly kind: CreationTaskKind;
+  readonly title: string;
+  phase: CreationTaskPhase;
+  bookId: string | null;
+  promise: Promise<CreationTaskResult>;
+  readonly startedAt: number;
+}
+
+// Module-level in-flight task: switching routes unmounts BookCreate, but the
+// creation and its wait (and the global toast on completion) must keep going.
+let activeCreationTask: ActiveCreationTask | null = null;
+const activeCreationTaskListeners = new Set<() => void>();
+
+function emitActiveCreationTaskChange(): void {
+  for (const listener of [...activeCreationTaskListeners]) {
+    try {
+      listener();
+    } catch {
+      // A broken listener must never break the creation task.
+    }
+  }
+}
+
+export function getActiveCreationTask(): ActiveCreationTask | null {
+  return activeCreationTask;
+}
+
+export function subscribeActiveCreationTask(listener: () => void): () => void {
+  activeCreationTaskListeners.add(listener);
+  return () => {
+    activeCreationTaskListeners.delete(listener);
+  };
+}
+
+/** 测试用：清除模块级进行中任务（不触发 toast）。 */
+export function resetActiveCreationTaskForTests(): void {
+  activeCreationTask = null;
+  emitActiveCreationTaskChange();
+}
+
+export function setCreationTaskPhase(
+  task: ActiveCreationTask,
+  phase: CreationTaskPhase,
+  bookId?: string | null,
+): void {
+  let changed = false;
+  if (task.phase !== phase) {
+    task.phase = phase;
+    changed = true;
+  }
+  if (bookId !== undefined && task.bookId !== bookId) {
+    task.bookId = bookId;
+    changed = true;
+  }
+  if (changed && activeCreationTask === task) {
+    emitActiveCreationTaskChange();
+  }
+}
+
+export function notifyBookCreated(title: string, bookId: string, language: "zh" | "en"): void {
+  const displayTitle = title.trim() || bookId;
+  if (language === "en") {
+    notify({
+      kind: "success",
+      title: `Book "${displayTitle}" created`,
+      detail: "Open the book or go to Creation to follow the generation progress.",
+      action: { label: "Open book", href: `#/book/${encodeURIComponent(bookId)}` },
+    });
+    return;
+  }
+  notify({
+    kind: "success",
+    title: `作品《${displayTitle}》已创建`,
+    detail: "可打开作品或前往「创作现场」查看生成过程。",
+    action: { label: "打开作品", href: `#/book/${encodeURIComponent(bookId)}` },
+  });
+}
+
+function startCreationTask(
+  kind: CreationTaskKind,
+  title: string,
+  initialPhase: CreationTaskPhase,
+  language: "zh" | "en",
+  failureTitle: string,
+  work: (task: ActiveCreationTask) => Promise<Omit<CreationTaskResult, "title">>,
+): ActiveCreationTask {
+  const task: ActiveCreationTask = {
+    kind,
+    title,
+    phase: initialPhase,
+    bookId: null,
+    promise: Promise.resolve({ kind: "error", title }),
+    startedAt: Date.now(),
+  };
+  // Set the module-level lock before any await so a double click cannot start
+  // a second POST /books/create or a second /agent call.
+  activeCreationTask = task;
+  task.promise = (async (): Promise<CreationTaskResult> => {
+    try {
+      const result = await work(task);
+      return { ...result, title };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      notify({
+        kind: "error",
+        title: failureTitle,
+        detail: message,
+      });
+      return { kind: "error", title, error: message };
+    } finally {
+      if (activeCreationTask === task) {
+        activeCreationTask = null;
+        emitActiveCreationTaskChange();
+      }
+    }
+  })();
+  emitActiveCreationTaskChange();
+  return task;
+}
+
+function clearPersistedFormIfUnchanged(submittedForm: BookCreateFormState): void {
+  const persisted = loadBookCreateFormDraft();
+  if (persisted && areBookCreateFormsEqual(persisted.form, submittedForm)) {
+    clearBookCreateFormDraft();
+  }
+}
+
+function currentLocationHash(): string {
+  return typeof window === "undefined" ? "" : window.location.hash;
 }
 
 export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunction }) {
   const c = useColors(theme);
-  const { data: project } = useApi<{ language: string }>("/project");
+  const { data: project, loading: projectLoading } = useApi<{ language: string }>("/project");
   const { data: defaultModelInfo } = useApi<{ service: string | null; defaultModel: string | null }>("/project/default-model");
   const usingLocalAgent = defaultModelInfo?.service === "local-agent";
-  const projectLang = (project?.language ?? "zh") as "zh" | "en";
+  const projectLang: "zh" | "en" = normalizeProjectLanguage(project?.language);
+  // null until `/project` resolves; defaults wait for the real project language.
+  const resolvedProjectLanguage: "zh" | "en" | null = project
+    ? projectLang
+    : (projectLoading ? null : "zh");
   const copy = PAGE_COPY[projectLang];
   const platformChoices = platformOptionsForLanguage(projectLang);
 
+  const [persistedDraft] = useState<PersistedBookCreateFormDraft | null>(() => loadBookCreateFormDraft());
   const [draft, setDraft] = useState<BookCreationDraft | undefined>();
-  const [form, setForm] = useState<BookCreateFormState>(() => defaultBookCreateForm(projectLang));
-  const [input, setInput] = useState("");
+  const [form, setForm] = useState<BookCreateFormState>(() => persistedDraft?.form ?? createEmptyBookCreateForm());
+  const [input, setInputState] = useState(() => loadBookCreateInput());
   const [loadingDraft, setLoadingDraft] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [bookCreateSessionId, setBookCreateSessionIdState] = useState<string | null>(null);
+  const [taskUi, setTaskUi] = useState<{
+    readonly kind: CreationTaskKind;
+    readonly phase: CreationTaskPhase;
+    readonly bookId: string | null;
+  } | null>(() => {
+    const task = activeCreationTask;
+    return task ? { kind: task.kind, phase: task.phase, bookId: task.bookId } : null;
+  });
+  const [completedBook, setCompletedBook] = useState<{ readonly bookId: string; readonly title: string } | null>(null);
+  const [routeHash, setRouteHash] = useState(() => currentLocationHash());
+
+  const mountedRef = useRef(true);
+  const dirtyFieldsRef = useRef<Set<BookCreateFormField>>(
+    new Set<BookCreateFormField>(persistedDraft?.dirtyFields ?? []),
+  );
+  const defaultLanguageRef = useRef<"zh" | "en">(persistedDraft?.defaultLanguage ?? "zh");
+  const formRef = useRef(form);
+  formRef.current = form;
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const draftRef = useRef<BookCreationDraft | undefined>(draft);
+  draftRef.current = draft;
 
   const summaryStages = useMemo(
     () => (draft ? buildCreationDraftStages(draft, projectLang) : []),
     [draft, projectLang],
   );
   const canSubmitForm = isBookCreateFormReady(form);
+  const busy = taskUi !== null;
+  const submitting = Boolean(taskUi && taskUi.phase === "submitting");
+  const creating = Boolean(taskUi && taskUi.phase === "creating");
+  const showCompletedBar = Boolean(completedBook && isBookCreateRouteHash(routeHash));
 
   useEffect(() => {
-    setForm((current) => ({
-      ...current,
-      platform: pickValidValue(
-        current.platform,
-        platformOptionsForLanguage(projectLang).map((option) => option.value),
-      ),
-      chapterWordCount: current.chapterWordCount || defaultChapterWordsForLanguage(projectLang),
-      targetChapters: current.targetChapters || "200",
-    }));
-  }, [projectLang]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // The in-flight creation lives at module level so route changes do not stop
+  // the wait; components only mirror its phase and apply its result.
+  useEffect(() => {
+    const sync = () => {
+      const task = activeCreationTask;
+      setTaskUi(task ? { kind: task.kind, phase: task.phase, bookId: task.bookId } : null);
+    };
+    sync();
+    return subscribeActiveCreationTask(sync);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleHashChange = () => setRouteHash(currentLocationHash());
+    window.addEventListener("hashchange", handleHashChange);
+    return () => {
+      window.removeEventListener("hashchange", handleHashChange);
+    };
+  }, []);
+
+  // Apply language-specific defaults only after `/project` resolves (or fails),
+  // and never overwrite fields the user edited.
+  useEffect(() => {
+    if (!resolvedProjectLanguage) return;
+    const previousLanguage = defaultLanguageRef.current;
+    defaultLanguageRef.current = resolvedProjectLanguage;
+    const next = applyLanguageDefaultsToForm(formRef.current, {
+      language: resolvedProjectLanguage,
+      previousLanguage,
+      dirtyFields: dirtyFieldsRef.current,
+    });
+    if (next !== formRef.current) {
+      formRef.current = next;
+      setForm(next);
+    }
+    saveBookCreateFormDraft(next, dirtyFieldsRef.current, resolvedProjectLanguage);
+  }, [resolvedProjectLanguage]);
+
+  const commitForm = (next: BookCreateFormState) => {
+    formRef.current = next;
+    setForm(next);
+    saveBookCreateFormDraft(next, dirtyFieldsRef.current, defaultLanguageRef.current);
+  };
 
   const updateForm = (patch: Partial<BookCreateFormState>) => {
-    setForm((current) => ({ ...current, ...patch }));
+    for (const key of Object.keys(patch) as BookCreateFormField[]) {
+      dirtyFieldsRef.current.add(key);
+    }
+    commitForm({ ...formRef.current, ...patch });
+  };
+
+  const setInput = (value: string) => {
+    inputRef.current = value;
+    setInputState(value);
+    saveBookCreateInput(value);
   };
 
   const applyDraftToForm = () => {
-    if (!draft) {
+    const currentDraft = draftRef.current;
+    if (!currentDraft) {
       return;
     }
-    const draftBrief = [
-      draft.blurb,
-      draft.worldPremise,
-      draft.protagonist,
-      draft.conflictCore,
-      draft.volumeOutline,
-    ].filter((part): part is string => Boolean(part?.trim())).join("\n\n");
-    const platformValues = platformChoices.map((option) => option.value);
-    setForm((current) => ({
-      title: draft.title?.trim() || current.title,
-      genre: draft.genre?.trim() || current.genre,
-      platform: pickValidValue(draft.platform ?? current.platform, platformValues),
-      targetChapters: draft.targetChapters ? String(draft.targetChapters) : current.targetChapters,
-      chapterWordCount: draft.chapterWordCount ? String(draft.chapterWordCount) : current.chapterWordCount,
-      brief: draftBrief || current.brief,
-    }));
+    const next = applyDraftToFormFields(formRef.current, currentDraft, {
+      language: resolvedProjectLanguage ?? defaultLanguageRef.current,
+      dirtyFields: dirtyFieldsRef.current,
+    });
+    if (next !== formRef.current) {
+      commitForm(next);
+      setStatus(copy.draftApplied);
+      return;
+    }
+    setStatus(copy.draftSkipped);
+  };
+
+  const applyDraftState = (nextDraft: BookCreationDraft | undefined) => {
+    if (areCreationDraftsEqual(draftRef.current, nextDraft)) return;
+    draftRef.current = nextDraft;
+    setDraft(nextDraft);
   };
 
   const refreshDraft = async (): Promise<BookCreationDraft | undefined> => {
     const data = await fetchJson<InteractionSessionResponse>("/interaction/session");
     const nextDraft = data.session?.creationDraft;
-    setDraft(nextDraft);
+    if (mountedRef.current) {
+      applyDraftState(nextDraft);
+    }
     return nextDraft;
   };
 
@@ -674,23 +1192,34 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     };
   }, []);
 
+  // Refresh the shared draft when the window regains focus instead of polling
+  // every few seconds; equal payloads do not trigger a re-render.
   useEffect(() => {
-    if (submitting || creating) {
-      return;
-    }
-
-    const timer = setInterval(() => {
+    const refresh = () => {
+      if (activeCreationTask) {
+        return;
+      }
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
       void refreshDraft().catch(() => undefined);
-    }, CREATION_DRAFT_SYNC_INTERVAL_MS);
-
-    return () => {
-      clearInterval(timer);
     };
-  }, [submitting, creating]);
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        refresh();
+      }
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, []);
 
   const runAgentInstruction = async (instruction: string): Promise<AgentResponse> => {
     const sessionId = bookCreateSessionId ?? await ensureBookCreateSessionId();
-    if (!bookCreateSessionId) {
+    if (!bookCreateSessionId && mountedRef.current) {
       setBookCreateSessionIdState(sessionId);
     }
     return fetchJson<AgentResponse>("/agent", {
@@ -700,100 +1229,207 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
     });
   };
 
-  const handleDraftSubmit = async () => {
-    const instruction = resolveDraftInstruction(input, Boolean(draft));
+  const applyTaskResult = (result: CreationTaskResult) => {
+    if (result.kind === "error") {
+      setError(result.error ?? (projectLang === "zh" ? "创建流程失败。" : "The creation flow failed."));
+      setStatus(null);
+      return;
+    }
+    if (result.kind === "created" && result.bookId) {
+      setError(null);
+      setStatus(result.response ?? null);
+      setCompletedBook({ bookId: result.bookId, title: result.title });
+      applyDraftState(undefined);
+      if (result.submittedInput !== undefined && inputRef.current === result.submittedInput) {
+        setInput("");
+      }
+      if (
+        result.submittedForm
+        && (
+          areBookCreateFormsEqual(formRef.current, result.submittedForm)
+          || loadBookCreateFormDraft() === null
+        )
+      ) {
+        // The submitted form is now a real book; reset only when the user has
+        // not typed newer content while the creation was running.
+        dirtyFieldsRef.current = new Set<BookCreateFormField>();
+        commitForm(defaultBookCreateForm(resolvedProjectLanguage ?? defaultLanguageRef.current));
+      }
+      return;
+    }
+    if (result.kind === "draft") {
+      setError(null);
+      setStatus(result.response ?? null);
+      applyDraftState(result.draft);
+      setInput("");
+      return;
+    }
+    if (result.kind === "discarded") {
+      setError(null);
+      setStatus(result.response ?? null);
+      applyDraftState(undefined);
+      setInput("");
+    }
+  };
+
+  const applyTaskResultRef = useRef(applyTaskResult);
+  applyTaskResultRef.current = applyTaskResult;
+
+  const observeTask = (task: ActiveCreationTask) => {
+    void task.promise.then((result) => {
+      if (!mountedRef.current) return;
+      applyTaskResultRef.current(result);
+    });
+  };
+
+  // Re-attach to a creation that started before this mount (route switch back).
+  useEffect(() => {
+    const task = activeCreationTask;
+    if (!task) return;
+    void task.promise.then((result) => {
+      if (!mountedRef.current) return;
+      applyTaskResultRef.current(result);
+    });
+  }, []);
+
+  const handleDraftSubmit = () => {
+    if (activeCreationTask) {
+      return;
+    }
+    const instruction = resolveDraftInstruction(inputRef.current, Boolean(draftRef.current));
     if (!instruction) {
       return;
     }
-
-    setSubmitting(true);
+    const language = projectLang;
+    const title = draftRef.current?.title?.trim()
+      || formRef.current.title.trim()
+      || (language === "zh" ? "新作品" : "New book");
     setError(null);
-    try {
-      const data = await runAgentInstruction(instruction);
-      const createdBookId = data.session?.activeBookId;
-      if (createdBookId) {
-        setStatus(data.response ?? null);
-        setDraft(undefined);
-        await waitForBookReady(createdBookId);
-        nav.toBook(createdBookId);
-        return;
-      }
-      setInput("");
-      setStatus(data.response ?? null);
-      setDraft(data.session?.creationDraft);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSubmitting(false);
-    }
+    const task = startCreationTask(
+      "draft-submit",
+      title,
+      "submitting",
+      language,
+      language === "zh" ? `「${title}」草案处理失败` : `Could not process the draft for "${title}"`,
+      async (currentTask) => {
+        const data = await runAgentInstruction(instruction);
+        const createdBookId = data.session?.activeBookId;
+        if (createdBookId) {
+          setCreationTaskPhase(currentTask, "creating", createdBookId);
+          await waitForBookReady(createdBookId);
+          notifyBookCreated(title, createdBookId, language);
+          return {
+            kind: "created",
+            bookId: createdBookId,
+            response: data.response ?? null,
+            submittedInput: instruction,
+          };
+        }
+        return {
+          kind: "draft",
+          response: data.response ?? null,
+          draft: data.session?.creationDraft,
+        };
+      },
+    );
+    observeTask(task);
   };
 
-  const handleFormCreate = async () => {
-    if (!canSubmitForm) {
+  const handleFormCreate = () => {
+    if (!canSubmitForm || activeCreationTask) {
       return;
     }
-
-    setCreating(true);
+    const submittedForm = formRef.current;
+    const language = projectLang;
+    let payload: BookCreatePayload;
+    try {
+      payload = buildBookCreatePayload(submittedForm, language);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      return;
+    }
+    const title = submittedForm.title.trim() || payload.title;
     setError(null);
+    setCompletedBook(null);
     setStatus(copy.creationStatus);
-    try {
-      const payload = buildBookCreatePayload(form, projectLang);
-      const data = await fetchJson<{ status?: string; bookId?: string }>("/books/create", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      if (!data.bookId) {
-        throw new Error(projectLang === "zh" ? "创建请求没有返回书籍 ID。" : "Create request did not return a book id.");
-      }
-      await waitForBookReady(data.bookId);
-      nav.toBook(data.bookId);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setStatus(null);
-    } finally {
-      setCreating(false);
-    }
+    const task = startCreationTask(
+      "form",
+      title,
+      "submitting",
+      language,
+      language === "zh" ? `作品《${title}》创建失败` : `Failed to create "${title}"`,
+      async (currentTask) => {
+        const data = await fetchJson<{ status?: string; bookId?: string }>("/books/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!data.bookId) {
+          throw new Error(language === "zh" ? "创建请求没有返回书籍 ID。" : "Create request did not return a book id.");
+        }
+        setCreationTaskPhase(currentTask, "creating", data.bookId);
+        await waitForBookReady(data.bookId);
+        clearPersistedFormIfUnchanged(submittedForm);
+        notifyBookCreated(title, data.bookId, language);
+        return {
+          kind: "created",
+          bookId: data.bookId,
+          submittedForm,
+        };
+      },
+    );
+    observeTask(task);
   };
 
-  const handleCreate = async () => {
-    if (!canCreateFromDraft(draft)) {
+  const handleCreate = () => {
+    const currentDraft = draftRef.current;
+    if (!canCreateFromDraft(currentDraft) || activeCreationTask) {
       return;
     }
-
-    setCreating(true);
+    const language = projectLang;
+    const title = currentDraft?.title?.trim()
+      || formRef.current.title.trim()
+      || (language === "zh" ? "新作品" : "New book");
     setError(null);
-    try {
-      const data = await runAgentInstruction("/create");
-      const bookId = data.session?.activeBookId;
-      if (!bookId) {
-        throw new Error(projectLang === "zh" ? "创建完成后没有返回书籍 ID。" : "Create succeeded but no book id was returned.");
-      }
-      setStatus(data.response ?? null);
-      setDraft(undefined);
-      await waitForBookReady(bookId);
-      nav.toBook(bookId);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setCreating(false);
-    }
+    const task = startCreationTask(
+      "draft-create",
+      title,
+      "submitting",
+      language,
+      language === "zh" ? `作品《${title}》创建失败` : `Failed to create "${title}"`,
+      async (currentTask) => {
+        const data = await runAgentInstruction("/create");
+        const bookId = data.session?.activeBookId;
+        if (!bookId) {
+          throw new Error(language === "zh" ? "创建完成后没有返回书籍 ID。" : "Create succeeded but no book id was returned.");
+        }
+        setCreationTaskPhase(currentTask, "creating", bookId);
+        await waitForBookReady(bookId);
+        notifyBookCreated(title, bookId, language);
+        return { kind: "created", bookId, response: data.response ?? null };
+      },
+    );
+    observeTask(task);
   };
 
-  const handleDiscard = async () => {
-    setSubmitting(true);
-    setError(null);
-    try {
-      const data = await runAgentInstruction("/discard");
-      setStatus(data.response ?? null);
-      setDraft(undefined);
-      setInput("");
-      await refreshDraft().catch(() => undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSubmitting(false);
+  const handleDiscard = () => {
+    if (!draftRef.current || activeCreationTask) {
+      return;
     }
+    const language = projectLang;
+    setError(null);
+    const task = startCreationTask(
+      "discard",
+      draftRef.current.title?.trim() || (language === "zh" ? "草案" : "Draft"),
+      "submitting",
+      language,
+      language === "zh" ? "丢弃草案失败" : "Could not discard the draft",
+      async () => {
+        const data = await runAgentInstruction("/discard");
+        return { kind: "discarded", response: data.response ?? null };
+      },
+    );
+    observeTask(task);
   };
 
   return (
@@ -833,6 +1469,26 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
         </div>
       )}
 
+      {showCompletedBar && completedBook && (
+        <div
+          data-testid="book-create-completed"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-primary"
+        >
+          <span>
+            {projectLang === "zh"
+              ? `作品《${completedBook.title}》已创建。${copy.completedHint}`
+              : `Book "${completedBook.title}" has been created. ${copy.completedHint}`}
+          </span>
+          <a
+            href={`#/book/${encodeURIComponent(completedBook.bookId)}`}
+            className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-card/70 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+          >
+            <ExternalLink size={14} />
+            {copy.openBook}
+          </a>
+        </div>
+      )}
+
       <div className={usingLocalAgent ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]"}>
         <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-5">
           <div className="space-y-1">
@@ -844,8 +1500,8 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
           {usingLocalAgent && (
             <div data-testid="book-create-local-agent-note" className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-6 text-primary">
               {projectLang === "zh"
-                ? "当前使用本机 Agent：填写信息后点击「创建书籍」，将由本机内核完成规划与基础设定。首次生成可能需要几分钟，期间请保持工作台打开。"
-                : "Local agent is active: fill in the form and choose Create book. The local kernel will plan the book and generate its foundation; the first run may take a few minutes, so keep the app open."}
+                ? "当前使用本机 Agent：填写信息后点击「创建书籍」，将由本机内核完成规划与基础设定。首次生成可能需要几分钟；期间可以切换到其他页面，完成后会提示你打开作品。"
+                : "Local agent is active: fill in the form and choose Create book. The local kernel will plan the book and generate its foundation; the first run may take a few minutes. You can switch to other pages while waiting, and you will be notified when it is ready."}
             </div>
           )}
 
@@ -929,11 +1585,11 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
 
           <button
             onClick={handleFormCreate}
-            disabled={!canSubmitForm || creating || submitting}
+            disabled={!canSubmitForm || busy}
             className={`inline-flex items-center gap-2 px-5 py-3 ${c.btnPrimary} rounded-md disabled:opacity-50 font-medium text-sm`}
           >
             <BookPlus size={16} />
-            {creating ? copy.creatingBook : copy.createBook}
+            {submitting ? copy.submitting : creating ? copy.creatingBook : copy.createBook}
           </button>
         </section>
 
@@ -957,7 +1613,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={handleDraftSubmit}
-                disabled={submitting || creating || !input.trim()}
+                disabled={busy || !input.trim()}
                 className={`inline-flex items-center gap-2 px-3 py-2 ${c.btnPrimary} rounded-md disabled:opacity-50 font-medium text-xs`}
               >
                 <Sparkles size={14} />
@@ -965,7 +1621,7 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
               </button>
               <button
                 onClick={handleDiscard}
-                disabled={!draft || submitting || creating}
+                disabled={!draft || busy}
                 className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
               >
                 <RotateCcw size={14} />
@@ -1050,10 +1706,10 @@ export function BookCreate({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
                   </button>
                   <button
                     onClick={handleCreate}
-                    disabled={!canCreateFromDraft(draft) || creating || submitting}
+                    disabled={!canCreateFromDraft(draft) || busy}
                     className="px-3 py-2 rounded-md border border-border text-muted-foreground hover:text-foreground hover:border-foreground/20 disabled:opacity-50 font-medium text-xs"
                   >
-                    {creating ? copy.creating : copy.create}
+                    {submitting ? copy.submitting : creating ? copy.creating : copy.create}
                   </button>
                 </div>
               </div>

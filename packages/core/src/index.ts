@@ -495,6 +495,8 @@ export {
   type LocalAgentRunInput,
   type LocalAgentRunOutput,
   type LocalAgentUsage,
+  type LocalAgentEvent,
+  type LocalAgentStopReason,
 } from "./llm/local-agent.js";
 export {
   SERVICE_PRESETS,

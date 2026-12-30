@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useApi } from "../hooks/use-api";
-import type { SSEMessage } from "../hooks/use-sse";
+import { useNewSSEMessages, type SSEMessage } from "../hooks/use-sse";
 import { applyBookCollectionEvent, shouldRefetchBookCollections, shouldRefetchDaemonStatus } from "../hooks/use-book-activity";
 import type { TFunction } from "../hooks/use-i18n";
 import { tr } from "../lib/app-language";
 import { setProjectChatSessionId } from "../pages/chat-page-state";
 import { useChatStore } from "../store/chat";
+import { useTaskCenterStore } from "../store/task-center";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   Dialog,
@@ -48,6 +49,7 @@ import {
   Rows3,
   Film,
   Languages,
+  Activity,
 } from "lucide-react";
 import { InkosLogo } from "./InkosLogo";
 import { FeedbackSidebarItem } from "./FeedbackLink";
@@ -75,6 +77,7 @@ interface BookSummary {
 
 interface Nav {
   toDashboard: () => void;
+  toCreation: () => void;
   toChat: () => void;
   toBook: (id: string) => void;
   toBookCreate: () => void;
@@ -136,9 +139,7 @@ export function Sidebar({ nav, activePage, sse, t }: {
     [activeSessionId, sessionIdsByBook, sessions],
   );
 
-  useEffect(() => {
-    const recent = sse.messages.at(-1);
-    if (!recent) return;
+  useNewSSEMessages(sse.messages, (recent) => {
     if (shouldRefetchBookCollections(recent)) {
       let appliedIncrementally = false;
       mutateBooks((current) => {
@@ -155,7 +156,8 @@ export function Sidebar({ nav, activePage, sse, t }: {
     if (shouldRefetchDaemonStatus(recent)) {
       refetchDaemon();
     }
-  }, [mutateBooks, refetchBooks, refetchDaemon, sse.messages]);
+  });
+  const activeTaskCount = useTaskCenterStore((s) => s.tasks.filter((task) => task.execution.status === "running" || task.execution.status === "processing").length);
 
   // bookDataVersion 变化（外部数据信号）时才重拉当前已展开书的 session 列表；
   // 展开/折叠本身不触发请求（展开由 toggleBook 驱动，已带"首次加载"判断）。
@@ -302,6 +304,17 @@ export function Sidebar({ nav, activePage, sse, t }: {
 
       {/* Main Navigation */}
       <div className="flex-1 overflow-y-auto px-4 py-2 space-y-6">
+        {/* 创作现场：全局一级入口，常驻显示后台任务数 */}
+        <div>
+          <SidebarItem
+            icon={<Activity size={17} />}
+            label={tr("创作现场", "Creation Studio")}
+            active={activePage === "creation"}
+            onClick={nav.toCreation}
+            {...(activeTaskCount > 0 ? { badge: `${activeTaskCount} 运行中`, badgeColor: "bg-primary/15 text-primary" } : {})}
+          />
+        </div>
+
         {/* Create Section — always visible, two columns. */}
         <div>
           <div className="px-3 mb-2.5">
@@ -474,7 +487,6 @@ export function Sidebar({ nav, activePage, sse, t }: {
               const next = !projectChatExpanded;
               setProjectChatExpanded(next);
               if (next) {
-                nav.toChat();
                 if (sessionIdsByBook[projectChatKey] === undefined) {
                   void loadSessionList(null);
                 }

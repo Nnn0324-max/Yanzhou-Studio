@@ -37,6 +37,10 @@ function logState(state) {
 
 function runAcp(state, options) {
   const fail = options && options.fail;
+  const truncateText = options && options.truncateText;
+  const counter = (method) => {
+    if (process.env.MOCK_ACP_COUNTER) fs.appendFileSync(process.env.MOCK_ACP_COUNTER, JSON.stringify({ method }) + "\n");
+  };
   const send = (value) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
   let promptId = null;
   createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
@@ -44,10 +48,12 @@ function runAcp(state, options) {
     try { message = JSON.parse(line); } catch { return; }
     const { id, method, params, result } = message;
     if (method === "initialize") {
+      counter("initialize");
       send({ id, result: { protocolVersion: 1, agentInfo: { name: "模拟 ACP", version: "1.0.0" } } });
       return;
     }
     if (method === "session/new") {
+      counter("session/new");
       send({ id, result: {
         sessionId: "mock-session",
         configOptions: [
@@ -79,7 +85,7 @@ function runAcp(state, options) {
         send({ id, error: { code: -32000, message: "模拟 ACP 失败" } });
         return;
       }
-      const full = "模拟 ACP：" + text;
+      const full = truncateText || ("模拟 ACP：" + text);
       const middle = Math.ceil(full.length / 2);
       send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: full.slice(0, middle) } } } });
       send({ method: "session/update", params: { sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: full.slice(middle) } } } });
@@ -89,7 +95,7 @@ function runAcp(state, options) {
     if (id === 99 && result) {
       state.permissionOutcome = result && result.outcome && result.outcome.outcome;
       logState(state);
-      send({ id: promptId, result: { stopReason: "end_turn" } });
+      send({ id: promptId, result: { stopReason: truncateText ? "max_tokens" : "end_turn" } });
     }
   });
 }
@@ -106,6 +112,7 @@ async function main() {
 
   if (mode === "acp") { runAcp({}); return; }
   if (mode === "acp-fail") { runAcp({}, { fail: true }); return; }
+  if (mode === "acp-max-tokens") { runAcp({}, { truncateText: "模拟 ACP 截断正文" }); return; }
 
   if (mode === "cli-stdin") {
     const prompt = await readStdin();
@@ -123,6 +130,18 @@ async function main() {
     log({ type: "item.completed", item: { id: "r1", type: "reasoning", text: "思考中" } });
     log({ type: "item.completed", item: { id: "m1", type: "agent_message", phase: "final_answer", text: "模拟 Codex：测试" } });
     log({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+    return;
+  }
+  if (mode === "cli-codex-usage") {
+    log({ type: "thread.started", thread_id: "thread-mock" });
+    log({ type: "item.completed", item: { id: "m1", type: "agent_message", phase: "final_answer", text: "模拟 Codex 用量" } });
+    log({ type: "turn.completed", usage: { input_tokens: 11, output_tokens: 7 } });
+    return;
+  }
+  if (mode === "cli-dsh-truncated") {
+    const prompt = await readStdin();
+    log({ type: "session", sessionId: "mock-dsh", cwd: process.cwd() });
+    log({ type: "final", sessionId: "mock-dsh", reason: { kind: "max_tokens" }, text: "模拟 DSH 截断：" + prompt });
     return;
   }
   if (mode === "cli-dsh") {
@@ -566,7 +585,82 @@ async function test() {
     assert.match(emptyProbe.error, /请先配置/);
 
     assert.ok(existsSync(join(homeMain, "local-agent.json")));
-    console.log("PASS local-agent: stdin/{prompt}/{model}/large-prompt/ACP/model-select/timeout/cancel/errors/output-parsing/discover/configure(auto,dsh,opencode,antigravity,custom)/legacy-config");
+    // ── 15. v1.3.0：流式事件、截断原因、用量与 ACP 进程复用 ───────────────────
+  await configureCustom("acp", [fixture, "acp"]);
+  const streamedEvents = [];
+  const acpDetailed = await customAgent.runDetailed("流式测试", { onEvent: (event) => streamedEvents.push(event), reasoningEffort: "high" });
+  assert.equal(acpDetailed.content, "模拟 ACP：流式测试");
+  assert.equal(acpDetailed.stopReason, "end_turn");
+  assert.equal(acpDetailed.truncated, false);
+  assert.equal(acpDetailed.streamed, true);
+  assert.deepEqual(streamedEvents.filter((e) => e.type === "text_delta").map((e) => e.text).join(""), "模拟 ACP：流式测试");
+  assert.ok(streamedEvents.some((e) => e.type === "phase" && e.phase === "waiting_model"));
+  assert.ok(streamedEvents.some((e) => e.type === "phase" && e.phase === "completed"));
+  assert.equal(acpDetailed.reasoning && acpDetailed.reasoning.supported, true, "ACP 会话声明 reasoning_effort 时应确认支持");
+  assert.equal(acpDetailed.reasoning && acpDetailed.reasoning.applied, "high");
+  assert.equal(typeof acpDetailed.kernelSessionId, "string");
+  const poolAfterFirst = customAgent.getPoolSize();
+  assert.ok(poolAfterFirst >= 1, "ACP 成功后应保留一个预热连接");
+  // 第二次调用复用连接：initialize 只发生一次（由假内核累计计数验证）。
+  const acpLogPath = process.env.MOCK_ACP_COUNTER;
+  if (acpLogPath) await writeFile(acpLogPath, "", "utf8");
+  const acpReuse = await customAgent.runDetailed("复用测试");
+  assert.equal(acpReuse.content, "模拟 ACP：复用测试");
+  assert.equal(acpReuse.streamed, true);
+  assert.equal(customAgent.getPoolSize(), 1, "复用后空闲连接数仍为 1");
+  if (acpLogPath) {
+    const counterLines = (await readFile(acpLogPath, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    const initializeCount = counterLines.filter((line) => line.method === "initialize").length;
+    const sessionNewCount = counterLines.filter((line) => line.method === "session/new").length;
+    // 计数器在第二轮开始前清空：复用连接时第二轮不应再次 initialize，只新建一次会话。
+    assert.equal(initializeCount, 0, `复用连接时第二轮不应再次 initialize，实际 ${initializeCount}`);
+    assert.equal(sessionNewCount, 1, `复用连接时第二轮只新建一次会话，实际 ${sessionNewCount}`);
+  }
+  customAgent.dispose();
+  assert.equal(customAgent.getPoolSize(), 0);
+
+  // ACP stopReason=max_tokens：保留正文并标记截断。
+  await configureCustom("acp", [fixture, "acp-max-tokens"]);
+  const truncatedEvents = [];
+  const truncatedResult = await customAgent.runDetailed("截断测试", { onEvent: (event) => truncatedEvents.push(event) });
+  assert.equal(truncatedResult.stopReason, "max_tokens");
+  assert.equal(truncatedResult.truncated, true);
+  assert.equal(truncatedResult.content, "模拟 ACP 截断正文");
+  assert.equal(truncatedEvents.filter((e) => e.type === "text_delta").map((e) => e.text).join(""), "模拟 ACP 截断正文");
+  customAgent.dispose();
+
+  // CLI：Codex 用量/会话、DSH 截断保留正文、OpenCode 增量分片。
+  await configureCustom("cli", [fixture, "cli-codex-usage"]);
+  const codexEvents = [];
+  const codexDetailed = await customAgent.runDetailed("用量测试", { onEvent: (event) => codexEvents.push(event) });
+  assert.equal(codexDetailed.content, "模拟 Codex 用量");
+  assert.equal(codexDetailed.usage && codexDetailed.usage.promptTokens, 11);
+  assert.equal(codexDetailed.usage && codexDetailed.usage.completionTokens, 7);
+  assert.equal(codexDetailed.usage && codexDetailed.usage.source, "kernel");
+  assert.equal(codexDetailed.kernelSessionId, "thread-mock");
+  assert.equal(codexDetailed.streamed, false, "Codex CLI 为消息级输出，不应伪造正文增量");
+
+  await configureCustom("cli", [fixture, "cli-dsh-truncated"]);
+  const dshTruncated = await customAgent.runDetailed("截断 CLI 测试");
+  assert.equal(dshTruncated.stopReason, "max_tokens");
+  assert.equal(dshTruncated.truncated, true);
+  assert.match(dshTruncated.content, /模拟 DSH 截断/);
+
+  await configureCustom("cli", [fixture, "cli-opencode"]);
+  const opencodeEvents = [];
+  const opencodeDetailed = await customAgent.runDetailed("测试输入", { onEvent: (event) => opencodeEvents.push(event) });
+  assert.equal(opencodeDetailed.content, "模拟 OpenCode：测试");
+  assert.equal(opencodeDetailed.streamed, true);
+  assert.deepEqual(opencodeEvents.filter((e) => e.type === "text_delta").map((e) => e.text), ["模拟 Open", "Code：测试"]);
+
+  await configureCustom("cli", [fixture, "cli-claude"]);
+  const claudeEvents = [];
+  const claudeDetailed = await customAgent.runDetailed("测试输入", { onEvent: (event) => claudeEvents.push(event) });
+  assert.equal(claudeDetailed.streamed, false, "Claude CLI 当前只支持最终 JSON，不应伪造增量");
+  assert.equal(claudeDetailed.content, "模拟 Claude：测试输入");
+
+  console.log("PASS local-agent v1.3.0: streaming deltas / max_tokens truncation / usage metadata / ACP connection reuse / CLI capabilities");
+  console.log("PASS local-agent: stdin/{prompt}/{model}/large-prompt/ACP/model-select/timeout/cancel/errors/output-parsing/discover/configure(auto,dsh,opencode,antigravity,custom)/legacy-config");
   } finally {
     for (const key of Object.keys(originalEnv)) {
       if (originalEnv[key] === undefined) delete process.env[key];

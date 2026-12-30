@@ -125,10 +125,35 @@ describe("hash route", () => {
       expect(decodeURIComponent(hash)).toContain("自定义");
     });
 
-    it("non-hash pages return empty string", () => {
-      expect(routeToHash({ page: "daemon" })).toBe("");
-      expect(routeToHash({ page: "logs" })).toBe("");
+    it("utility pages keep stable hashes so refresh and back navigation do not lose the page", () => {
+      expect(routeToHash({ page: "daemon" })).toBe("#/daemon");
+      expect(routeToHash({ page: "logs" })).toBe("#/logs");
+      expect(routeToHash({ page: "genres" })).toBe("#/genres");
+      expect(routeToHash({ page: "doctor" })).toBe("#/doctor");
+      expect(parseHash("#/logs")).toEqual({ page: "logs" });
+      expect(parseHash("#/daemon")).toEqual({ page: "daemon" });
     });
+  });
+});
+
+describe("creation studio and chapter routes", () => {
+  it("round-trips the creation studio route", () => {
+    expect(parseHash("#/creation")).toEqual({ page: "creation" });
+    expect(parseHash("#/creation/%E6%BD%AE%E6%B1%90")).toEqual({ page: "creation", bookId: "潮汐" });
+    expect(routeToHash({ page: "creation" })).toBe("#/creation");
+    expect(routeToHash({ page: "creation", bookId: "潮汐" })).toBe("#/creation/%E6%BD%AE%E6%B1%90");
+  });
+
+  it("round-trips chapter routes", () => {
+    expect(parseHash("#/book/demo/chapter/12")).toEqual({ page: "chapter", bookId: "demo", chapterNumber: 12 });
+    expect(routeToHash({ page: "chapter", bookId: "demo", chapterNumber: 12 })).toBe("#/book/demo/chapter/12");
+    expect(parseHash("#/book/demo/analytics")).toEqual({ page: "analytics", bookId: "demo" });
+    expect(parseHash("#/book/demo/truth")).toEqual({ page: "truth", bookId: "demo" });
+  });
+
+  it("falls back safely on malformed percent-encoding instead of throwing", () => {
+    expect(() => parseHash("#/book/%E0%A4%A")).not.toThrow();
+    expect(parseHash("#/book/%E0%A4%A")).toEqual({ page: "book", bookId: "%E0%A4%A" });
   });
 });
 

@@ -781,7 +781,9 @@ function ProposedActionPreview({
   onRejectProposedAction?: (details: ProposedActionDetails) => void;
 }) {
   const resolvedProposals = useChatStore((s) => s.resolvedProposals);
-  const isActiveSessionStreaming = useChatStore(chatSelectors.isActiveSessionStreaming);
+  // 后台生产任务运行时 isStreaming=true，但用户仍可继续对话与确认其它操作；
+  // 这里只看“聊天轮本身是否在流式”，避免后台任务把同会话所有确认卡一起禁用。
+  const isActiveSessionChatStreaming = useChatStore(chatSelectors.isActiveSessionChatStreaming);
   if (exec.tool !== "propose_action" || exec.status !== "completed") return null;
   const details = getProposedActionDetails(exec);
   if (!details) return null;
@@ -789,7 +791,7 @@ function ProposedActionPreview({
   // the production action can't be re-fired. While a run is in flight the
   // confirm button reflects "执行中…" instead of silently swallowing the click.
   const resolution = resolvedProposals[details.execId];
-  const streaming = isActiveSessionStreaming;
+  const streaming = isActiveSessionChatStreaming;
   const locked = resolution !== undefined;
   const contractRows = getProposedActionContractRows(details);
   return (

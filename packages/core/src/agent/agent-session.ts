@@ -121,6 +121,8 @@ export interface AgentSessionConfig {
   model: Model<Api> | { provider: string; modelId: string };
   /** Optional API key. When omitted, falls back to env-based key lookup. */
   apiKey?: string;
+  /** 用户请求的思考强度（minimal/low/medium/high/xhigh）；仅内核确认后才视为生效。 */
+  reasoningEffort?: string;
   /** Allow the read tool to read absolute paths outside projectRoot/books. Defaults to false; set INKOS_AGENT_ALLOW_SYSTEM_READ=1 to enable. */
   allowSystemFileRead?: boolean;
   /** Optional listener for streaming events (for SSE forwarding). */
@@ -154,6 +156,19 @@ export interface AgentSessionResult {
   messages: AgentMessage[];
   /** Upstream model error surfaced by pi-agent-core, if the final assistant turn failed. */
   errorMessage?: string;
+  /** 内核返回的结束原因（本机 Agent 通道可用）。 */
+  stopReason?: string;
+  /** 输出达到 max_tokens 被截断：正文保留，但属于不完整候选稿。 */
+  truncated?: boolean;
+  usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source: "kernel" | "estimated" };
+  /** 思考强度的用户请求值与内核确认结果（仅本机 Agent 通道提供）。 */
+  reasoning?: {
+    readonly requested?: string;
+    readonly supported: boolean;
+    readonly applied?: string;
+    readonly options?: ReadonlyArray<string>;
+    readonly error?: string;
+  };
 }
 
 export interface AgentSessionAttachment {
@@ -188,6 +203,7 @@ interface CachedAgent {
   language: string;
   modelIdentity: string;
   apiKey: string | undefined;
+  reasoningEffort: string | undefined;
   allowSystemFileRead: boolean;
   backgroundTaskContext: string | undefined;
   suppressProductionTools: boolean;
@@ -1058,6 +1074,7 @@ async function runAgentSessionUnlocked(
   const requestedModelIdentity = agentModelIdentity(model);
   const allowSystemFileRead = config.allowSystemFileRead ?? envFlagEnabled(process.env.INKOS_AGENT_ALLOW_SYSTEM_READ, false);
   const suppressProductionTools = config.suppressProductionTools ?? false;
+  const reasoningEffort = config.reasoningEffort?.trim() || undefined;
   const playWorldExists = sessionKind === "play"
     ? Boolean(await new PlayStore(projectRoot).loadWorld(sessionId))
     : false;
@@ -1087,6 +1104,7 @@ async function runAgentSessionUnlocked(
     const playWorldChanged = cached.playWorldExists !== playWorldExists;
     const backgroundTaskContextChanged = cached.backgroundTaskContext !== config.backgroundTaskContext;
     const suppressProductionToolsChanged = cached.suppressProductionTools !== suppressProductionTools;
+    const reasoningEffortChanged = cached.reasoningEffort !== reasoningEffort;
     const transcriptChanged = cached.lastCommittedSeq !== currentCommittedSeq;
 
     if (
@@ -1104,6 +1122,7 @@ async function runAgentSessionUnlocked(
       playWorldChanged ||
       backgroundTaskContextChanged ||
       suppressProductionToolsChanged ||
+      reasoningEffortChanged ||
       transcriptChanged
     ) {
       agentCache.delete(cacheKey);
@@ -1184,9 +1203,14 @@ async function runAgentSessionUnlocked(
       },
       productionSkills,
     });
+    const mappedThinkingLevel = reasoningEffort && reasoningEffort !== "auto" && reasoningEffort !== "default"
+      ? (reasoningEffort === "max" ? "xhigh" : reasoningEffort)
+      : undefined;
     const agent = new Agent({
+      sessionId,
       initialState: {
         model,
+        ...(mappedThinkingLevel ? { thinkingLevel: mappedThinkingLevel as never } : {}),
         systemPrompt: config.backgroundTaskContext
           ? `${baseSystemPrompt}\n\n${config.backgroundTaskContext}`
           : baseSystemPrompt,
@@ -1231,6 +1255,7 @@ async function runAgentSessionUnlocked(
       language,
       modelIdentity: requestedModelIdentity,
       apiKey: config.apiKey,
+      reasoningEffort,
       allowSystemFileRead,
       backgroundTaskContext: config.backgroundTaskContext,
       suppressProductionTools,
@@ -1389,11 +1414,39 @@ async function runAgentSessionUnlocked(
   finalAssistant ??= lastAssistantMessage(allMessages);
   const responseText = finalAssistant ? extractTextFromAssistant(finalAssistant) : "";
   errorMessage ??= assistantErrorMessage(finalAssistant);
+  const localMeta = (finalAssistant as unknown as {
+    readonly localAgentMeta?: {
+      readonly stopReason?: string;
+      readonly truncated?: boolean;
+      readonly usageSource?: "kernel" | "estimated";
+      readonly reasoning?: {
+        readonly requested?: string;
+        readonly supported: boolean;
+        readonly applied?: string;
+        readonly options?: ReadonlyArray<string>;
+        readonly error?: string;
+      };
+    };
+  } | undefined)?.localAgentMeta;
+  const resultUsage = localMeta || finalAssistant?.stopReason === "length"
+    ? {
+        ...(typeof finalAssistant?.usage?.input === "number" ? { promptTokens: finalAssistant.usage.input } : {}),
+        ...(typeof finalAssistant?.usage?.output === "number" ? { completionTokens: finalAssistant.usage.output } : {}),
+        ...(typeof finalAssistant?.usage?.totalTokens === "number" ? { totalTokens: finalAssistant.usage.totalTokens } : {}),
+        source: (localMeta?.usageSource ?? "estimated") as "kernel" | "estimated",
+      }
+    : undefined;
 
   return {
     responseText,
     messages: allMessages.slice(),
     ...(errorMessage ? { errorMessage } : {}),
+    ...(localMeta?.stopReason || finalAssistant?.stopReason === "length"
+      ? { stopReason: localMeta?.stopReason ?? "max_tokens" }
+      : {}),
+    ...(localMeta?.truncated === true || finalAssistant?.stopReason === "length" ? { truncated: true } : {}),
+    ...(resultUsage ? { usage: resultUsage } : {}),
+    ...(localMeta?.reasoning ? { reasoning: localMeta.reasoning } : {}),
   };
 }
 

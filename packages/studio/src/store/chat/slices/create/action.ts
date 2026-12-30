@@ -11,4 +11,11 @@ export const createCreateSlice: StateCreator<ChatStore, [], [], CreateActions> =
   setBookSummary: (summary) => set({ bookSummary: summary }),
   markProposalResolved: (execId, resolution) =>
     set((s) => ({ resolvedProposals: { ...s.resolvedProposals, [execId]: resolution } })),
+  clearProposalResolution: (execId) =>
+    set((s) => {
+      if (!(execId in s.resolvedProposals)) return {};
+      const next = { ...s.resolvedProposals };
+      delete next[execId];
+      return { resolvedProposals: next };
+    }),
 });

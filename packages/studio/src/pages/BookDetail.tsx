@@ -1,11 +1,21 @@
-import { fetchJson, useApi, postApi } from "../hooks/use-api";
-import { useEffect, useMemo, useState } from "react";
+import { fetchJson, invalidateApiPaths, postApi, putApi, useApi } from "../hooks/use-api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
-import type { SSEMessage } from "../hooks/use-sse";
+import { useNewSSEMessages, type SSEMessage } from "../hooks/use-sse";
 import { useColors } from "../hooks/use-colors";
 import { deriveBookActivity, shouldRefetchBookView } from "../hooks/use-book-activity";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { notify } from "../store/ui-feedback";
+import {
+  BOOK_SSE_REFRESH_DEBOUNCE_MS,
+  EMPTY_BOOK_SETTINGS_DRAFT,
+  describeBatchApproveResult,
+  describeBookSettings,
+  type BatchApproveResult,
+  type BookSettingsDraft,
+  type BookStatus,
+} from "./book-detail-state";
 import {
   ChevronLeft,
   Zap,
@@ -53,7 +63,14 @@ interface BookData {
 
 type ReviseMode = "spot-fix" | "polish" | "rewrite" | "rework" | "anti-detect";
 type ExportFormat = "txt" | "md" | "epub" | "docx";
-type BookStatus = "active" | "paused" | "outlining" | "completed" | "dropped";
+
+type BookActionFeedback = string | { readonly title: string; readonly detail?: string };
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  return fallback;
+}
 
 interface Nav {
   toDashboard: () => void;
@@ -96,18 +113,17 @@ export function BookDetail({
   sse: { messages: ReadonlyArray<SSEMessage> };
 }) {
   const c = useColors(theme);
-  const { data, loading, error, refetch } = useApi<BookData>(`/books/${bookId}`);
+  const { data, loading, error, refetch, mutate } = useApi<BookData>(`/books/${bookId}`);
   const [writeRequestPending, setWriteRequestPending] = useState(false);
   const [draftRequestPending, setDraftRequestPending] = useState(false);
+  const [approving, setApproving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [rewritingChapters, setRewritingChapters] = useState<ReadonlyArray<number>>([]);
-  const [revisingChapters, setRevisingChapters] = useState<ReadonlyArray<number>>([]);
-  const [syncingChapters, setSyncingChapters] = useState<ReadonlyArray<number>>([]);
+  const [exporting, setExporting] = useState(false);
+  const [pendingChapterActions, setPendingChapterActions] = useState<ReadonlyArray<string>>([]);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsWordCount, setSettingsWordCount] = useState<number | null>(null);
-  const [settingsTargetChapters, setSettingsTargetChapters] = useState<number | null>(null);
-  const [settingsStatus, setSettingsStatus] = useState<BookStatus | null>(null);
+  const [settingsDraft, setSettingsDraft] = useState<BookSettingsDraft>(EMPTY_BOOK_SETTINGS_DRAFT);
+  const [settingsSaved, setSettingsSaved] = useState(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>("txt");
   const [exportApprovedOnly, setExportApprovedOnly] = useState(false);
   const [bookActionPending, setBookActionPending] = useState<string | null>(null);
@@ -115,6 +131,11 @@ export function BookDetail({
   // run audit / revise / approve as checkpoint actions). This is scoped to
   // the current book, with project-level mode as the inherited default.
   const [reviewMode, setReviewMode] = useState<"auto" | "manual">("auto");
+  const writeRequestPendingRef = useRef(false);
+  const draftRequestPendingRef = useRef(false);
+  const pendingChapterActionsRef = useRef<Set<string>>(new Set());
+  const bookActionPendingRef = useRef<string | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
   useEffect(() => {
     void fetchJson<{ mode?: string }>(`/books/${encodeURIComponent(bookId)}/chapter-review-mode`)
       .then((r) => setReviewMode(r.mode === "manual" ? "manual" : "auto"))
@@ -125,47 +146,103 @@ export function BookDetail({
   const drafting = draftRequestPending || activity.drafting;
   const latestPersistedChapter = data ? data.nextChapter - 1 : 0;
 
+  const refreshBookInBackground = useCallback(() => {
+    void refetch({ force: true, background: true });
+  }, [refetch]);
+
+  const scheduleBookRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      refreshBookInBackground();
+    }, BOOK_SSE_REFRESH_DEBOUNCE_MS);
+  }, [refreshBookInBackground]);
+
+  const handleBookSseMessage = useCallback((message: SSEMessage) => {
+    const payload = message.data as { bookId?: string } | null;
+    if (payload?.bookId !== bookId) return;
+
+    if (message.event === "write:start") {
+      writeRequestPendingRef.current = false;
+      setWriteRequestPending(false);
+      return;
+    }
+
+    if (message.event === "draft:start") {
+      draftRequestPendingRef.current = false;
+      setDraftRequestPending(false);
+      return;
+    }
+
+    if (shouldRefetchBookView(message, bookId)) {
+      writeRequestPendingRef.current = false;
+      draftRequestPendingRef.current = false;
+      setWriteRequestPending(false);
+      setDraftRequestPending(false);
+      scheduleBookRefresh();
+    }
+  }, [bookId, scheduleBookRefresh]);
+
+  useNewSSEMessages(sse.messages, handleBookSseMessage);
+
+  // Keep-alive keeps this component mounted, so a pending debounce timer can
+  // outlive the visible route: clear it on unmount or when the book changes.
+  useEffect(() => () => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
+  }, [bookId]);
+
   useEffect(() => {
-    const recent = sse.messages.at(-1);
-    if (!recent) return;
+    if (!settingsSaved) return;
+    const timer = window.setTimeout(() => setSettingsSaved(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [settingsSaved]);
 
-    const data = recent.data as { bookId?: string } | null;
-    if (data?.bookId !== bookId) return;
+  const isChapterActionPending = (chapterNum: number, action: string) =>
+    pendingChapterActions.includes(`${chapterNum}:${action}`);
+  const isChapterBusy = (chapterNum: number) =>
+    pendingChapterActions.some((key) => key.startsWith(`${chapterNum}:`));
 
-    if (recent.event === "write:start") {
-      setWriteRequestPending(false);
-      return;
+  const runChapterAction = async (chapterNum: number, action: string, task: () => Promise<void>) => {
+    const key = `${chapterNum}:${action}`;
+    if (pendingChapterActionsRef.current.has(key)) return;
+    pendingChapterActionsRef.current.add(key);
+    setPendingChapterActions([...pendingChapterActionsRef.current]);
+    try {
+      await task();
+    } catch (e) {
+      notify({ kind: "error", title: "操作失败", detail: errorMessage(e, "未知错误") });
+    } finally {
+      pendingChapterActionsRef.current.delete(key);
+      setPendingChapterActions([...pendingChapterActionsRef.current]);
     }
-
-    if (recent.event === "draft:start") {
-      setDraftRequestPending(false);
-      return;
-    }
-
-    if (shouldRefetchBookView(recent, bookId)) {
-      setWriteRequestPending(false);
-      setDraftRequestPending(false);
-      refetch();
-    }
-  }, [bookId, refetch, sse.messages]);
+  };
 
   const handleWriteNext = async () => {
+    if (writeRequestPendingRef.current || activity.writing || activity.drafting) return;
+    writeRequestPendingRef.current = true;
     setWriteRequestPending(true);
     try {
       await postApi(`/books/${bookId}/write-next`);
     } catch (e) {
+      writeRequestPendingRef.current = false;
       setWriteRequestPending(false);
-      alert(e instanceof Error ? e.message : "Failed");
+      notify({ kind: "error", title: "写下一章失败", detail: errorMessage(e, "未知错误") });
     }
   };
 
   const handleDraft = async () => {
+    if (draftRequestPendingRef.current || activity.writing || activity.drafting) return;
+    draftRequestPendingRef.current = true;
     setDraftRequestPending(true);
     try {
       await postApi(`/books/${bookId}/draft`);
     } catch (e) {
+      draftRequestPendingRef.current = false;
       setDraftRequestPending(false);
-      alert(e instanceof Error ? e.message : "Failed");
+      notify({ kind: "error", title: "生成草稿失败", detail: errorMessage(e, "未知错误") });
     }
   };
 
@@ -178,29 +255,34 @@ export function BookDetail({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: next }),
       });
-    } catch {
+    } catch (e) {
       setReviewMode(reviewMode); // revert on failure
+      notify({ kind: "error", title: "切换审查模式失败", detail: errorMessage(e, "未知错误") });
     }
   };
 
   const handleDeleteBook = async () => {
     setConfirmDeleteOpen(false);
+    if (deleting) return;
     setDeleting(true);
     try {
-      const res = await fetch(`/api/v1/books/${bookId}`, { method: "DELETE" });
-      if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
-        throw new Error((json as { error?: string }).error ?? `${res.status}`);
-      }
+      await fetchJson(`/books/${bookId}`, { method: "DELETE" });
+      invalidateApiPaths(["/api/v1/books"]);
+      notify({
+        kind: "success",
+        title: "已删除",
+        ...(data ? { detail: `作品《${data.book.title}》已删除` } : {}),
+      });
       nav.toDashboard();
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Delete failed");
+      notify({ kind: "error", title: "删除作品失败", detail: errorMessage(e, "未知错误") });
     } finally {
       setDeleting(false);
     }
   };
 
   const handleRewrite = async (chapterNum: number) => {
+    if (isChapterBusy(chapterNum)) return;
     const brief = window.prompt(
       data?.book.language === "en"
         ? "Optional rewrite brief for this run only. Leave blank to use existing focus."
@@ -208,22 +290,22 @@ export function BookDetail({
       "",
     );
     if (brief === null) return;
-    setRewritingChapters((prev) => [...prev, chapterNum]);
-    try {
-      await fetchJson(`/books/${bookId}/rewrite/${chapterNum}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ brief: brief.trim() || undefined }),
-      });
-      refetch();
-    } catch (e) {
-      alert(e instanceof Error ? e.message : "Rewrite failed");
-    } finally {
-      setRewritingChapters((prev) => prev.filter((n) => n !== chapterNum));
-    }
+    await runChapterAction(chapterNum, "rewrite", async () => {
+      try {
+        await fetchJson(`/books/${bookId}/rewrite/${chapterNum}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ brief: brief.trim() || undefined }),
+        });
+        refreshBookInBackground();
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章重写失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
   };
 
   const handleRevise = async (chapterNum: number, mode: ReviseMode) => {
+    if (isChapterBusy(chapterNum)) return;
     const brief = window.prompt(
       data?.book.language === "en"
         ? "Optional revise brief for this run only. Leave blank to use existing focus."
@@ -231,22 +313,22 @@ export function BookDetail({
       "",
     );
     if (brief === null) return;
-    setRevisingChapters((prev) => [...prev, chapterNum]);
-    try {
-      await fetchJson(`/books/${bookId}/revise/${chapterNum}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, brief: brief.trim() || undefined }),
-      });
-      refetch();
-    } catch (e) {
-      alert(e instanceof Error ? e.message : "Revision failed");
-    } finally {
-      setRevisingChapters((prev) => prev.filter((n) => n !== chapterNum));
-    }
+    await runChapterAction(chapterNum, "revise", async () => {
+      try {
+        await fetchJson(`/books/${bookId}/revise/${chapterNum}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, brief: brief.trim() || undefined }),
+        });
+        refreshBookInBackground();
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章修订失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
   };
 
   const handleSync = async (chapterNum: number) => {
+    if (isChapterBusy(chapterNum)) return;
     const brief = window.prompt(
       data?.book.language === "en"
         ? "Optional sync brief for interpreting the edited chapter body. Leave blank to sync directly from the text."
@@ -254,68 +336,96 @@ export function BookDetail({
       "",
     );
     if (brief === null) return;
-    setSyncingChapters((prev) => [...prev, chapterNum]);
-    try {
-      await fetchJson(`/books/${bookId}/resync/${chapterNum}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ brief: brief.trim() || undefined }),
-      });
-      refetch();
-    } catch (e) {
-      alert(e instanceof Error ? e.message : "Sync failed");
-    } finally {
-      setSyncingChapters((prev) => prev.filter((n) => n !== chapterNum));
-    }
+    await runChapterAction(chapterNum, "sync", async () => {
+      try {
+        await fetchJson(`/books/${bookId}/resync/${chapterNum}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ brief: brief.trim() || undefined }),
+        });
+        refreshBookInBackground();
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章同步失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
   };
 
   const handleSaveSettings = async () => {
-    if (!data) return;
+    if (!data || savingSettings) return;
+    const view = describeBookSettings(data.book, settingsDraft);
+    if (!view.canSave) return;
     setSavingSettings(true);
     try {
-      const body: Record<string, unknown> = {};
-      if (settingsWordCount !== null) body.chapterWordCount = settingsWordCount;
-      if (settingsTargetChapters !== null) body.targetChapters = settingsTargetChapters;
-      if (settingsStatus !== null) body.status = settingsStatus;
-      await fetchJson(`/books/${bookId}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      await putApi(`/books/${bookId}`, view.body);
+      // Keep the freshly saved values visible immediately; putApi's cache
+      // invalidation revalidates the book and shelf in the background.
+      mutate((current) => {
+        if (!current) return current;
+        const nextBook = {
+          ...current.book,
+          ...(typeof view.body.chapterWordCount === "number"
+            ? { chapterWordCount: view.body.chapterWordCount }
+            : {}),
+          ...(typeof view.body.targetChapters === "number"
+            ? { targetChapters: view.body.targetChapters }
+            : {}),
+          ...(typeof view.body.status === "string" ? { status: view.body.status } : {}),
+        };
+        return { ...current, book: nextBook };
       });
-      refetch();
+      setSettingsDraft(EMPTY_BOOK_SETTINGS_DRAFT);
+      setSettingsSaved(true);
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Save failed");
+      notify({ kind: "error", title: "保存设置失败", detail: errorMessage(e, "未知错误") });
     } finally {
       setSavingSettings(false);
     }
   };
 
   const handleApproveAll = async () => {
-    if (!data) return;
+    if (!data || approving) return;
     const reviewable = data.chapters.filter((ch) => ch.status === "ready-for-review");
-    let failed = 0;
-    for (const chapter of reviewable) {
-      try {
-        await postApi(`/books/${bookId}/chapters/${chapter.number}/approve`);
-      } catch {
-        failed += 1;
-      }
+    if (reviewable.length === 0) return;
+    setApproving(true);
+    try {
+      const result = await fetchJson<BatchApproveResult>(`/books/${bookId}/chapters/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ numbers: reviewable.map((ch) => ch.number) }),
+      });
+      const feedback = describeBatchApproveResult({
+        approved: Array.isArray(result.approved) ? result.approved : [],
+        failed: Array.isArray(result.failed) ? result.failed : [],
+      });
+      notify(feedback);
+      // One invalidation for the whole batch: useApi coalesces it into a
+      // single background refetch of the shelf and this book.
+      invalidateApiPaths(["/api/v1/books", `/api/v1/books/${bookId}`]);
+    } catch (e) {
+      notify({ kind: "error", title: "批量通过失败", detail: errorMessage(e, "未知错误") });
+    } finally {
+      setApproving(false);
     }
-    if (failed > 0) {
-      alert(`${failed}/${reviewable.length} approve(s) failed`);
-    }
-    refetch();
   };
 
-  const runBookAction = async (key: string, action: () => Promise<string>) => {
+  const runBookAction = async (key: string, action: () => Promise<BookActionFeedback>) => {
+    if (bookActionPendingRef.current === key) return;
+    bookActionPendingRef.current = key;
     setBookActionPending(key);
     try {
-      alert(await action());
-      refetch();
+      const message = await action();
+      const feedback = typeof message === "string" ? { title: message } : message;
+      notify({
+        kind: "success",
+        title: feedback.title,
+        ...(feedback.detail ? { detail: feedback.detail } : {}),
+      });
+      refreshBookInBackground();
     } catch (e) {
-      alert(e instanceof Error ? e.message : "Action failed");
+      notify({ kind: "error", title: "操作失败", detail: errorMessage(e, "未知错误") });
     } finally {
-      setBookActionPending(null);
+      if (bookActionPendingRef.current === key) bookActionPendingRef.current = null;
+      setBookActionPending((current) => (current === key ? null : current));
     }
   };
 
@@ -329,14 +439,16 @@ export function BookDetail({
         avgAiTellDensity: number;
         hookResolveRate: number;
       }>(`/books/${bookId}/eval`);
-      return [
-        `${t("book.evaluate")}: ${result.qualityScore}/100`,
-        `${t("dash.chapters")}: ${result.totalChapters}`,
-        `${t("book.words")}: ${result.totalWords.toLocaleString()}`,
-        `Audit: ${result.auditPassRate}%`,
-        `AI tells: ${result.avgAiTellDensity}/1k`,
-        `Hooks: ${result.hookResolveRate}%`,
-      ].join("\n");
+      return {
+        title: `${t("book.evaluate")}: ${result.qualityScore}/100`,
+        detail: [
+          `${t("dash.chapters")}: ${result.totalChapters}`,
+          `${t("book.words")}: ${result.totalWords.toLocaleString()}`,
+          `Audit: ${result.auditPassRate}%`,
+          `AI tells: ${result.avgAiTellDensity}/1k`,
+          `Hooks: ${result.hookResolveRate}%`,
+        ].join(" · "),
+      };
     });
   };
 
@@ -416,28 +528,99 @@ export function BookDetail({
     });
   };
 
-  if (loading) return (
+  const handleApproveChapter = async (chapterNum: number) => {
+    await runChapterAction(chapterNum, "approve", async () => {
+      try {
+        await postApi(`/books/${bookId}/chapters/${chapterNum}/approve`);
+        notify({ kind: "success", title: `第 ${chapterNum} 章已通过` });
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章通过失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
+  };
+
+  const handleRejectChapter = async (chapterNum: number) => {
+    await runChapterAction(chapterNum, "reject", async () => {
+      try {
+        await postApi(`/books/${bookId}/chapters/${chapterNum}/reject`);
+        notify({ kind: "success", title: `第 ${chapterNum} 章已拒绝` });
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章拒绝失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
+  };
+
+  const handleAuditChapter = async (chapterNum: number) => {
+    await runChapterAction(chapterNum, "audit", async () => {
+      try {
+        const auditResult = await fetchJson<{ passed?: boolean; issues?: unknown[] }>(
+          `/books/${bookId}/audit/${chapterNum}`,
+          { method: "POST" },
+        );
+        if (auditResult.passed) {
+          notify({ kind: "success", title: `第 ${chapterNum} 章审核通过` });
+        } else {
+          notify({
+            kind: "error",
+            title: `第 ${chapterNum} 章审核未通过`,
+            detail: `${auditResult.issues?.length ?? 0} 个问题`,
+          });
+        }
+        refreshBookInBackground();
+      } catch (e) {
+        notify({ kind: "error", title: `第 ${chapterNum} 章审核失败`, detail: errorMessage(e, "未知错误") });
+      }
+    });
+  };
+
+  const handleExportSave = async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const result = await fetchJson<{ path?: string; chapters?: number }>(`/books/${bookId}/export-save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: exportFormat, approvedOnly: exportApprovedOnly }),
+      });
+      // smoke-windows.cjs asserts on this native dialog and reads the saved
+      // path from its second line; keep the success alert, use toast for errors.
+      alert(`${t("common.exportSuccess")}\n${result.path}\n(${result.chapters} ${t("dash.chapters")})`);
+    } catch (e) {
+      notify({ kind: "error", title: "导出失败", detail: errorMessage(e, "未知错误") });
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (loading && !data) return (
     <div className="flex flex-col items-center justify-center py-32 space-y-4">
       <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
       <span className="text-sm text-muted-foreground">{t("common.loading")}</span>
     </div>
   );
 
-  if (error) return <div className="text-destructive p-8 bg-destructive/5 rounded-xl border border-destructive/20">Error: {error}</div>;
-  if (!data) return null;
+  if (!data) return error
+    ? <div className="text-destructive p-8 bg-destructive/5 rounded-xl border border-destructive/20">Error: {error}</div>
+    : null;
 
   const { book, chapters } = data;
   const totalWords = chapters.reduce((sum, ch) => sum + (ch.wordCount ?? 0), 0);
   const reviewCount = chapters.filter((ch) => ch.status === "ready-for-review").length;
 
-  const currentWordCount = settingsWordCount ?? book.chapterWordCount;
-  const currentTargetChapters = settingsTargetChapters ?? book.targetChapters ?? 0;
-  const currentStatus = settingsStatus ?? (book.status as BookStatus);
+  const settingsView = describeBookSettings(book, settingsDraft);
 
   const exportHref = `/api/v1/books/${bookId}/export?format=${exportFormat}${exportApprovedOnly ? "&approvedOnly=true" : ""}`;
 
   return (
     <div className="space-y-8 fade-in">
+      {error && (
+        <div
+          role="alert"
+          className="text-destructive p-4 text-sm bg-destructive/5 rounded-xl border border-destructive/20"
+        >
+          Error: {error}
+        </div>
+      )}
       {/* Breadcrumbs */}
       <nav className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
         <button
@@ -542,9 +725,12 @@ export function BookDetail({
           {reviewCount > 0 && (
             <button
               onClick={handleApproveAll}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 transition-all border border-emerald-500/20"
+              disabled={approving}
+              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-emerald-500/10 text-emerald-600 rounded-lg hover:bg-emerald-500/20 transition-all border border-emerald-500/20 disabled:opacity-50"
             >
-              <CheckCheck size={14} />
+              {approving
+                ? <div className="w-3.5 h-3.5 border-2 border-emerald-600/20 border-t-emerald-600 rounded-full animate-spin" />
+                : <CheckCheck size={14} />}
               {t("book.approveAll")} ({reviewCount})
             </button>
           )}
@@ -623,21 +809,13 @@ export function BookDetail({
               {t("book.approvedOnly")}
             </label>
             <button
-              onClick={async () => {
-                try {
-                  const data = await fetchJson<{ path?: string; chapters?: number }>(`/books/${bookId}/export-save`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ format: exportFormat, approvedOnly: exportApprovedOnly }),
-                  });
-                  alert(`${t("common.exportSuccess")}\n${data.path}\n(${data.chapters} ${t("dash.chapters")})`);
-                } catch (e) {
-                  alert(e instanceof Error ? e.message : "Export failed");
-                }
-              }}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-all border border-border/50"
+              onClick={handleExportSave}
+              disabled={exporting}
+              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-all border border-border/50 disabled:opacity-50"
             >
-              <Download size={14} />
+              {exporting
+                ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
+                : <Download size={14} />}
               {t("book.export")}
             </button>
           </div>
@@ -651,26 +829,48 @@ export function BookDetail({
             <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.wordsPerChapter")}</label>
             <input
               type="number"
-              value={currentWordCount}
-              onChange={(e) => setSettingsWordCount(Number(e.target.value))}
-              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-32"
+              min={1}
+              step={1}
+              value={settingsView.wordCountValue}
+              onChange={(e) => {
+                setSettingsSaved(false);
+                setSettingsDraft((draft) => ({ ...draft, wordCount: e.target.value }));
+              }}
+              disabled={savingSettings}
+              aria-invalid={settingsView.wordCountInvalid}
+              className={`px-3 py-2 text-sm rounded-lg border bg-secondary/30 outline-none focus:border-primary/50 w-32 ${
+                settingsView.wordCountInvalid ? "border-destructive/60" : "border-border/50"
+              }`}
             />
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.targetChapters")}</label>
             <input
               type="number"
-              value={currentTargetChapters}
-              onChange={(e) => setSettingsTargetChapters(Number(e.target.value))}
-              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 w-32"
+              min={1}
+              step={1}
+              value={settingsView.targetChaptersValue}
+              onChange={(e) => {
+                setSettingsSaved(false);
+                setSettingsDraft((draft) => ({ ...draft, targetChapters: e.target.value }));
+              }}
+              disabled={savingSettings}
+              aria-invalid={settingsView.targetChaptersInvalid}
+              className={`px-3 py-2 text-sm rounded-lg border bg-secondary/30 outline-none focus:border-primary/50 w-32 ${
+                settingsView.targetChaptersInvalid ? "border-destructive/60" : "border-border/50"
+              }`}
             />
           </div>
           <div className="flex flex-col gap-1">
             <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("book.status")}</label>
             <select
-              value={currentStatus}
-              onChange={(e) => setSettingsStatus(e.target.value as BookStatus)}
-              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50"
+              value={settingsView.statusValue}
+              onChange={(e) => {
+                setSettingsSaved(false);
+                setSettingsDraft((draft) => ({ ...draft, status: e.target.value as BookStatus }));
+              }}
+              disabled={savingSettings}
+              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 disabled:opacity-50"
             >
               <option value="active">{t("book.statusActive")}</option>
               <option value="paused">{t("book.statusPaused")}</option>
@@ -681,12 +881,23 @@ export function BookDetail({
           </div>
           <button
             onClick={handleSaveSettings}
-            disabled={savingSettings}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-bold bg-primary text-primary-foreground rounded-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-50"
+            disabled={savingSettings || !settingsView.canSave}
+            title={!settingsView.canSave && settingsView.dirty ? "请填写有效的正整数" : undefined}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-bold bg-primary text-primary-foreground rounded-lg hover:scale-105 active:scale-95 transition-all disabled:opacity-50 disabled:hover:scale-100"
           >
             {savingSettings ? <div className="w-4 h-4 border-2 border-primary-foreground/20 border-t-primary-foreground rounded-full animate-spin" /> : <Save size={14} />}
             {savingSettings ? t("book.saving") : t("book.save")}
           </button>
+          {(settingsView.wordCountInvalid || settingsView.targetChaptersInvalid) && (
+            <span role="alert" className="text-xs font-medium text-destructive pb-2">
+              每章字数与目标章节数必须为正整数
+            </span>
+          )}
+          {settingsSaved && !settingsView.dirty && (
+            <span role="status" className="text-xs font-medium text-emerald-600 pb-2">
+              已保存设置
+            </span>
+          )}
         </div>
       </div>
 
@@ -729,21 +940,17 @@ export function BookDetail({
                       {ch.status === "ready-for-review" && (
                         <>
                           <button
-                            onClick={async () => {
-                              try { await postApi(`/books/${bookId}/chapters/${ch.number}/approve`); refetch(); }
-                              catch (e) { alert(e instanceof Error ? e.message : "Approve failed"); }
-                            }}
-                            className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500 hover:text-white transition-all shadow-sm"
+                            onClick={() => handleApproveChapter(ch.number)}
+                            disabled={isChapterActionPending(ch.number, "approve")}
+                            className="p-2 rounded-lg bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500 hover:text-white transition-all shadow-sm disabled:opacity-50"
                             title={t("book.approve")}
                           >
                             <Check size={14} />
                           </button>
                           <button
-                            onClick={async () => {
-                              try { await postApi(`/books/${bookId}/chapters/${ch.number}/reject`); refetch(); }
-                              catch (e) { alert(e instanceof Error ? e.message : "Reject failed"); }
-                            }}
-                            className="p-2 rounded-lg bg-destructive/10 text-destructive hover:bg-destructive hover:text-white transition-all shadow-sm"
+                            onClick={() => handleRejectChapter(ch.number)}
+                            disabled={isChapterActionPending(ch.number, "reject")}
+                            className="p-2 rounded-lg bg-destructive/10 text-destructive hover:bg-destructive hover:text-white transition-all shadow-sm disabled:opacity-50"
                             title={t("book.reject")}
                           >
                             <X size={14} />
@@ -751,37 +958,32 @@ export function BookDetail({
                         </>
                       )}
                       <button
-                        onClick={async () => {
-                          try {
-                            const auditResult = await fetchJson<{ passed?: boolean; issues?: unknown[] }>(`/books/${bookId}/audit/${ch.number}`, { method: "POST" });
-                            alert(auditResult.passed ? "Audit passed" : `Audit failed: ${auditResult.issues?.length ?? 0} issues`);
-                            refetch();
-                          } catch (e) {
-                            alert(e instanceof Error ? e.message : "Audit failed");
-                          }
-                        }}
-                        className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all shadow-sm"
+                        onClick={() => handleAuditChapter(ch.number)}
+                        disabled={isChapterActionPending(ch.number, "audit")}
+                        className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all shadow-sm disabled:opacity-50"
                         title={t("book.audit")}
                       >
-                        <ShieldCheck size={14} />
+                        {isChapterActionPending(ch.number, "audit")
+                          ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
+                          : <ShieldCheck size={14} />}
                       </button>
                       <button
                         onClick={() => handleRewrite(ch.number)}
-                        disabled={rewritingChapters.includes(ch.number)}
+                        disabled={isChapterActionPending(ch.number, "rewrite")}
                         className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all shadow-sm disabled:opacity-50"
                         title={t("book.rewrite")}
                       >
-                        {rewritingChapters.includes(ch.number)
+                        {isChapterActionPending(ch.number, "rewrite")
                           ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
                           : <RotateCcw size={14} />}
                       </button>
                       <button
                         onClick={() => handleSync(ch.number)}
-                        disabled={syncingChapters.includes(ch.number) || ch.number !== latestPersistedChapter}
+                        disabled={isChapterActionPending(ch.number, "sync") || ch.number !== latestPersistedChapter}
                         className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-all shadow-sm disabled:opacity-50"
                         title={data?.book.language === "en" ? "Sync truth/state from edited chapter" : "根据已编辑章节同步 truth/state"}
                       >
-                        {syncingChapters.includes(ch.number)
+                        {isChapterActionPending(ch.number, "sync")
                           ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
                           : <RefreshCw size={14} />}
                       </button>
@@ -798,7 +1000,7 @@ export function BookDetail({
                         </button>
                       )}
                       <select
-                        disabled={revisingChapters.includes(ch.number)}
+                        disabled={isChapterActionPending(ch.number, "revise")}
                         value=""
                         onChange={(e) => {
                           const mode = e.target.value as ReviseMode;
@@ -807,7 +1009,7 @@ export function BookDetail({
                         className="px-2 py-1.5 text-[11px] font-bold rounded-lg bg-secondary text-muted-foreground border border-border/50 outline-none hover:text-primary hover:bg-primary/10 transition-all disabled:opacity-50 cursor-pointer"
                         title="Revise with AI"
                       >
-                        <option value="" disabled>{revisingChapters.includes(ch.number) ? t("common.loading") : t("book.curate")}</option>
+                        <option value="" disabled>{isChapterActionPending(ch.number, "revise") ? t("common.loading") : t("book.curate")}</option>
                         <option value="spot-fix">{t("book.spotFix")}</option>
                         <option value="polish">{t("book.polish")}</option>
                         <option value="rewrite">{t("book.rewrite")}</option>

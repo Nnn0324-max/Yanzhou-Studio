@@ -4,6 +4,7 @@ import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   StateManager,
   PipelineRunner,
@@ -155,10 +156,23 @@ import {
 } from "./local-agent.js";
 import {
   deleteStudioTaskSnapshot,
+  findStudioTaskSnapshot,
+  isActiveStudioTaskStatus,
+  listStudioTaskSnapshots,
   loadStudioTaskSnapshot,
   saveStudioTaskSnapshot,
+  type StudioTaskExecution,
+  type StudioTaskRequest,
   type StudioTaskSnapshot,
 } from "./task-store.js";
+import {
+  createStudioLogStore,
+  parseLogQuery,
+  type LogLevel,
+  type LogInput,
+  type StructuredLogEntry,
+} from "./log-store.js";
+import { BookSummaryCache } from "./book-summary-cache.js";
 
 // -- Studio server language (read per request from the project config's `language`) --
 
@@ -1121,7 +1135,7 @@ interface CollectedToolExec {
   tool: string;
   agent?: string;
   label: string;
-  status: "running" | "completed" | "error";
+  status: "running" | "completed" | "error" | "cancelled";
   args?: Record<string, unknown>;
   result?: string;
   details?: unknown;
@@ -1130,6 +1144,18 @@ interface CollectedToolExec {
   logs?: string[];
   startedAt: number;
   completedAt?: number;
+  phase?: string;
+  progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
+  model?: string;
+  service?: string;
+  kernel?: string;
+  reasoningEffort?: string;
+  usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source: "actual" | "estimated" };
+  truncated?: boolean;
+  saveStatus?: "pending" | "saving" | "saved" | "failed";
+  checkpoint?: { readonly at: number; readonly label: string; readonly bookId?: string; readonly chaptersWritten?: number };
+  request?: StudioTaskRequest;
+  artifacts?: ReadonlyArray<{ readonly kind: "outline" | "characters" | "world" | "volume" | "chapter" | "diff" | "other"; readonly title: string; readonly chapterNumber?: number; readonly state: "generating" | "candidate" | "saved"; readonly chars?: number; readonly updatedAt: number }>;
 }
 
 class ConfirmedActionExecutionError extends Error {
@@ -1607,10 +1633,14 @@ async function executeConfirmedProductionAction(args: {
     return exec;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const result = { content: [{ type: "text", text: message }] };
-    exec.status = "error";
+    const cancelled = args.signal.aborted;
+    const finalMessage = cancelled
+      ? pick(lang, "任务已停止。已经写入的章节与状态文件会保留，可从检查点重新执行。", "Task stopped. Chapters and state files already written are kept; you can resume from the checkpoint.")
+      : message;
+    const result = { content: [{ type: "text", text: finalMessage }] };
+    exec.status = cancelled ? "cancelled" : "error";
     exec.completedAt = Date.now();
-    exec.error = message;
+    exec.error = finalMessage;
     await args.onTaskChange(exec);
     broadcast("tool:end", {
       sessionId: args.streamSessionId,
@@ -1619,7 +1649,7 @@ async function executeConfirmedProductionAction(args: {
       result,
       isError: true,
     });
-    throw new ConfirmedActionExecutionError(message, exec, error);
+    throw new ConfirmedActionExecutionError(finalMessage, exec, error);
   }
 }
 
@@ -1637,6 +1667,8 @@ interface StudioBookListSummary {
 type EventHandler = (event: string, data: unknown) => void;
 const subscribers = new Set<EventHandler>();
 const bookCreateStatus = new Map<string, { status: "creating" | "error"; error?: string }>();
+/** 本机 Agent 调用的异步上下文：把内核阶段事件关联回会话/任务（并发调用互不串扰）。 */
+const localAgentPhaseContext = new AsyncLocalStorage<{ readonly sessionId?: string; readonly taskId?: string; readonly bookId?: string }>();
 
 // 内存缓存：service -> 模型列表 + 更新时间戳；避免每次 sidebar 挂载时都打真实 LLM /models
 const modelListCache = new Map<string, { models: Array<{ id: string; name: string }>; at: number }>();
@@ -1688,7 +1720,36 @@ function broadcast(event: string, data: unknown): void {
   for (const handler of subscribers) {
     handler(event, data);
   }
+  // 书架摘要缓存跟随作品写入事件失效：任何会新增/删除章节或作品的广播
+  // 都让摘要在下一次读取时重新核对磁盘，而不是依赖前端猜。
+  if (BOOK_MUTATION_EVENTS.has(event)) {
+    const bookId = data && typeof data === "object" && typeof (data as { bookId?: unknown }).bookId === "string"
+      ? (data as { bookId: string }).bookId
+      : undefined;
+    for (const hook of bookSummaryInvalidationHooks) {
+      try {
+        hook(bookId);
+      } catch {
+        /* 缓存失效失败不影响事件分发。 */
+      }
+    }
+  }
 }
+
+const BOOK_MUTATION_EVENTS = new Set([
+  "book:created",
+  "book:deleted",
+  "write:complete",
+  "chapter:deleted",
+  "chapter:restored",
+  "draft:complete",
+  "import:complete",
+  "fanfic:complete",
+  "fanfic:refresh:complete",
+  "rewrite:complete",
+  "revise:complete",
+]);
+const bookSummaryInvalidationHooks = new Set<(bookId?: string) => void>();
 
 function deriveBookIdFromTitle(title: string): string {
   return title
@@ -2755,13 +2816,85 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   const app = new Hono();
   const state = new StateManager(root);
   let cachedConfig = initialConfig;
+  // 统一日志：所有模块共用同一份环形缓冲 + NDJSON 历史，/logs 与 SSE 读同一来源。
+  const logStore = createStudioLogStore({ root });
+  const logStoreReady = logStore.init();
+  logStoreReady.catch(() => undefined);
+  const recordLog = (input: LogInput): StructuredLogEntry => {
+    const entry = logStore.append(input);
+    // SSE 同时保留旧字段 tag / executionId，兼容已有工具卡与日志消费者；
+    // 新字段 module / taskId / seq 供结构化日志页使用。
+    broadcast("log", {
+      ...entry,
+      tag: entry.module,
+      ...(entry.taskId ? { executionId: entry.taskId } : {}),
+    });
+    return entry;
+  };
+  // 书架只读摘要缓存，跟随作品写入广播失效。
+  const bookSummaryCache = new BookSummaryCache(root);
+  bookSummaryInvalidationHooks.add((bookId) => bookSummaryCache.invalidate(bookId));
+  recordLog({ level: "info", module: "server", source: "startup", message: `Studio 服务已初始化（运行模式：${overrides.desktop ? "桌面" : "独立"}）` });
+  // 后台任务在项目目录被清理（测试/关闭应用）后可能产生拒绝，兜底避免未处理拒绝噪声。
+  const ignoreRejection = (): void => undefined;
   const localAgentRunner: LocalAgentRunner | null = overrides.localAgent
-    ? async ({ prompt, signal }) => ({
-        content: await overrides.localAgent!.run(prompt, { signal }),
-      })
+    ? async ({ prompt, signal, model, maxTokens, reasoningEffort, sessionKey, onEvent }) => {
+        const agent = overrides.localAgent!;
+        const ctx = localAgentPhaseContext.getStore();
+        const emit = (event: { readonly type: string; readonly text?: string; readonly phase?: string; readonly label?: string }) => {
+          if (event.type === "phase") {
+            const label = event.label ?? event.phase ?? "处理中";
+            broadcast("agent:phase", {
+              ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+              ...(ctx?.taskId ? { executionId: ctx.taskId } : {}),
+              phase: event.phase,
+              label,
+              at: Date.now(),
+            });
+            recordLog({
+              level: "info",
+              module: "agent",
+              source: "agent",
+              ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+              ...(ctx?.taskId ? { taskId: ctx.taskId } : {}),
+              ...(ctx?.bookId ? { bookId: ctx.bookId } : {}),
+              phase: event.phase ?? "phase",
+              message: label,
+            });
+          }
+          onEvent?.(event as never);
+        };
+        try {
+          if (typeof agent.runDetailed === "function") {
+            return await agent.runDetailed(prompt, { signal, maxTokens, reasoningEffort, sessionKey, onEvent: emit });
+          }
+          // 兼容旧桌面端（v1.2.x）：只有 run(prompt,{signal})。
+          const content = await agent.run(prompt, { signal, ...(reasoningEffort ? { reasoningEffort } : {}) });
+          return { content };
+        } catch (error) {
+          recordLog({
+            level: "error",
+            module: "agent",
+            source: "agent",
+            ...(ctx?.sessionId ? { sessionId: ctx.sessionId } : {}),
+            ...(ctx?.taskId ? { taskId: ctx.taskId } : {}),
+            ...(ctx?.bookId ? { bookId: ctx.bookId } : {}),
+            phase: "failed",
+            code: "LOCAL_AGENT_FAILED",
+            message: `本机 Agent 调用失败：${error instanceof Error ? error.message : String(error)}`,
+          });
+          throw error;
+        }
+      }
     : null;
   registerLocalAgentRunner(localAgentRunner);
   const activeConfirmedTasks = new Map<string, AbortController>();
+  // 由“写下一章 / 草稿 / 修订 / 重写”等书级操作创建的 tracked task 控制器，
+  // 与对话确认任务共用同一套任务快照与创作现场。
+  const activeOperationTasks = new Map<string, AbortController>();
+  const lastTaskBroadcastAt = new Map<string, number>();
+  const taskMetaBySession = new Map<string, Partial<StudioTaskExecution>>();
+  const isTaskLive = (taskId: string): boolean => activeConfirmedTasks.has(taskId) || activeOperationTasks.has(taskId);
   // 确认式生产任务的单任务名额（sessionId → taskId）。原来的检查是"await 读快照
   // → 之后才 set controller"的 check-then-act：两个并发确认请求都能通过检查，
   // 双任务同时启动、快照互相覆盖。这里在任何 await 之前同步占位，占位失败的
@@ -2789,33 +2922,45 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     await appendManualSessionMessages(projectRoot, sessionId, messages, input, options);
   };
 
+  const broadcastTaskUpdate = (snapshot: StudioTaskSnapshot, force = false): void => {
+    const now = Date.now();
+    const last = lastTaskBroadcastAt.get(snapshot.execution.id) ?? 0;
+    const terminal = !isActiveStudioTaskStatus(snapshot.execution.status);
+    if (!force && !terminal && now - last < 350) return;
+    lastTaskBroadcastAt.set(snapshot.execution.id, now);
+    broadcast("task:update", snapshot);
+  };
+
   const persistConfirmedTask = async (
     sessionId: string,
     requestedIntent: RequestedIntent,
     exec: CollectedToolExec,
     sourceRequestId?: string,
+    extra?: { readonly bookId?: string; readonly bookTitle?: string; readonly executionMeta?: Partial<StudioTaskExecution> },
   ): Promise<void> => {
     if (deletedSessionIds.has(sessionId)) return;
+    const meta = { ...(taskMetaBySession.get(sessionId) ?? {}), ...(extra?.executionMeta ?? {}) };
     const snapshot: StudioTaskSnapshot = {
       version: 1,
       sessionId,
       ...(sourceRequestId ? { sourceRequestId } : {}),
       requestedIntent,
+      ...(extra?.bookId ? { bookId: extra.bookId } : {}),
+      ...(extra?.bookTitle ? { bookTitle: extra.bookTitle } : {}),
       updatedAt: Date.now(),
       execution: {
         ...exec,
+        ...meta,
         ...(exec.stages ? { stages: exec.stages.map((stage) => ({ ...stage })) } : {}),
         ...(exec.logs ? { logs: [...exec.logs] } : {}),
       },
     };
     await saveStudioTaskSnapshot(root, snapshot);
+    broadcastTaskUpdate(snapshot);
   };
 
-  const loadReconciledTaskSnapshot = async (sessionId: string): Promise<StudioTaskSnapshot | null> => {
-    const task = await loadStudioTaskSnapshot(root, sessionId);
-    if (!task) return null;
-    const running = task.execution.status === "running" || task.execution.status === "processing";
-    if (!running || activeConfirmedTasks.has(task.execution.id)) return task;
+  const reconcileTaskSnapshot = async (task: StudioTaskSnapshot): Promise<StudioTaskSnapshot> => {
+    if (!isActiveStudioTaskStatus(task.execution.status) || isTaskLive(task.execution.id)) return task;
     // running 快照但本进程没有对应的 AbortController，只可能是任务运行期间
     // server 进程退出过（正常流程里 controller 先于首次持久化进入 Map、晚于
     // 终态持久化删除）。任务本体已随旧进程消失，这里把快照改写为终态并保存，
@@ -2828,16 +2973,38 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       execution: {
         ...task.execution,
         status: "error",
+        code: "TASK_INTERRUPTED",
         error: pick(
           lang,
-          "任务已中断：砚舟工作台服务在任务运行期间重启，任务未能继续。请重新发起。",
-          "Task interrupted: the Yanzhou workbench server restarted while this task was running. Please start it again.",
+          "任务已中断：砚舟工作台服务在任务运行期间重启，任务未能继续。已生成的成果仍保留在作品中，可从检查点重新执行。",
+          "Task interrupted: the Yanzhou workbench server restarted while this task was running. Generated output remains in the work; resume from the checkpoint if needed.",
         ),
         completedAt,
+        checkpoint: task.execution.checkpoint ?? {
+          at: completedAt,
+          label: pick(lang, "服务重启前的最后状态", "Last state before the service restarted"),
+          ...(task.bookId ? { bookId: task.bookId } : {}),
+        },
       },
     };
     await saveStudioTaskSnapshot(root, reconciled);
+    recordLog({
+      level: "warn",
+      module: "task",
+      source: "task",
+      taskId: task.execution.id,
+      sessionId: task.sessionId,
+      ...(task.bookId ? { bookId: task.bookId } : {}),
+      code: "TASK_INTERRUPTED",
+      message: "发现服务重启前未完成的任务，已标记为中断并保留检查点。",
+    });
     return reconciled;
+  };
+
+  const loadReconciledTaskSnapshot = async (sessionId: string): Promise<StudioTaskSnapshot | null> => {
+    const task = await loadStudioTaskSnapshot(root, sessionId);
+    if (!task) return null;
+    return reconcileTaskSnapshot(task);
   };
 
   // 判断"该会话是否真有生产任务在跑"的唯一入口：
@@ -2846,7 +3013,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const task = await loadReconciledTaskSnapshot(sessionId);
     if (!task) return null;
     const running = task.execution.status === "running" || task.execution.status === "processing";
-    return running && activeConfirmedTasks.has(task.execution.id) ? task : null;
+    return running && isTaskLive(task.execution.id) ? task : null;
   };
 
   // 找该会话正在运行的任务控制器：优先查内存（预留表 sessionId → taskId →
@@ -2857,7 +3024,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const reserved = reservedTaskId ? activeConfirmedTasks.get(reservedTaskId) : undefined;
     if (reserved) return reserved;
     const task = await loadReconciledTaskSnapshot(sessionId);
-    return task ? activeConfirmedTasks.get(task.execution.id) : undefined;
+    if (!task) return undefined;
+    return activeConfirmedTasks.get(task.execution.id) ?? activeOperationTasks.get(task.execution.id);
   };
 
   if (!overrides.desktop) app.use("/*", cors());
@@ -2894,10 +3062,32 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     await next();
   });
 
-  // Logger sink that broadcasts to SSE
+  // API 请求日志：2xx GET 记 debug（避免刷屏），写操作记 info，4xx 记 warn，5xx 记 error。
+  // SSE 长连接与日志轮询自身不记，防止自我放大。
+  app.use("/api/v1/*", async (c, next) => {
+    const requestPath = c.req.path;
+    if (requestPath === "/api/v1/events" || requestPath === "/api/v1/logs") {
+      await next();
+      return;
+    }
+    const started = Date.now();
+    await next();
+    const status = c.res.status;
+    const level: LogLevel = status >= 500 ? "error" : status >= 400 ? "warn" : c.req.method === "GET" ? "debug" : "info";
+    recordLog({
+      level,
+      module: "api",
+      source: "api",
+      message: `${c.req.method} ${requestPath} → ${status}`,
+      durationMs: Date.now() - started,
+      ...(status >= 400 ? { code: `HTTP_${status}` } : {}),
+    });
+  });
+
+  // Logger sink：写入统一日志存储（同时经 recordLog 广播给 SSE 日志页）。
   const sseSink: LogSink = {
     write(entry: LogEntry): void {
-      broadcast("log", { level: entry.level, tag: entry.tag, message: entry.message });
+      recordLog({ level: entry.level, module: entry.tag, source: "pipeline", message: entry.message });
     },
   };
 
@@ -2937,6 +3127,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 事件维持只带 sessionId，走"最近一张运行中卡"的回退。
       readonly executionIdForSSE?: string;
       readonly bookIdForSettings?: string;
+      readonly onStreamProgressExtra?: (progress: { readonly status?: string; readonly elapsedMs?: number; readonly totalChars?: number; readonly chineseChars?: number }) => void;
     },
   ): Promise<PipelineConfig> {
     const currentConfig = overrides?.currentConfig ?? await loadCurrentProjectConfig();
@@ -2950,11 +3141,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const scopedSseSink: LogSink = overrides?.sessionIdForSSE
       ? {
           write(entry) {
-            broadcast("log", {
+            recordLog({
               sessionId: overrides.sessionIdForSSE,
-              ...sseExecutionTag,
+              ...(overrides.executionIdForSSE ? { taskId: overrides.executionIdForSSE } : {}),
+              source: "pipeline",
               level: entry.level,
-              tag: entry.tag,
+              module: entry.tag,
               message: entry.message,
             });
           },
@@ -2989,6 +3181,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           totalChars: progress.totalChars,
           chineseChars: progress.chineseChars,
         });
+        overrides?.onStreamProgressExtra?.(progress);
       },
       externalContext: overrides?.externalContext,
     };
@@ -2997,9 +3190,559 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Books ---
 
   registerLocalAgentRoutes(app, overrides.localAgent, root);
+  app.get("/api/v1/model-status", async (c) => {
+    try {
+      const raw = await loadRawConfig(root).catch(() => ({} as Record<string, unknown>));
+      const llm = (raw.llm as Record<string, unknown> | undefined) ?? {};
+      const service = c.req.query("service") || (typeof llm.service === "string" ? llm.service : "") || (typeof llm.provider === "string" ? llm.provider : "");
+      const model = c.req.query("model") || (typeof llm.defaultModel === "string" ? llm.defaultModel : "") || (typeof llm.model === "string" ? llm.model : "");
+      const isLocal = service === LOCAL_AGENT_SERVICE_ID;
+      if (!isLocal) {
+        return c.json({
+          service,
+          model,
+          isLocalAgent: false,
+          kernel: null,
+          capabilities: {
+            streaming: "delta",
+            reasoningEffort: { supported: false, options: [], note: "当前模型通道未提供思考强度参数" },
+            usage: "kernel",
+            quota: "not_provided",
+          },
+          quota: { supported: false, reason: "内核未提供" },
+          checkedAt: Date.now(),
+        });
+      }
+      const [status, kernels] = await Promise.all([
+        localAgentStatusSafe(overrides.localAgent),
+        localAgentDiscoverSafe(overrides.localAgent),
+      ]);
+      const kernel = kernels.find((item) => item.id === status.preset) ?? null;
+      return c.json({
+        service,
+        model: model || status.model || "auto",
+        isLocalAgent: true,
+        kernel: {
+          id: status.preset,
+          label: status.label,
+          mode: status.mode,
+          available: status.available,
+          configured: status.configured,
+          model: status.model,
+        },
+        capabilities: {
+          streaming: kernel?.streaming ?? "unknown",
+          reasoningEffort: kernel?.reasoningEffort ?? { supported: false, options: [], note: "内核未提供" },
+          usage: kernel?.usage ?? "unknown",
+          quota: kernel?.quota ?? "not_provided",
+        },
+        quota: { supported: false, reason: "内核未提供" },
+        checkedAt: Date.now(),
+      });
+    } catch (error) {
+      return c.json({ error: { code: "MODEL_STATUS_FAILED", message: error instanceof Error ? error.message : String(error) } }, 500);
+    }
+  });
   if (overrides.desktop) {
     app.get("/api/v1/desktop/activity", (c) => c.json({ busy: activeConfirmedTasks.size > 0 }));
   }
+
+  // --- 创作现场：统一任务查询 / 停止 / 重试 / 实时产物预览 ---
+
+  const resolveTaskBookId = (task: StudioTaskSnapshot): string | undefined => {
+    if (task.bookId && isSafeBookId(task.bookId)) return task.bookId;
+    const requestBookId = task.execution.request?.bookId;
+    if (requestBookId && isSafeBookId(requestBookId)) return requestBookId;
+    const argBookId = typeof task.execution.args?.bookId === "string" ? task.execution.args.bookId : undefined;
+    if (argBookId && isSafeBookId(argBookId)) return argBookId;
+    const details = task.execution.details as { readonly bookId?: unknown } | undefined;
+    if (typeof details?.bookId === "string" && isSafeBookId(details.bookId)) return details.bookId;
+    return undefined;
+  };
+
+  const taskBookTitleFromRequest = (task: StudioTaskSnapshot): string | undefined => {
+    if (task.bookTitle) return task.bookTitle;
+    const payload = task.execution.request?.actionPayload as Record<string, unknown> | undefined;
+    const createBook = payload?.createBook as { readonly title?: unknown } | undefined;
+    if (typeof createBook?.title === "string" && createBook.title.trim()) return createBook.title.trim();
+    return undefined;
+  };
+
+  const readBoundedText = async (filePath: string, maxChars: number): Promise<{ readonly content: string; readonly chars: number; readonly truncated: boolean } | null> => {
+    try {
+      const raw = await readFile(filePath, "utf8");
+      const chars = raw.length;
+      return {
+        content: chars > maxChars ? raw.slice(-maxChars) : raw,
+        chars,
+        truncated: chars > maxChars,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  const deriveTaskPhase = (task: StudioTaskSnapshot, lang: StudioLanguage): string => {
+    const execution = task.execution;
+    if (execution.phase) return execution.phase;
+    if (execution.status === "completed") return pick(lang, "已完成", "Completed");
+    if (execution.status === "cancelled") return pick(lang, "已取消", "Cancelled");
+    if (execution.status === "error") return pick(lang, "执行失败", "Failed");
+    const stages = execution.stages ?? [];
+    const completed = stages.filter((stage) => stage.status === "completed").length;
+    const nextPending = stages.find((stage) => stage.status !== "completed");
+    if (nextPending) return `${nextPending.label}（${completed + 1}/${stages.length}）`;
+    return pick(lang, "正在准备上下文", "Preparing context");
+  };
+
+  const buildTaskPreview = async (task: StudioTaskSnapshot) => {
+    const lang = await currentProjectLanguage();
+    const execution = task.execution;
+    const running = isActiveStudioTaskStatus(execution.status) && isTaskLive(execution.id);
+    const bookId = resolveTaskBookId(task);
+    const artifacts: Array<Record<string, unknown>> = [];
+    let bookTitle = taskBookTitleFromRequest(task) ?? null;
+    let chaptersWritten = 0;
+    let chaptersTotal: number | undefined;
+    const generatedAt = Date.now();
+
+    if (bookId) {
+      const bookDir = state.bookDir(bookId);
+      try {
+        const book = await state.loadBookConfig(bookId);
+        bookTitle = book.title ?? bookTitle;
+        chaptersTotal = typeof book.targetChapters === "number" ? book.targetChapters : undefined;
+      } catch {
+        // 建书任务尚未落盘时没有 book.json，属于正常的生成中状态。
+      }
+
+      const world = await readBoundedText(join(bookDir, "story", "story_bible.md"), 6000);
+      if (world) {
+        artifacts.push({
+          kind: "world",
+          title: pick(lang, "世界观设定", "World bible"),
+          state: "saved",
+          content: world.content,
+          chars: world.chars,
+          truncated: world.truncated,
+          updatedAt: generatedAt,
+        });
+      }
+      const outline = (await readBoundedText(join(bookDir, "story", "outline", "story_frame.md"), 8000))
+        ?? (await readBoundedText(join(bookDir, "story", "volume_outline.md"), 8000));
+      if (outline) {
+        artifacts.push({
+          kind: "outline",
+          title: pick(lang, "故事大纲", "Story outline"),
+          state: "saved",
+          content: outline.content,
+          chars: outline.chars,
+          truncated: outline.truncated,
+          updatedAt: generatedAt,
+        });
+      }
+      const rolesDir = join(bookDir, "story", "roles");
+      const roleFiles = await readdir(rolesDir).catch(() => [] as string[]);
+      for (const file of roleFiles.filter((name) => name.endsWith(".md")).slice(0, 8)) {
+        const role = await readBoundedText(join(rolesDir, file), 1800);
+        if (!role) continue;
+        artifacts.push({
+          kind: "characters",
+          title: file.replace(/\.md$/i, "").replace(/[_-]+/g, " "),
+          state: "saved",
+          content: role.content,
+          chars: role.chars,
+          truncated: role.truncated,
+          updatedAt: generatedAt,
+        });
+      }
+
+      const chaptersDir = join(bookDir, "chapters");
+      const files = await readdir(chaptersDir).catch(() => [] as string[]);
+      const chapterFiles = files
+        .map((name) => ({ name, match: name.match(/^(\d+)_.*\.md$/) }))
+        .filter((item): item is { name: string; match: RegExpMatchArray } => Boolean(item.match))
+        .map((item) => ({ name: item.name, number: Number.parseInt(item.match[1]!, 10) }))
+        .filter((item) => Number.isInteger(item.number) && item.number > 0)
+        .sort((a, b) => a.number - b.number);
+      chaptersWritten = chapterFiles.length;
+      for (const chapterFile of chapterFiles.slice(-2)) {
+        const body = await readBoundedText(join(chaptersDir, chapterFile.name), 9000);
+        if (!body) continue;
+        const heading = body.content.match(/^#\s+(.+)$/m)?.[1]?.trim();
+        artifacts.push({
+          kind: "chapter",
+          title: heading || pick(lang, `第 ${chapterFile.number} 章`, `Chapter ${chapterFile.number}`),
+          chapterNumber: chapterFile.number,
+          state: "saved",
+          content: body.content,
+          chars: body.chars,
+          truncated: body.truncated,
+          updatedAt: generatedAt,
+        });
+      }
+    }
+
+    // 生成中的候选状态：只展示真实进度（来自 llm:progress / 本地 Agent 事件），
+    // 不伪造百分比；已落盘章节仍单独显示为“已保存”。
+    if (running) {
+      artifacts.unshift({
+        kind: "other",
+        title: execution.phase ?? pick(lang, "正在生成候选稿", "Generating candidate"),
+        state: "generating",
+        chars: execution.progress?.totalChars ?? 0,
+        updatedAt: execution.progress?.updatedAt ?? execution.startedAt,
+      });
+    }
+
+    return {
+      taskId: execution.id,
+      sessionId: task.sessionId,
+      bookId,
+      bookTitle,
+      requestedIntent: task.requestedIntent,
+      status: execution.status,
+      phase: deriveTaskPhase(task, lang),
+      running,
+      live: isTaskLive(execution.id),
+      stages: execution.stages ?? [],
+      progress: execution.progress ?? null,
+      checkpoint: execution.checkpoint ?? null,
+      saveStatus: execution.saveStatus ?? (running ? "saving" : execution.status === "completed" ? "saved" : "pending"),
+      chaptersWritten,
+      ...(chaptersTotal ? { chaptersTotal } : {}),
+      artifacts,
+      updatedAt: task.updatedAt,
+      generatedAt,
+    };
+  };
+
+  app.get("/api/v1/tasks", async (c) => {
+    try {
+      const { snapshots, errors } = await listStudioTaskSnapshots(root);
+      const lang = await currentProjectLanguage();
+      const reconciled = await Promise.all(snapshots.slice(0, 80).map((snapshot) => reconcileTaskSnapshot(snapshot)));
+      const summaries = await bookSummaryCache.listBooks().catch(() => ({ books: [] as ReadonlyArray<{ id: string; title: string }> }));
+      const titles = new Map(summaries.books.map((book) => [book.id, book.title]));
+      const tasks = reconciled.map((task) => {
+        const bookId = resolveTaskBookId(task);
+        const bookTitle = taskBookTitleFromRequest(task) ?? (bookId ? titles.get(bookId) : undefined);
+        return {
+          ...task,
+          ...(bookId ? { bookId } : {}),
+          ...(bookTitle ? { bookTitle } : {}),
+          phase: deriveTaskPhase(task, lang),
+          live: isTaskLive(task.execution.id),
+        };
+      });
+      return c.json({
+        tasks,
+        ...(errors.length > 0 ? { errors } : {}),
+        serverTime: Date.now(),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_LIST_FAILED", message: `读取任务列表失败：${message}` } }, 500);
+    }
+  });
+
+  app.get("/api/v1/tasks/:id", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const found = await findStudioTaskSnapshot(root, id);
+      if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
+      const task = await reconcileTaskSnapshot(found);
+      const lang = await currentProjectLanguage();
+      return c.json({ task: { ...task, phase: deriveTaskPhase(task, lang), live: isTaskLive(task.execution.id) } });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_READ_FAILED", message: `读取任务失败：${message}` } }, 500);
+    }
+  });
+
+  app.get("/api/v1/tasks/:id/preview", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const found = await findStudioTaskSnapshot(root, id);
+      if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
+      const task = await reconcileTaskSnapshot(found);
+      return c.json(await buildTaskPreview(task));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_PREVIEW_FAILED", message: `读取实时产物失败：${message}` } }, 500);
+    }
+  });
+
+  app.post("/api/v1/tasks/:id/stop", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const found = await findStudioTaskSnapshot(root, id);
+      if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
+      const task = await reconcileTaskSnapshot(found);
+      const controller = activeConfirmedTasks.get(task.execution.id) ?? activeOperationTasks.get(task.execution.id);
+      let abortedSession = false;
+      if (controller) controller.abort();
+      if (!task.sessionId.startsWith("op:")) abortedSession = abortAgentSession(root, task.sessionId);
+      const bookId = resolveTaskBookId(task);
+      recordLog({
+        level: "info",
+        module: "task",
+        source: "task",
+        taskId: task.execution.id,
+        sessionId: task.sessionId,
+        ...(bookId ? { bookId } : {}),
+        message: controller ? "已请求停止任务。" : "任务当前未在本进程运行，未执行停止。",
+      });
+      if (!controller) {
+        return c.json({ ok: false, stopped: false, abortedSession, message: "任务当前未在运行，可能已经结束。" }, 409);
+      }
+      return c.json({ ok: true, stopped: true, abortedSession });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_STOP_FAILED", message: `停止任务失败：${message}` } }, 500);
+    }
+  });
+
+  app.post("/api/v1/tasks/:id/retry", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const found = await findStudioTaskSnapshot(root, id);
+      if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或快照已损坏。" } }, 404);
+      const task = await reconcileTaskSnapshot(found);
+      if (isActiveStudioTaskStatus(task.execution.status) && isTaskLive(task.execution.id)) {
+        return c.json({ error: { code: "TASK_ALREADY_RUNNING", message: "任务仍在运行，请先停止后再重试。" } }, 409);
+      }
+      const request = task.execution.request;
+      const bookId = resolveTaskBookId(task);
+      const tool = task.execution.tool;
+
+      // 书级操作（写下一章/草稿/修订/重写）按原参数重放对应接口。
+      if (tool === "write_next" || tool === "draft" || tool === "revise" || tool === "rewrite") {
+        if (!bookId) return c.json({ error: { code: "TASK_NOT_RETRYABLE", message: "缺少作品 ID，无法重试该任务。" } }, 409);
+        const payload = (request?.actionPayload ?? {}) as Record<string, unknown>;
+        let target = "";
+        let body: Record<string, unknown> = {};
+        if (tool === "write_next") {
+          target = `/api/v1/books/${encodeURIComponent(bookId)}/write-next`;
+          body = { ...(payload.writeNext as Record<string, unknown> | undefined) };
+        } else if (tool === "draft") {
+          target = `/api/v1/books/${encodeURIComponent(bookId)}/draft`;
+          body = { ...(payload.draft as Record<string, unknown> | undefined) };
+        } else {
+          const chapter = Number((payload as { chapterNumber?: unknown }).chapterNumber ?? task.execution.args?.chapter);
+          if (!Number.isInteger(chapter) || chapter < 1) {
+            return c.json({ error: { code: "TASK_NOT_RETRYABLE", message: "缺少章节编号，无法重试该任务。" } }, 409);
+          }
+          target = `/api/v1/books/${encodeURIComponent(bookId)}/${tool}/${chapter}`;
+          body = { ...((payload[tool] as Record<string, unknown> | undefined) ?? {}) };
+        }
+        const replay = Promise.resolve(app.request(`http://localhost${target}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }));
+        void replay.then(async (response) => {
+          if (!response.ok) {
+            const text = await response.text().catch(() => "");
+            recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, bookId, code: "TASK_RETRY_REJECTED", message: `重试请求被拒绝（${response.status}）：${text.slice(0, 200)}` });
+          }
+        }).catch((error: unknown) => {
+          recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, bookId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${error instanceof Error ? error.message : String(error)}` });
+        });
+        recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, bookId, phase: "重试", message: `从检查点重新执行 ${tool}。` });
+        return c.json({ accepted: true, mode: "operation", bookId }, 202);
+      }
+
+      // 对话确认式生产任务：使用原会话与原参数重新调用 /agent。
+      if (!request?.instruction || !request.requestedIntent || task.sessionId.startsWith("op:")) {
+        return c.json({ error: { code: "TASK_NOT_RETRYABLE", message: "该任务缺少可重放的请求参数，无法自动重试；请返回对话重新发起。" } }, 409);
+      }
+      if (reservedProductionSessions.has(task.sessionId)) {
+        return c.json({ error: { code: "TASK_ALREADY_RUNNING", message: "该会话已有生产任务在运行，请等待完成或先停止。" } }, 409);
+      }
+      const payload = {
+        instruction: request.instruction,
+        activeBookId: request.bookId,
+        sessionId: task.sessionId,
+        sessionKind: request.sessionKind,
+        actionSource: request.actionSource ?? "button",
+        requestedIntent: request.requestedIntent,
+        actionPayload: request.actionPayload,
+        requestedSkills: request.requestedSkills,
+        disabledSkills: request.disabledSkills,
+        clientRequestId: randomUUID(),
+      };
+      const replay = Promise.resolve(app.request("http://localhost/api/v1/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }));
+      void replay.then(async (response) => {
+        if (!response.ok) {
+          const text = await response.text().catch(() => "");
+          recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, code: "TASK_RETRY_REJECTED", message: `重试请求被拒绝（${response.status}）：${text.slice(0, 200)}` });
+          broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, error: text.slice(0, 300) });
+        }
+      }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${message}` });
+        broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, error: message });
+      });
+      recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, phase: "重试", message: "从检查点重新执行创作任务。" });
+      return c.json({ accepted: true, mode: "agent", sessionId: task.sessionId }, 202);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_RETRY_FAILED", message: `重试任务失败：${message}` } }, 500);
+    }
+  });
+
+  // 书级异步操作（写下一章 / 草稿 / 修订 / 重写）跟踪为同一套任务快照，
+  // 让“创作现场”可以查看进度、停止、重试并从检查点恢复。
+  const runTrackedOperation = async (spec: {
+    readonly id: string;
+    readonly sessionId: string;
+    readonly tool: string;
+    readonly agent?: string;
+    readonly label: string;
+    readonly requestedIntent: RequestedIntent;
+    readonly bookId: string;
+    readonly bookTitle?: string;
+    readonly instruction?: string;
+    readonly actionPayload?: unknown;
+    readonly args?: Record<string, unknown>;
+    readonly stages?: ReadonlyArray<{ label: string; status: "pending" | "completed" }>;
+    readonly model?: string;
+    readonly service?: string;
+    readonly onProgressSink?: (sink: (progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) => void;
+    readonly run: (signal: AbortSignal) => Promise<string | { readonly text?: string; readonly checkpointLabel?: string }>;
+  }): Promise<{ readonly status: "completed" | "error" | "cancelled"; readonly resultText?: string; readonly error?: string }> => {
+    const controller = new AbortController();
+    activeOperationTasks.set(spec.id, controller);
+    const exec: CollectedToolExec = {
+      id: spec.id,
+      tool: spec.tool,
+      ...(spec.agent ? { agent: spec.agent } : {}),
+      label: spec.label,
+      status: "running",
+      ...(spec.args ? { args: spec.args } : {}),
+      ...(spec.stages ? { stages: spec.stages.map((stage) => ({ ...stage })) } : {}),
+      startedAt: Date.now(),
+      logs: [],
+      request: {
+        sessionId: spec.sessionId,
+        bookId: spec.bookId,
+        actionSource: "quick-action",
+        requestedIntent: spec.requestedIntent,
+        ...(spec.actionPayload ? { actionPayload: spec.actionPayload } : {}),
+        ...(spec.instruction ? { instruction: spec.instruction.slice(0, 12000) } : {}),
+      },
+      ...(spec.model ? { model: spec.model } : {}),
+      ...(spec.service ? { service: spec.service } : {}),
+      saveStatus: "saving",
+    };
+    let lastPersistAt = 0;
+    let progressPersistTimer: ReturnType<typeof setTimeout> | null = null;
+    const snapshotFor = (): StudioTaskSnapshot => ({
+      version: 1,
+      sessionId: spec.sessionId,
+      requestedIntent: spec.requestedIntent,
+      bookId: spec.bookId,
+      ...(spec.bookTitle ? { bookTitle: spec.bookTitle } : {}),
+      updatedAt: Date.now(),
+      execution: {
+        ...exec,
+        ...(exec.stages ? { stages: exec.stages.map((stage) => ({ ...stage })) } : {}),
+        ...(exec.logs ? { logs: [...exec.logs] } : {}),
+      },
+    });
+    const persist = async (force = false): Promise<void> => {
+      const snapshot = snapshotFor();
+      await saveStudioTaskSnapshot(root, snapshot);
+      broadcastTaskUpdate(snapshot, force);
+    };
+    spec.onProgressSink?.((progress) => {
+      exec.progress = {
+        totalChars: progress.totalChars ?? 0,
+        elapsedMs: progress.elapsedMs ?? 0,
+        updatedAt: Date.now(),
+      };
+      if (progress.status === "streaming") exec.phase = "正在生成正文";
+      else if (progress.status === "thinking") exec.phase = "等待模型";
+      const now = Date.now();
+      if (now - lastPersistAt > 900 && !progressPersistTimer) {
+        lastPersistAt = now;
+        progressPersistTimer = setTimeout(() => {
+          progressPersistTimer = null;
+          void persist().catch(() => undefined);
+        }, 50);
+      }
+    });
+    await persist(true);
+    recordLog({
+      level: "info",
+      module: "task",
+      source: "task",
+      taskId: spec.id,
+      sessionId: spec.sessionId,
+      bookId: spec.bookId,
+      phase: "开始",
+      message: `${spec.label}已开始。`,
+    });
+    try {
+      const output = await spec.run(controller.signal);
+      const text = typeof output === "string" ? output : output.text ?? "";
+      exec.status = "completed";
+      exec.completedAt = Date.now();
+      exec.result = text || "已完成。";
+      exec.saveStatus = "saved";
+      exec.phase = "已完成";
+      exec.stages = exec.stages?.map((stage) => ({ ...stage, status: "completed" as const }));
+      exec.checkpoint = {
+        at: Date.now(),
+        label: (typeof output === "object" && output.checkpointLabel) || "已写入磁盘",
+        bookId: spec.bookId,
+      };
+      await persist(true);
+      recordLog({
+        level: "info",
+        module: "task",
+        source: "task",
+        taskId: spec.id,
+        sessionId: spec.sessionId,
+        bookId: spec.bookId,
+        phase: "完成",
+        durationMs: exec.completedAt - exec.startedAt,
+        message: `${spec.label}已完成。`,
+      });
+      return { status: "completed", resultText: exec.result };
+    } catch (error) {
+      const cancelled = controller.signal.aborted;
+      exec.status = cancelled ? "cancelled" : "error";
+      exec.completedAt = Date.now();
+      exec.error = cancelled
+        ? "任务已停止，已经写入的章节与状态文件保留在作品中，可从检查点重新执行。"
+        : (error instanceof Error ? error.message : String(error));
+      exec.phase = cancelled ? "已取消" : "执行失败";
+      if (!cancelled) exec.saveStatus = "failed";
+      await persist(true).catch(() => undefined);
+      recordLog({
+        level: cancelled ? "info" : "error",
+        module: "task",
+        source: "task",
+        taskId: spec.id,
+        sessionId: spec.sessionId,
+        bookId: spec.bookId,
+        phase: cancelled ? "取消" : "失败",
+        durationMs: exec.completedAt - exec.startedAt,
+        ...(cancelled ? {} : { code: "OPERATION_FAILED" }),
+        message: `${spec.label}${cancelled ? "已停止" : "失败"}：${exec.error}`,
+      });
+      return { status: exec.status, error: exec.error };
+    } finally {
+      if (progressPersistTimer) clearTimeout(progressPersistTimer);
+      activeOperationTasks.delete(spec.id);
+    }
+  };
 
   // 桌面版章节编辑草稿（自动保存 / 恢复 / 丢弃）。作品正文仍以章节文件为准。
   app.all("/api/v1/desktop/drafts/:id/:num", async (c) => {
@@ -3029,9 +3772,18 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   });
 
   app.get("/api/v1/books", async (c) => {
-    const bookIds = await state.listBooks();
-    const books = await Promise.all(bookIds.map((id) => loadStudioBookListSummary(state, id)));
-    return c.json({ books });
+    const force = c.req.query("refresh") === "1" || c.req.query("force") === "1";
+    try {
+      const result = await bookSummaryCache.listBooks({ force });
+      return c.json({
+        books: result.books,
+        ...(result.errors.length > 0 ? { errors: result.errors } : {}),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      recordLog({ level: "error", module: "books", source: "book", message: `读取书架失败：${message}`, code: "SHELF_READ_FAILED" });
+      return c.json({ error: { code: "SHELF_READ_FAILED", message: `读取书架失败：${message}` } }, 500);
+    }
   });
 
   app.get("/api/v1/books/:id", async (c) => {
@@ -3358,6 +4110,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const num = parseInt(c.req.param("num"), 10);
     const { content } = await c.req.json<{ content: string }>();
 
+    const started = Date.now();
     const releaseLock = await state.acquireBookLock(id);
     try {
       const result = await executeEditTransaction(
@@ -3374,8 +4127,28 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           versionSource: "manual",
         },
       );
+      bookSummaryCache.invalidate(id);
+      recordLog({
+        level: "info",
+        module: "chapter",
+        source: "book",
+        bookId: id,
+        phase: "保存",
+        durationMs: Date.now() - started,
+        message: `第 ${num} 章已保存（${typeof content === "string" ? content.length : 0} 字符）`,
+      });
       return c.json({ ok: true, chapterNumber: num, result });
     } catch (e) {
+      recordLog({
+        level: "error",
+        module: "chapter",
+        source: "book",
+        bookId: id,
+        phase: "保存",
+        durationMs: Date.now() - started,
+        code: "CHAPTER_SAVE_FAILED",
+        message: `第 ${num} 章保存失败：${e instanceof Error ? e.message : String(e)}`,
+      });
       return c.json({ error: String(e) }, 500);
     } finally {
       await releaseLock();
@@ -3529,19 +4302,58 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const body = await c.req.json<{ wordCount?: number }>().catch(() => ({ wordCount: undefined }));
 
     broadcast("write:start", { bookId: id });
-
-    // Fire and forget — progress/completion/errors pushed via SSE
-    const pipeline = new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: id }));
-    pipeline.writeNextChapter(id, body.wordCount).then(
-      (result) => {
+    const lang = await currentProjectLanguage();
+    let bookTitle: string | undefined;
+    let model: string | undefined;
+    let service: string | undefined;
+    try { bookTitle = (await state.loadBookConfig(id)).title; } catch { /* pipeline 会报告配置缺失 */ }
+    try {
+      const cfg = await loadCurrentProjectConfig();
+      model = cfg.llm.model;
+      service = (cfg.llm as unknown as { service?: string }).service ?? cfg.llm.provider;
+    } catch { /* 使用默认元数据 */ }
+    const taskId = `write-${id}-${randomUUID().slice(0, 8)}`;
+    const opSessionId = `op:${taskId}`;
+    let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: id,
+      sessionIdForSSE: opSessionId,
+      executionIdForSSE: taskId,
+      onStreamProgressExtra: (progress) => progressSink?.(progress),
+    }));
+    const stages = (pipelineStages("writer", lang) ?? []).map((label) => ({ label, status: "pending" as const }));
+        void runTrackedOperation({
+      id: taskId,
+      sessionId: opSessionId,
+      tool: "write_next",
+      agent: "writer",
+      label: "写下一章",
+      requestedIntent: "write_next",
+      bookId: id,
+      ...(bookTitle ? { bookTitle } : {}),
+      instruction: `写下一章${body.wordCount ? `（约 ${body.wordCount} 字）` : ""}`,
+      actionPayload: { writeNext: { chapterCount: 1, ...(body.wordCount ? { wordCount: body.wordCount } : {}) } },
+      args: { agent: "writer", bookId: id, chapterCount: 1 },
+      stages,
+      ...(model ? { model } : {}),
+      ...(service ? { service } : {}),
+      onProgressSink: (sink) => { progressSink = sink; },
+      run: async (signal) => {
+        const result = await pipeline.runWithAgentContext({ signal }, () => pipeline.writeNextChapter(id, body.wordCount));
         broadcast("write:complete", { bookId: id, chapterNumber: result.chapterNumber, status: result.status, title: result.title, wordCount: result.wordCount });
+        return {
+          text: `第 ${result.chapterNumber} 章已写入（${result.wordCount} 字）`,
+          checkpointLabel: `第 ${result.chapterNumber} 章已写入磁盘`,
+        };
       },
-      (e) => {
-        broadcast("write:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
-      },
-    );
+    }).then((outcome) => {
+      if (outcome.status === "error") broadcast("write:error", { bookId: id, error: outcome.error ?? "写下一章失败" });
+      if (outcome.status === "cancelled") broadcast("write:error", { bookId: id, error: outcome.error ?? "已停止", cancelled: true });
+  }).catch((e) => {
+      broadcast("write:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
+    }).catch(ignoreRejection);
 
-    return c.json({ status: "writing", bookId: id });
+    return c.json({ status: "writing", bookId: id, taskId });
   });
 
   app.post("/api/v1/books/:id/draft", async (c) => {
@@ -3549,18 +4361,54 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const body = await c.req.json<{ wordCount?: number; context?: string }>().catch(() => ({ wordCount: undefined, context: undefined }));
 
     broadcast("draft:start", { bookId: id });
-
-    const pipeline = new PipelineRunner(await buildPipelineConfig());
-    pipeline.writeDraft(id, body.context, body.wordCount).then(
-      (result) => {
+    let bookTitle: string | undefined;
+    let model: string | undefined;
+    let service: string | undefined;
+    try { bookTitle = (await state.loadBookConfig(id)).title; } catch { /* pipeline 会报告配置缺失 */ }
+    try {
+      const cfg = await loadCurrentProjectConfig();
+      model = cfg.llm.model;
+      service = (cfg.llm as unknown as { service?: string }).service ?? cfg.llm.provider;
+    } catch { /* 使用默认元数据 */ }
+    const taskId = `draft-${id}-${randomUUID().slice(0, 8)}`;
+    const opSessionId = `op:${taskId}`;
+    let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
+    const pipeline = new PipelineRunner(await buildPipelineConfig({
+      bookIdForSettings: id,
+      sessionIdForSSE: opSessionId,
+      executionIdForSSE: taskId,
+      onStreamProgressExtra: (progress) => progressSink?.(progress),
+    }));
+    const stages = (pipelineStages("writer", await currentProjectLanguage()) ?? []).map((label) => ({ label, status: "pending" as const }));
+    void runTrackedOperation({
+      id: taskId,
+      sessionId: opSessionId,
+      tool: "draft",
+      agent: "writer",
+      label: "生成草稿",
+      requestedIntent: "write_next",
+      bookId: id,
+      ...(bookTitle ? { bookTitle } : {}),
+      instruction: "生成下一章草稿",
+      actionPayload: { draft: { ...(body.wordCount ? { wordCount: body.wordCount } : {}), ...(body.context ? { context: body.context } : {}) } },
+      args: { bookId: id },
+      stages,
+      ...(model ? { model } : {}),
+      ...(service ? { service } : {}),
+      onProgressSink: (sink) => { progressSink = sink; },
+      run: async (signal) => {
+        const result = await pipeline.runWithAgentContext({ signal }, () => pipeline.writeDraft(id, body.context, body.wordCount));
         broadcast("draft:complete", { bookId: id, chapterNumber: result.chapterNumber, title: result.title, wordCount: result.wordCount });
+        return { text: `草稿第 ${result.chapterNumber} 章已生成（${result.wordCount} 字）`, checkpointLabel: `草稿第 ${result.chapterNumber} 章已写入` };
       },
-      (e) => {
-        broadcast("draft:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
-      },
-    );
+    }).then((outcome) => {
+      if (outcome.status === "error") broadcast("draft:error", { bookId: id, error: outcome.error ?? "生成草稿失败" });
+      if (outcome.status === "cancelled") broadcast("draft:error", { bookId: id, error: outcome.error ?? "已停止", cancelled: true });
+  }).catch((e) => {
+      broadcast("draft:error", { bookId: id, error: e instanceof Error ? e.message : String(e) });
+    }).catch(ignoreRejection);
 
-    return c.json({ status: "drafting", bookId: id });
+    return c.json({ status: "drafting", bookId: id, taskId });
   });
 
   app.get("/api/v1/books/:id/eval", async (c) => {
@@ -3649,12 +4497,69 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const num = parseInt(c.req.param("num"), 10);
 
     try {
+      const releaseLock = await state.acquireBookLock(id);
+      try {
       const index = await state.loadChapterIndex(id);
+      if (!index.some((ch) => ch.number === num)) {
+        return c.json({ error: `Chapter ${num} not found` }, 404);
+      }
       const updated = index.map((ch) =>
         ch.number === num ? { ...ch, status: "approved" as const } : ch,
       );
       await state.saveChapterIndex(id, updated);
+      bookSummaryCache.invalidate(id);
       return c.json({ ok: true, chapterNumber: num, status: "approved" });
+      } finally {
+        await releaseLock();
+      }
+    } catch (e) {
+      return c.json({ error: String(e) }, 500);
+    }
+  });
+
+  // 批量通过章节：一次加锁、一次读写章节索引，避免 N 次请求与 N 轮刷新。
+  app.post("/api/v1/books/:id/chapters/approve", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json<{ numbers?: unknown }>().catch(() => ({} as { numbers?: unknown }));
+    const requested = Array.isArray(body.numbers)
+      ? body.numbers.map((value) => Number(value)).filter((value) => Number.isInteger(value) && value > 0)
+      : null;
+    try {
+      const releaseLock = await state.acquireBookLock(id);
+      try {
+        const index = await state.loadChapterIndex(id);
+        const existing = new Map(index.map((ch) => [ch.number, ch]));
+        const targets = requested ?? index.filter((ch) => ch.status === "ready-for-review").map((ch) => ch.number);
+        const approved: number[] = [];
+        const failed: Array<{ readonly number: number; readonly error: string }> = [];
+        const targetSet = new Set<number>();
+        for (const number of targets) {
+          if (!existing.has(number)) {
+            failed.push({ number, error: `Chapter ${number} not found` });
+            continue;
+          }
+          targetSet.add(number);
+          approved.push(number);
+        }
+        if (targetSet.size > 0) {
+          const updated = index.map((ch) =>
+            targetSet.has(ch.number) ? { ...ch, status: "approved" as const } : ch,
+          );
+          await state.saveChapterIndex(id, updated);
+          bookSummaryCache.invalidate(id);
+        }
+        recordLog({
+          level: "info",
+          module: "chapter",
+          source: "book",
+          bookId: id,
+          phase: "批量审核",
+          message: `批量通过 ${approved.length} 章${failed.length > 0 ? `，${failed.length} 章失败` : ""}`,
+        });
+        return c.json({ ok: failed.length === 0, approved, failed });
+      } finally {
+        await releaseLock();
+      }
     } catch (e) {
       return c.json({ error: String(e) }, 500);
     }
@@ -4591,16 +5496,36 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Logs ---
 
   app.get("/api/v1/logs", async (c) => {
-    const logPath = join(root, "inkos.log");
     try {
-      const content = await readFile(logPath, "utf-8");
-      const lines = content.trim().split("\n").slice(-100);
-      const entries = lines.map((line) => {
-        try { return JSON.parse(line); } catch { return { message: line }; }
+      await logStoreReady;
+      const query = parseLogQuery(new URL(c.req.url).searchParams);
+      const result = logStore.query(query);
+      return c.json({
+        entries: result.entries,
+        total: result.total,
+        nextSeq: result.nextSeq,
+        truncated: result.truncated,
+        persisted: result.persisted,
+        stats: {
+          ring: logStore.stats().entries,
+          writeErrors: logStore.stats().writeErrors,
+        },
       });
-      return c.json({ entries });
-    } catch {
-      return c.json({ entries: [] });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      // 读取失败必须显式返回错误，不能用空列表掩盖。
+      return c.json({ error: { code: "LOG_READ_FAILED", message: `读取日志失败：${message}` } }, 500);
+    }
+  });
+
+  app.delete("/api/v1/logs", async (c) => {
+    try {
+      await logStoreReady.catch(() => undefined);
+      await logStore.clear();
+      return c.json({ ok: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "LOG_CLEAR_FAILED", message: `清空日志失败：${message}` } }, 500);
     }
   });
 
@@ -4885,6 +5810,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       playMode: reqPlayMode,
       model: reqModel,
       service: reqService,
+      reasoningEffort: reqReasoningEffort,
     } = await c.req.json<{
       instruction: string;
       activeBookId?: string;
@@ -4900,6 +5826,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       playMode?: string;
       model?: string;
       service?: string;
+      reasoningEffort?: string;
     }>();
     const sessionId = reqSessionId;
     if (!instruction?.trim()) {
@@ -4926,6 +5853,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const playMode = normalizeStudioPlayMode(reqPlayMode);
 
     broadcast("agent:start", { instruction, activeBookId, sessionId, actionSource, requestedIntent, requestedSkills, attachments: attachments.length });
+    broadcast("agent:phase", { sessionId, phase: "received", label: "已接收请求", at: Date.now() });
 
     try {
       // Load config + create LLM client (pipeline created after model resolution)
@@ -5111,6 +6039,52 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 由此带上任务 id。同会话并行聊天轮的 pipeline 是另一次请求单独构建的、
       // 不带这个 id，前端才能把任务日志与聊天轮工具日志分开归属。
       const confirmedTaskId = confirmedIntent ? `direct-${confirmedIntent}-${randomUUID()}` : undefined;
+      const taskBookTitle = confirmedIntent === "create_book" && typeof actionPayload?.createBook?.title === "string"
+        ? actionPayload.createBook.title.trim()
+        : undefined;
+      const taskBookIdHint = (confirmedIntent === "create_book" && taskBookTitle
+        ? deriveBookIdFromTitle(taskBookTitle) || undefined
+        : agentBookId ?? undefined);
+      let liveTaskExec: CollectedToolExec | null = null;
+      let liveTaskPersistAt = 0;
+      if (confirmedIntent && confirmedTaskId) {
+        // 任务快照记录可重放的请求信息（供“从检查点重新执行/重试”）与模型元数据。
+        const initialMeta: Partial<StudioTaskExecution> = {
+          request: {
+            sessionId: bookSession.sessionId,
+            ...(agentBookId ?? taskBookIdHint ? { bookId: (agentBookId ?? taskBookIdHint)! } : {}),
+            sessionKind,
+            actionSource,
+            requestedIntent: confirmedIntent,
+            ...(actionPayload ? { actionPayload } : {}),
+            ...(requestedSkills ? { requestedSkills } : {}),
+            ...(disabledSkills ? { disabledSkills } : {}),
+            language: surfaceLanguage,
+            instruction: instruction.slice(0, 12000),
+          },
+          model: reqModel ?? config.llm.model,
+          service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
+          ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
+          saveStatus: "pending",
+        };
+        taskMetaBySession.set(bookSession.sessionId, initialMeta);
+      }
+      const buildAgentMeta = (extra?: {
+        readonly stopReason?: string;
+        readonly truncated?: boolean;
+        readonly usage?: { readonly promptTokens?: number; readonly completionTokens?: number; readonly totalTokens?: number; readonly source?: string };
+        readonly reasoning?: { readonly requested?: string; readonly supported: boolean; readonly applied?: string; readonly options?: ReadonlyArray<string>; readonly error?: string };
+        readonly timing?: unknown;
+      }) => ({
+        model: reqModel ?? config.llm.model,
+        service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
+        ...(reqReasoningEffort ? { requestedReasoningEffort: reqReasoningEffort } : {}),
+        ...(extra?.stopReason ? { stopReason: extra.stopReason } : {}),
+        ...(extra?.truncated ? { truncated: true } : {}),
+        ...(extra?.usage ? { usage: extra.usage } : {}),
+        ...(extra?.reasoning ? { reasoning: extra.reasoning } : {}),
+        ...(extra?.timing ? { timing: extra.timing } : {}),
+      });
 
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         client: pipelineClient,
@@ -5119,6 +6093,26 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         sessionIdForSSE: bookSession.sessionId,
         bookIdForSettings: activeBookId ?? undefined,
         ...(confirmedTaskId ? { executionIdForSSE: confirmedTaskId } : {}),
+        ...(confirmedTaskId ? {
+          onStreamProgressExtra: (progress: { readonly status?: string; readonly elapsedMs?: number; readonly totalChars?: number }) => {
+            if (!liveTaskExec || !confirmedIntent) return;
+            liveTaskExec.progress = {
+              totalChars: progress.totalChars ?? 0,
+              elapsedMs: progress.elapsedMs ?? 0,
+              updatedAt: Date.now(),
+            };
+            if (progress.status === "streaming") liveTaskExec.phase = "正在生成正文";
+            else if (progress.status === "thinking") liveTaskExec.phase = "等待模型";
+            const now = Date.now();
+            if (now - liveTaskPersistAt > 900) {
+              liveTaskPersistAt = now;
+              void persistConfirmedTask(bookSession.sessionId, confirmedIntent, liveTaskExec, sourceRequestId, {
+                ...(taskBookIdHint ? { bookId: taskBookIdHint } : {}),
+                ...(taskBookTitle ? { bookTitle: taskBookTitle } : {}),
+              }).catch(() => undefined);
+            }
+          },
+        } : {}),
       }));
 
       if (confirmedIntent && confirmedTaskId) {
@@ -5180,7 +6174,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             timestamp: Date.now(),
           }], instruction, { sessionKind });
 
-          const exec = await executeConfirmedProductionAction({
+          const exec = await localAgentPhaseContext.run({ sessionId: streamSessionId, taskId, bookId: agentBookId ?? taskBookIdHint }, () => executeConfirmedProductionAction({
             pipeline,
             root,
             sessionId: bookSession.sessionId,
@@ -5195,14 +6189,21 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             taskId,
             sourceRequestId,
             signal: taskController.signal,
-            onTaskChange: (taskExec) => persistConfirmedTask(
-              bookSession.sessionId,
-              confirmedIntent,
-              taskExec,
-              sourceRequestId,
-            ),
+            onTaskChange: (taskExec) => {
+              liveTaskExec = taskExec;
+              return persistConfirmedTask(
+                bookSession.sessionId,
+                confirmedIntent,
+                taskExec,
+                sourceRequestId,
+                {
+                  ...(taskBookIdHint ? { bookId: taskBookIdHint } : {}),
+                  ...(taskBookTitle ? { bookTitle: taskBookTitle } : {}),
+                },
+              );
+            },
             ...(playMode ? { playMode } : {}),
-          });
+          }));
 
           let createdBookId: string | null = null;
           if (exec.status === "completed") {
@@ -5231,6 +6232,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
                 sessionId: bookSession.sessionId,
                 ...(book ? { book } : {}),
               });
+              await persistConfirmedTask(bookSession.sessionId, confirmedIntent, {
+                ...exec,
+                checkpoint: { at: Date.now(), label: "书籍已创建并写入磁盘", bookId: createdBookId },
+                saveStatus: "saved",
+              }, sourceRequestId, { bookId: createdBookId, bookTitle: book?.title ?? taskBookTitle }).catch(() => undefined);
             }
           }
 
@@ -5250,6 +6256,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           return c.json({
             response: responseForUser,
             details: { toolExecutions: [exec] },
+            meta: buildAgentMeta({
+              ...(exec.truncated ? { truncated: true } : {}),
+              ...(exec.usage ? { usage: exec.usage } : {}),
+            }),
             session: {
               sessionId: bookSession.sessionId,
               sessionKind,
@@ -5258,6 +6268,36 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
+          if (taskController.signal.aborted) {
+            // 用户停止：保留已写成果，不把中断记成“失败”，也不写入失败助手消息。
+            const cancelledExec = error instanceof ConfirmedActionExecutionError
+              ? error.exec
+              : liveTaskExec;
+            if (cancelledExec) {
+              await persistConfirmedTask(bookSession.sessionId, confirmedIntent, {
+                ...cancelledExec,
+                status: "cancelled",
+                error: pick(surfaceLanguage, "任务已停止。已经写入的章节与状态文件会保留，可从检查点重新执行。", "Task stopped. Chapters and state files already written are kept; you can resume from the checkpoint."),
+                completedAt: cancelledExec.completedAt ?? Date.now(),
+              }, sourceRequestId, {
+                ...(pendingBookId ?? taskBookIdHint ? { bookId: (pendingBookId ?? taskBookIdHint)! } : {}),
+                ...(taskBookTitle ? { bookTitle: taskBookTitle } : {}),
+              }).catch(() => undefined);
+            }
+            await refreshBookSessionFromTranscript().catch(() => undefined);
+            broadcast("agent:aborted", { instruction, activeBookId: agentBookId, sessionId: bookSession.sessionId, sessionKind: "all" });
+            return c.json({
+              response: pick(surfaceLanguage, "任务已停止。已经写入的章节与状态文件会保留。", "Task stopped. Chapters and state files already written are kept."),
+              cancelled: true,
+              meta: buildAgentMeta(),
+              details: cancelledExec ? { toolExecutions: [cancelledExec] } : undefined,
+              session: {
+                sessionId: bookSession.sessionId,
+                sessionKind,
+                ...(agentBookId ? { activeBookId: agentBookId } : {}),
+              },
+            }, 409);
+          }
           const failure = formatAgentActionFailure(message, surfaceLanguage);
           if (pendingBookId) {
             bookCreateStatus.set(pendingBookId, { status: "error", error: message });
@@ -5305,7 +6345,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 生产工具（提示词只是软约束）。
       const backgroundTask = await findActiveRunningTask(bookSession.sessionId);
       const collectedToolExecs: CollectedToolExec[] = [];
-      const result = await runAgentSession(
+      broadcast("agent:phase", { sessionId: streamSessionId, phase: "preparing_context", label: "正在准备上下文与工具", at: Date.now() });
+      const result = await localAgentPhaseContext.run({ sessionId: streamSessionId, bookId: agentBookId ?? undefined }, () => runAgentSession(
         {
           model,
           apiKey: agentApiKey,
@@ -5328,6 +6369,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           attachments,
           sessionId: bookSession.sessionId,
           language: surfaceLanguage,
+          ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
           onContextCompression: (event) => {
             broadcast("context:compression", {
               sessionId: streamSessionId,
@@ -5419,7 +6461,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           },
         },
         instruction,
-      );
+      ));
 
       if (result.responseText) {
         const actionExecutionError = validateAgentActionExecution({
@@ -5549,6 +6591,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
       return c.json({
         response: hasSuccessfulToolOwnedResponse(collectedToolExecs) ? "" : result.responseText,
+        meta: buildAgentMeta({
+          stopReason: result.stopReason,
+          truncated: result.truncated,
+          usage: result.usage,
+          reasoning: result.reasoning,
+        }),
         session: {
           sessionId: bookSession.sessionId,
           sessionKind: responseSessionKind,
@@ -5659,17 +6707,47 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const match = files.find((f) => f.startsWith(paddedNum) && f.endsWith(".md"));
       if (!match) return c.json({ error: "Chapter not found" }, 404);
 
+      const normalizedMode = body.mode ?? "spot-fix";
+      const lang = await currentProjectLanguage();
+      const taskId = `revise-${id}-${chapterNum}-${randomUUID().slice(0, 8)}`;
+      const opSessionId = `op:${taskId}`;
+      let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         externalContext: body.brief,
         bookIdForSettings: id,
+        sessionIdForSSE: opSessionId,
+        executionIdForSSE: taskId,
+        onStreamProgressExtra: (progress) => progressSink?.(progress),
       }));
-      const normalizedMode = body.mode ?? "spot-fix";
-      const result = await pipeline.reviseDraft(
-        id,
-        chapterNum,
-        normalizedMode as "polish" | "rewrite" | "rework" | "spot-fix" | "anti-detect",
-      );
-      broadcast("revise:complete", { bookId: id, chapter: chapterNum });
+      let result: Awaited<ReturnType<PipelineRunner["reviseDraft"]>> | undefined;
+      const outcome = await runTrackedOperation({
+        id: taskId,
+        sessionId: opSessionId,
+        tool: "revise",
+        agent: "reviser",
+        label: `修订第 ${chapterNum} 章`,
+        requestedIntent: "edit_artifact",
+        bookId: id,
+        bookTitle: book.title,
+        instruction: `修订第 ${chapterNum} 章（${normalizedMode}）`,
+        actionPayload: { chapterNumber: chapterNum, revise: { mode: normalizedMode, ...(body.brief ? { brief: body.brief } : {}) } },
+        args: { bookId: id, chapter: chapterNum, mode: normalizedMode },
+        stages: (pipelineStages("reviser", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+        onProgressSink: (sink) => { progressSink = sink; },
+        run: async (signal) => {
+          result = await pipeline.runWithAgentContext({ signal }, () => pipeline.reviseDraft(
+            id,
+            chapterNum,
+            normalizedMode as "polish" | "rewrite" | "rework" | "spot-fix" | "anti-detect",
+          ));
+          broadcast("revise:complete", { bookId: id, chapter: chapterNum });
+          return { text: `第 ${chapterNum} 章修订完成`, checkpointLabel: `第 ${chapterNum} 章修订稿已保存` };
+        },
+      });
+      if (outcome.status !== "completed" || !result) {
+        if (outcome.status !== "cancelled") broadcast("revise:error", { bookId: id, error: outcome.error ?? "修订失败" });
+        return c.json({ error: outcome.error ?? "修订未完成", ...(outcome.status === "cancelled" ? { cancelled: true } : {}) }, outcome.status === "cancelled" ? 409 : 500);
+      }
       return c.json(result);
     } catch (e) {
       broadcast("revise:error", { bookId: id, error: String(e) });
@@ -6051,18 +7129,49 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       if (Object.prototype.hasOwnProperty.call(body, "brief")) {
         await saveChapterUserBrief(state.bookDir(id), chapterNum, body.brief ?? "");
       }
+      const book = await state.loadBookConfig(id).catch(() => null);
+      const lang = await currentProjectLanguage();
+      const taskId = `rewrite-${id}-${chapterNum}-${randomUUID().slice(0, 8)}`;
+      const opSessionId = `op:${taskId}`;
+      let progressSink: ((progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) | null = null;
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         externalContext: body.brief,
         revisionGate: "always",
         bookIdForSettings: id,
+        sessionIdForSSE: opSessionId,
+        executionIdForSSE: taskId,
+        onStreamProgressExtra: (progress) => progressSink?.(progress),
       }));
-      const result = await pipeline.reviseDraft(id, chapterNum, "rework");
-      broadcast("rewrite:complete", {
+      let result: Awaited<ReturnType<PipelineRunner["reviseDraft"]>> | undefined;
+      const outcome = await runTrackedOperation({
+        id: taskId,
+        sessionId: opSessionId,
+        tool: "rewrite",
+        agent: "reviser",
+        label: `重写第 ${chapterNum} 章`,
+        requestedIntent: "edit_artifact",
         bookId: id,
-        chapterNumber: result.chapterNumber,
-        wordCount: result.wordCount,
-        status: result.status,
+        ...(book?.title ? { bookTitle: book.title } : {}),
+        instruction: `重写第 ${chapterNum} 章`,
+        actionPayload: { chapterNumber: chapterNum, rewrite: { ...(body.brief ? { brief: body.brief } : {}) } },
+        args: { bookId: id, chapter: chapterNum },
+        stages: (pipelineStages("reviser", lang) ?? []).map((label) => ({ label, status: "pending" as const })),
+        onProgressSink: (sink) => { progressSink = sink; },
+        run: async (signal) => {
+          result = await pipeline.runWithAgentContext({ signal }, () => pipeline.reviseDraft(id, chapterNum, "rework"));
+          broadcast("rewrite:complete", {
+            bookId: id,
+            chapterNumber: result.chapterNumber,
+            wordCount: result.wordCount,
+            status: result.status,
+          });
+          return { text: `第 ${chapterNum} 章重写完成（${result.wordCount} 字）`, checkpointLabel: `第 ${chapterNum} 章重写稿已保存` };
+        },
       });
+      if (outcome.status !== "completed" || !result) {
+        if (outcome.status !== "cancelled") broadcast("rewrite:error", { bookId: id, error: outcome.error ?? "重写失败" });
+        return c.json({ error: outcome.error ?? "重写未完成", ...(outcome.status === "cancelled" ? { cancelled: true } : {}) }, outcome.status === "cancelled" ? 409 : 500);
+      }
       return c.json({ status: "complete", bookId: id, chapter: chapterNum, result });
     } catch (e) {
       broadcast("rewrite:error", { bookId: id, error: String(e) });

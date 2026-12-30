@@ -14,21 +14,53 @@ export const LOCAL_AGENT_BASE_URL = "http://127.0.0.1:9/v1";
 export const LOCAL_AGENT_PI_BASE_URL = "local-agent://current";
 
 export interface LocalAgentUsage {
-  readonly promptTokens: number;
-  readonly completionTokens: number;
-  readonly totalTokens: number;
+  readonly promptTokens?: number;
+  readonly completionTokens?: number;
+  readonly totalTokens?: number;
+  /** kernel = 内核真实回传；estimated = 工作台按文本估算。 */
+  readonly source?: "kernel" | "estimated";
 }
+
+export type LocalAgentStopReason = "end_turn" | "max_tokens" | "cancelled" | "error" | (string & {});
+
+export type LocalAgentEvent =
+  | { readonly type: "text_delta"; readonly text: string }
+  | { readonly type: "thinking_delta"; readonly text: string }
+  | { readonly type: "phase"; readonly phase: string; readonly label?: string }
+  | { readonly type: "tool"; readonly id?: string; readonly name: string; readonly status: string };
 
 export interface LocalAgentRunInput {
   readonly prompt: string;
   readonly model: string;
   readonly signal?: AbortSignal;
   readonly maxTokens?: number;
+  readonly reasoningEffort?: string;
+  readonly sessionKey?: string;
+  readonly onEvent?: (event: LocalAgentEvent) => void;
 }
 
 export interface LocalAgentRunOutput {
   readonly content: string;
   readonly usage?: LocalAgentUsage;
+  readonly stopReason?: LocalAgentStopReason;
+  readonly truncated?: boolean;
+  readonly kernelSessionId?: string;
+  readonly cost?: { readonly amount: number; readonly currency: string };
+  readonly streamed?: boolean;
+  readonly reasoning?: {
+    readonly requested?: string;
+    readonly supported: boolean;
+    readonly applied?: string;
+    readonly options?: ReadonlyArray<string>;
+    readonly error?: string;
+  };
+  readonly timing?: {
+    readonly startedAt: number;
+    readonly firstEventAt: number;
+    readonly firstTextAt: number;
+    readonly completedAt: number;
+    readonly durationMs: number;
+  };
 }
 
 export type LocalAgentRunner = (input: LocalAgentRunInput) => Promise<LocalAgentRunOutput>;
@@ -58,7 +90,7 @@ function estimateTokens(text: string): number {
 export function estimateLocalAgentUsage(prompt: string, content: string): LocalAgentUsage {
   const promptTokens = estimateTokens(prompt);
   const completionTokens = estimateTokens(content);
-  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens };
+  return { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, source: "estimated" };
 }
 
 /** 把 InkOS 的 system/user/assistant 消息拼成一次本机 Agent 提示词。 */

@@ -18,6 +18,7 @@ import {
   estimateLocalAgentUsage,
   getLocalAgentRunner,
   parseLocalAgentToolCall,
+  type LocalAgentEvent,
 } from "../llm/local-agent.js";
 import {
   agentTrajectoryHeaders,
@@ -135,39 +136,104 @@ function localAgentPiStream(
   const stream = createAssistantMessageEventStream();
   void (async () => {
     const runner = getLocalAgentRunner();
+    const zeroUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+    const makeMessage = (content: AssistantMessage["content"], stopReason: AssistantMessage["stopReason"], usage = zeroUsage(), errorMessage?: string): AssistantMessage => ({
+      role: "assistant",
+      content,
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage,
+      stopReason,
+      ...(errorMessage ? { errorMessage } : {}),
+      timestamp: Date.now(),
+    });
     if (!runner) {
       const error = new Error("本机 Agent 内核尚未配置。请打开「模型设置 → 本机 Agent 内核」启用 DSH、OpenCode、Codex 等本机内核。");
-      const message: AssistantMessage = {
-        role: "assistant",
-        content: [],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        stopReason: "error",
-        errorMessage: error.message,
-        timestamp: Date.now(),
-      };
+      const message = makeMessage([], "error", zeroUsage(), error.message);
       stream.push({ type: "error", reason: "error", error: message });
       stream.end(message);
       return;
     }
     const prompt = localAgentContextPrompt(context);
+    const toolNames = (context.tools ?? []).map((tool) => tool.name);
+    const startedAt = Date.now();
+    let started = false;
+    let textStarted = false;
+    let visibleText = "";
+    let pending = "";
+    // 有工具时，正文若以 { 或 ``` 开头，可能是工具调用 JSON：在确认前不推给界面，
+    // 避免工具参数短暂出现在聊天正文或作品正文里。
+    let streamAllowed: boolean | null = toolNames.length === 0 ? true : null;
+    let firstEventAt: number | null = null;
+    let firstTextAt: number | null = null;
+    const partial = (): AssistantMessage => makeMessage(
+      visibleText ? [{ type: "text", text: visibleText }] : [],
+      "stop",
+    );
+    const ensureStart = () => {
+      if (started) return;
+      started = true;
+      stream.push({ type: "start", partial: partial() });
+    };
+    const emitText = (delta: string) => {
+      if (!delta) return;
+      ensureStart();
+      if (!textStarted) {
+        textStarted = true;
+        stream.push({ type: "text_start", contentIndex: 0, partial: partial() });
+      }
+      visibleText += delta;
+      if (firstTextAt === null) firstTextAt = Date.now();
+      stream.push({ type: "text_delta", contentIndex: 0, delta, partial: partial() });
+    };
+    const onEvent = (event: LocalAgentEvent) => {
+      if (firstEventAt === null) firstEventAt = Date.now();
+      if (event.type !== "text_delta" || typeof event.text !== "string" || !event.text) return;
+      if (streamAllowed === true) {
+        emitText(event.text);
+        return;
+      }
+      if (streamAllowed === false) return;
+      pending += event.text;
+      const trimmed = pending.trimStart();
+      if (!trimmed) return;
+      streamAllowed = !(trimmed.startsWith("{") || trimmed.startsWith("```"));
+      if (!streamAllowed) {
+        pending = "";
+        return;
+      }
+      const buffered = pending;
+      pending = "";
+      emitText(buffered);
+    };
     try {
       options?.signal?.throwIfAborted();
+      ensureStart();
       const result = await runner({
         prompt,
         model: model.id,
         signal: options?.signal,
         maxTokens: options?.maxTokens,
+        reasoningEffort: options?.reasoning,
+        sessionKey: (options as { sessionId?: string } | undefined)?.sessionId,
+        onEvent,
       });
       const content = result.content.trim();
       if (!content) throw new Error("本机 Agent 未返回正文。请检查它的登录状态、模型选择和输出模式。");
       const usage = result.usage ?? estimateLocalAgentUsage(prompt, content);
-      const toolNames = (context.tools ?? []).map((tool) => tool.name);
+      const piUsage = {
+        input: usage.promptTokens ?? 0,
+        output: usage.completionTokens ?? 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: usage.totalTokens ?? (usage.promptTokens ?? 0) + (usage.completionTokens ?? 0),
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      };
       const parsedTool = toolNames.length > 0 ? parseLocalAgentToolCall(content, toolNames) : null;
       let message: AssistantMessage;
-      let reason: "stop" | "toolUse";
+      let reason: "stop" | "toolUse" | "length";
+      const truncated = result.truncated === true || result.stopReason === "max_tokens";
       if (parsedTool) {
         const toolCall: ToolCall = {
           type: "toolCall",
@@ -176,46 +242,41 @@ function localAgentPiStream(
           arguments: parsedTool.arguments,
         };
         reason = "toolUse";
-        message = {
-          role: "assistant",
-          content: [toolCall],
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          usage: { input: usage.promptTokens, output: usage.completionTokens, cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-          stopReason: "toolUse",
-          timestamp: Date.now(),
-        };
+        message = makeMessage([toolCall], "toolUse", piUsage);
       } else {
-        reason = "stop";
-        message = {
-          role: "assistant",
-          content: [{ type: "text", text: content }],
-          api: model.api,
-          provider: model.provider,
-          model: model.id,
-          usage: { input: usage.promptTokens, output: usage.completionTokens, cacheRead: 0, cacheWrite: 0, totalTokens: usage.totalTokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-          stopReason: "stop",
-          timestamp: Date.now(),
-        };
+        reason = truncated ? "length" : "stop";
+        message = makeMessage([{ type: "text", text: content }], truncated ? "length" : "stop", piUsage);
+      }
+      // 记录真实/估算来源与内核元数据（不进入标准 AssistantMessage 字段，供上层诊断）。
+      (message as unknown as Record<string, unknown>).localAgentMeta = {
+        stopReason: result.stopReason ?? (truncated ? "max_tokens" : "end_turn"),
+        truncated,
+        usageSource: result.usage ? "kernel" : "estimated",
+        kernelSessionId: result.kernelSessionId,
+        kernel: (result as { kernel?: string }).kernel,
+        reasoning: result.reasoning,
+        timing: result.timing,
+        streamed: result.streamed === true || textStarted,
+        firstEventAt,
+        firstTextAt,
+      };
+      if (textStarted && !parsedTool && visibleText !== content && !truncated) {
+        // 流式阶段展示的文本与最终正文不一致（内核在中间事件后又改写）：
+        // 以最终消息为准，前端 finalize 时用最终正文覆盖。
+      }
+      if (textStarted) {
+        stream.push({ type: "text_end", contentIndex: 0, content: parsedTool ? "" : content, partial: message });
       }
       stream.push({ type: "done", reason, message });
       stream.end(message);
     } catch (error) {
       const aborted = options?.signal?.aborted === true;
-      const message: AssistantMessage = {
-        role: "assistant",
-        content: [],
-        api: model.api,
-        provider: model.provider,
-        model: model.id,
-        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-        stopReason: aborted ? "aborted" : "error",
-        errorMessage: error instanceof Error ? error.message : String(error),
-        timestamp: Date.now(),
-      };
+      const message = makeMessage([], aborted ? "aborted" : "error", zeroUsage(), error instanceof Error ? error.message : String(error));
       stream.push({ type: "error", reason: aborted ? "aborted" : "error", error: message });
       stream.end(message);
+    } finally {
+      // 诊断计时（供后续性能报告使用）。
+      void startedAt;
     }
   })();
   return stream;

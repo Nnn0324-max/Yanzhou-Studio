@@ -2,6 +2,7 @@ import type { StateCreator } from "zustand";
 import type { ChatStore, Message, MessageActions, MessagePart, PipelineStage, ToolExecution } from "../../types";
 import { shouldRefreshSidebarForTool } from "../../message-policy";
 import { tr } from "../../../../lib/app-language";
+import { useRunStatusStore, type RunPhaseKey } from "../../../run-status";
 import {
   deriveFlat,
   extractToolDetails,
@@ -89,6 +90,18 @@ export function applyStreamTextDeltas(
       const last = next[next.length - 1];
       if (last?.type === "thinking") {
         next[next.length - 1] = { ...last, content: last.content + delta.text };
+      } else {
+        // 思考分片可能晚于正文/工具卡到达：追加到最后一个 thinking 段，而不是丢弃。
+        let thinkingIndex = -1;
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i]!.type === "thinking") { thinkingIndex = i; break; }
+        }
+        if (thinkingIndex >= 0) {
+          const target = next[thinkingIndex] as Extract<MessagePart, { type: "thinking" }>;
+          next[thinkingIndex] = { ...target, content: target.content + delta.text };
+        } else {
+          next.push({ type: "thinking", content: delta.text, streaming: true });
+        }
       }
       continue;
     }
@@ -257,6 +270,20 @@ export function attachSessionStreamListeners({
   set,
   get,
 }: AttachSessionStreamListenersInput): void {
+  try {
+    streamEs.onopen = () => {
+      const run = useRunStatusStore.getState().runs[sessionId];
+      if (run && (run.phase === "submitting" || run.phase === "reconnecting")) {
+        useRunStatusStore.getState().setPhase(sessionId, "received", { label: "已接收请求" });
+      }
+    };
+    streamEs.onerror = () => {
+      const runtime = get().sessions[sessionId];
+      if (runtime?.isChatStreaming) useRunStatusStore.getState().setPhase(sessionId, "reconnecting");
+    };
+  } catch {
+    /* 测试桩可能不支持 onopen/onerror 赋值。 */
+  }
   const textDeltaBatcher = createStreamTextDeltaBatcher((deltas) => {
     set((state) => ({
       sessions: updateSession(state.sessions, sessionId, (runtime) => {
@@ -266,6 +293,11 @@ export function attachSessionStreamListeners({
         return { messages: replaceLast(messages, { ...stream, ...flat, parts }) };
       }),
     }));
+    const run = useRunStatusStore.getState().runs[sessionId];
+    if (!run || run.phase !== "generating") {
+      useRunStatusStore.getState().setPhase(sessionId, "generating", { label: "正在生成" });
+    }
+    if (!run?.meta?.firstTextAt) useRunStatusStore.getState().mergeMeta(sessionId, { firstTextAt: Date.now() });
   });
 
   const flushTextDeltas = () => textDeltaBatcher.flush();
@@ -337,6 +369,12 @@ export function attachSessionStreamListeners({
       if (!runtime || runtime.isChatStreaming) return;
       if (hasAnyInFlightExecution(runtime.messages)) return;
       streamEs.close();
+      const outcome = event.type === "agent:error" ? "error" : event.type === "agent:aborted" ? "cancelled" : "completed";
+      useRunStatusStore.getState().finish(
+        sessionId,
+        outcome,
+        outcome === "error" && typeof data?.error === "string" ? data.error : undefined,
+      );
       set((state) => ({
         sessions: updateSession(state.sessions, sessionId, () => ({
           isStreaming: false,
@@ -349,6 +387,38 @@ export function attachSessionStreamListeners({
   };
   streamEs.addEventListener("agent:complete", finishSessionStream);
   streamEs.addEventListener("agent:error", finishSessionStream);
+
+  streamEs.addEventListener("agent:phase", (event: MessageEvent) => {
+    try {
+      const data = event.data ? JSON.parse(event.data) : null;
+      if (!sessionMatchesEvent(sessionId, data)) return;
+      const runtime = get().sessions[sessionId];
+      if (data.executionId && !runtime?.isChatStreaming) return;
+      const phase = typeof data.phase === "string" ? data.phase : "";
+      const phaseMap: Record<string, RunPhaseKey> = {
+        received: "received",
+        queued: "queued",
+        preparing_context: "preparing_context",
+        initializing_kernel: "initializing_kernel",
+        session_ready: "session_ready",
+        waiting_model: "waiting_model",
+        generating: "generating",
+        checking: "checking",
+        saving: "saving",
+        completed: "completed",
+        failed: "error",
+        error: "error",
+      };
+      const mapped = phaseMap[phase];
+      if (mapped) {
+        useRunStatusStore.getState().setPhase(sessionId, mapped, {
+          ...(typeof data.label === "string" && data.label ? { label: data.label } : {}),
+        });
+      }
+    } catch {
+      // ignore
+    }
+  });
 
   streamEs.addEventListener("task:snapshot", (event: MessageEvent) => {
     try {
@@ -428,12 +498,15 @@ export function attachSessionStreamListeners({
         sessions: updateSession(state.sessions, sessionId, (runtime) => {
           const [messages, stream] = getOrCreateStream(runtime.messages, streamTs);
           const parts = [...(stream.parts ?? [])];
-          const last = parts[parts.length - 1];
-          if (last?.type === "thinking") {
-            parts[parts.length - 1] = { ...last, streaming: false };
+          for (let i = parts.length - 1; i >= 0; i -= 1) {
+            const part = parts[i]!;
+            if (part.type === "thinking") {
+              parts[i] = { ...part, streaming: false };
+              break;
+            }
           }
           const flat = deriveFlat(parts);
-          return { messages: replaceLast(messages, { ...stream, ...flat, parts }) };
+          return { messages: replaceLast(messages, { ...stream, ...flat, thinkingStreaming: false, parts }) };
         }),
       }));
     } catch {
@@ -455,6 +528,9 @@ export function attachSessionStreamListeners({
     try {
       const data = event.data ? JSON.parse(event.data) : null;
       if (!sessionMatchesEvent(sessionId, data) || !data?.tool) return;
+      if (data.background !== true) {
+        useRunStatusStore.getState().setPhase(sessionId, "checking", { label: `正在执行：${String(data.tool)}` });
+      }
       // 服务端在确认式生产任务的 tool:start 上带 background: true。free-text
       // 命中服务端写章启发式时，前端发送时把这轮当成了聊天轮
       //（isChatStreaming=true）；收到该标记说明这轮实际按后台任务执行，

@@ -280,8 +280,23 @@ function unavailableKernel(id, note) {
     modes: MODES[id],
     recommendedMode: RECOMMENDED_MODE[id],
     supportsModel: true,
+    ...staticCapabilities(id),
     ...(MODELS[id] ? { models: MODELS[id] } : {}),
     note: note || UNAVAILABLE_NOTES[id],
+  };
+}
+
+function staticCapabilities(id) {
+  const supportsAcp = Array.isArray(MODES[id]) && MODES[id].includes("acp");
+  return {
+    streaming: supportsAcp ? "delta" : id === "codex" ? "message" : "final",
+    reasoningEffort: {
+      supported: false,
+      options: [],
+      note: supportsAcp ? "由内核在 ACP 会话中声明的 reasoning_effort 选项决定" : "内核未提供",
+    },
+    usage: supportsAcp ? "kernel" : "unknown",
+    quota: "not_provided",
   };
 }
 
@@ -294,6 +309,7 @@ function availableKernel(id, command, extra) {
     modes: MODES[id],
     recommendedMode: RECOMMENDED_MODE[id],
     supportsModel: true,
+    ...staticCapabilities(id),
     ...(MODELS[id] ? { models: MODELS[id] } : {}),
     note: NOTES[id],
     ...(extra || {}),
@@ -308,6 +324,7 @@ function customKernel() {
     modes: MODES.custom,
     recommendedMode: RECOMMENDED_MODE.custom,
     supportsModel: false,
+    ...staticCapabilities("custom"),
     note: NOTES.custom,
   };
 }

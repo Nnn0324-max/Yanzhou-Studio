@@ -4,7 +4,7 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\..\outputs'),
     [ValidateSet('standard', 'auto', 'all')]
     [string]$Edition = 'all',
-    [string]$Version = '1.2.1',
+    [string]$Version = '1.3.0',
     [string]$UpdateBaseUrl = 'https://update.fossradar.com',
     [switch]$ReuseDependencies,
     [switch]$ReuseBuild,

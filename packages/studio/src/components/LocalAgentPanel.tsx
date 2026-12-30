@@ -319,7 +319,10 @@ export function LocalAgentPanelView({
               );
               const enableBusy = busy === `enable:${kernel.id}`;
               const models = kernel.models ?? [];
-              const selectedModel = selectedModels[kernel.id] ?? "";
+              // 已启用内核的模型以下拉为准：未手动选择时回显服务端保存的当前模型，
+              // 而不是永远显示“自动模型”。
+              const selectedModel = selectedModels[kernel.id] ?? (current ? (status.model ?? "") : "");
+              const modelDirty = current && (selectedModels[kernel.id] ?? (status.model ?? "")) !== (status.model ?? "");
               return (
                 <div
                   key={kernel.id}
@@ -369,11 +372,13 @@ export function LocalAgentPanelView({
                           type="button"
                           data-testid={`local-agent-enable-${kernel.id}`}
                           onClick={() => onEnableKernel(kernel)}
-                          disabled={busyAny || current}
+                          disabled={busyAny || (current && !modelDirty)}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
                         >
                           {enableBusy ? <Loader2 size={12} className="animate-spin" /> : <Power size={12} />}
-                          {current ? tr("已启用", "Enabled") : tr("启用", "Enable")}
+                          {current
+                            ? (modelDirty ? tr("应用模型", "Apply model") : tr("已启用", "Enabled"))
+                            : tr("启用", "Enable")}
                         </button>
                       </div>
                     )}
@@ -485,7 +490,14 @@ export function LocalAgentPanel({
   }, [load]);
 
   const notifyChanged = () => {
-    invalidateApiPaths(["/api/v1/project"]);
+    invalidateApiPaths([
+      "/api/v1/project",
+      "/api/v1/project/default-model",
+      "/api/v1/services",
+      "/api/v1/services/config",
+      "/api/v1/local-agent",
+      "/api/v1/model-status",
+    ]);
     onChanged?.();
   };
 
