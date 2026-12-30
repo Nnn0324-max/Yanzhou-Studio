@@ -44,7 +44,7 @@ try {
     if (!$PrepareOnly) {
         Push-Location $PSScriptRoot
         try {
-            Invoke-BuildCommand 'node' @('node_modules/electron-builder/cli.js', '--win', '--x64', '--prepackaged', $appDirectory, '--config', 'builder.yml', "--config.directories.app=$(Join-Path $appDirectory 'resources\app')", "--config.directories.output=$out")
+            Invoke-BuildCommand 'node' @('run-builder.cjs', '--win', '--x64', '--prepackaged', $appDirectory, '--config', 'builder.yml', "--config.directories.app=$(Join-Path $appDirectory 'resources\app')", "--config.directories.output=$out")
         } finally {
             Pop-Location
         }
