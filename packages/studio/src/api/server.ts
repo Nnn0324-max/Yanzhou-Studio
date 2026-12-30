@@ -40,6 +40,7 @@ import {
   chatCompletion,
   runWorkerAgent,
   buildExportArtifact,
+  writeExportArtifact,
   evaluateBookQuality,
   ConsolidatorAgent,
   DetectionConfigSchema,
@@ -139,6 +140,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { ApiError } from "./errors.js";
 import { buildStudioBookConfig } from "./book-create.js";
+import { registerDesktopGuided, type LocalAgent } from "./desktop-guided.js";
 import {
   deleteStudioTaskSnapshot,
   loadStudioTaskSnapshot,
@@ -2551,7 +2553,7 @@ async function probeServiceCapabilities(args: {
 
 // --- Server factory ---
 
-export function createStudioServer(initialConfig: ProjectConfig, root: string, overrides: { readonly nodeImageGenerator?: NodeImageDeps } = {}) {
+export function createStudioServer(initialConfig: ProjectConfig, root: string, overrides: { readonly nodeImageGenerator?: NodeImageDeps; readonly desktop?: boolean; readonly localAgent?: LocalAgent } = {}) {
   const app = new Hono();
   const state = new StateManager(root);
   let cachedConfig = initialConfig;
@@ -2654,7 +2656,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     return task ? activeConfirmedTasks.get(task.execution.id) : undefined;
   };
 
-  app.use("/*", cors());
+  if (!overrides.desktop) app.use("/*", cors());
 
   // Structured error handler — ApiError returns typed JSON, others return 500
   app.onError((error, c) => {
@@ -2789,6 +2791,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   }
 
   // --- Books ---
+
+  if (overrides.desktop) {
+    registerDesktopGuided(app, state, root, async (bookId) => new PipelineRunner(await buildPipelineConfig({ bookIdForSettings: bookId })),
+      (bookId) => broadcast("book:created", { bookId }), overrides.localAgent);
+  }
 
   app.get("/api/v1/books", async (c) => {
     const bookIds = await state.listBooks();
@@ -5393,10 +5400,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const id = c.req.param("id");
     const format = (c.req.query("format") ?? "txt") as string;
     const approvedOnly = c.req.query("approvedOnly") === "true";
+    if (format !== "txt" && format !== "md" && format !== "epub" && format !== "docx") return c.json({ error: "导出格式无效。" }, 400);
 
     try {
       const artifact = await buildExportArtifact(state, id, {
-        format: format as "txt" | "md" | "epub",
+        format,
         approvedOnly,
       });
       const responseBody = typeof artifact.payload === "string"
@@ -5405,7 +5413,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return new Response(responseBody, {
         headers: {
           "Content-Type": artifact.contentType,
-          "Content-Disposition": `attachment; filename="${artifact.fileName}"`,
+          "Content-Disposition": `attachment; filename="manuscript.${format}"; filename*=UTF-8''${encodeURIComponent(artifact.fileName)}`,
         },
       });
     } catch {
@@ -5419,8 +5427,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const id = c.req.param("id");
     const { format, approvedOnly } = await c.req.json<{ format?: string; approvedOnly?: boolean }>().catch(() => ({ format: "txt", approvedOnly: false }));
     const fmt = format ?? "txt";
+    if (fmt !== "txt" && fmt !== "md" && fmt !== "epub" && fmt !== "docx") return c.json({ error: "导出格式无效。" }, 400);
 
     try {
+      if (overrides.desktop || fmt === "docx") {
+        const outputPath = join(state.bookDir(id), `${id}.${fmt}`);
+        const result = await writeExportArtifact(state, id, { format: fmt, approvedOnly, outputPath });
+        return c.json({ ok: true, path: result.outputPath, format: fmt, chapters: result.chaptersExported });
+      }
       const pipeline = new PipelineRunner(await buildPipelineConfig());
       const tools = createInteractionToolsFromDeps(pipeline, state);
       const bookDir = state.bookDir(id);
@@ -6261,6 +6275,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const books = await state.listBooks();
       checks.bookCount = books.length;
     } catch { /* ignore */ }
+
+    if (overrides.desktop) {
+      const config = await loadCurrentProjectConfig({ requireApiKey: false }).catch(() => null);
+      const llmConfigured = Boolean(config && (config.llm.apiKey || isApiKeyOptionalForEndpoint(config.llm)));
+      return c.json({ ...checks, llmConfigured });
+    }
 
     try {
       const currentConfig = await loadCurrentProjectConfig({ requireApiKey: false });

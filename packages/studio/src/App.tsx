@@ -33,6 +33,7 @@ import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
 import { Sun, Moon } from "lucide-react";
 import { House } from "lucide-react";
+import { DesktopWelcome } from "./pages/DesktopWelcome";
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -54,6 +55,8 @@ export function deriveStartupGate(input: {
 }
 
 export function App() {
+  const desktop = document.documentElement.dataset.desktop === "true";
+  const [showGuided, setShowGuided] = useState(desktop && !window.location.hash);
   const { route, setRoute } = useHashRoute();
   const sse = useSSE();
   const { theme, setTheme } = useTheme();
@@ -173,6 +176,15 @@ export function App() {
     );
   }
 
+  if (desktop && showGuided) return <div className="min-h-screen bg-background text-foreground">
+    <DesktopWelcome
+      onAdvanced={() => { setShowGuided(false); nav.toDashboard(); }}
+      onServices={() => { setShowGuided(false); nav.toServices(); }}
+      onBook={(id) => { setShowGuided(false); nav.toBookSettings(id); }}
+      onChapter={(id, chapter) => { setShowGuided(false); nav.toChapter(id, chapter); }}
+    />
+  </div>;
+
   return (
     <div className="h-screen bg-background text-foreground flex overflow-hidden font-sans">
       {/* Left Sidebar */}
@@ -190,8 +202,9 @@ export function App() {
                <House size={18} />
                <span>{t("bread.home")}</span>
                <span className="text-muted-foreground/70">/</span>
-               <span className="font-serif">InkOS Studio</span>
+               <span className="font-serif">{desktop ? "砚舟" : "InkOS Studio"}</span>
              </button>
+             {desktop && <button className="rounded-lg border border-border px-3 py-2 text-sm" onClick={() => setShowGuided(true)}>新手创作</button>}
           </div>
 
           <div className="flex items-center gap-3">
@@ -275,7 +288,7 @@ export function App() {
           )}
           {route.page === "chapter" && (
             <div className="mx-auto w-full max-w-[1400px] px-4 py-12 sm:px-6 lg:px-10 lg:py-16 2xl:px-12 fade-in">
-              <ChapterReader bookId={route.bookId} chapterNumber={route.chapterNumber} nav={nav} theme={theme} t={t} />
+              <ChapterReader key={`${route.bookId}:${route.chapterNumber}`} bookId={route.bookId} chapterNumber={route.chapterNumber} nav={nav} theme={theme} t={t} />
             </div>
           )}
           {route.page === "analytics" && (

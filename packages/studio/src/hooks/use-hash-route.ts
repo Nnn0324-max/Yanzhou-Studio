@@ -33,6 +33,7 @@ function parseHash(hash: string): HashRoute {
   if (path === "chat") return { page: "chat" };
   if (path === "config" || path === "services") return { page: "services" };
   if (path === "settings") return { page: "project-settings" };
+  if (path === "doctor") return { page: "doctor" };
   if (path === "import") return { page: "import" };
   if (path === "translation") return { page: "translation" };
   const importMatch = path.match(/^import\/(chapters|canon|fanfic|spinoff|imitation)$/);

@@ -52,7 +52,7 @@ interface BookData {
 }
 
 type ReviseMode = "spot-fix" | "polish" | "rewrite" | "rework" | "anti-detect";
-type ExportFormat = "txt" | "md" | "epub";
+type ExportFormat = "txt" | "md" | "epub" | "docx";
 type BookStatus = "active" | "paused" | "outlining" | "completed" | "dropped";
 
 interface Nav {
@@ -611,6 +611,7 @@ export function BookDetail({
               <option value="txt">TXT</option>
               <option value="md">MD</option>
               <option value="epub">EPUB</option>
+              <option value="docx">Word (.docx)</option>
             </select>
             <label className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground cursor-pointer select-none">
               <input

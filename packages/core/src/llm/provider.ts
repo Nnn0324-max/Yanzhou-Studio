@@ -18,6 +18,7 @@ import { lookupModel } from "./providers/lookup.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { isLlmStubEnabled, stubChatCompletion } from "../agent/llm-stub.js";
+import { chargeGuidedRequest } from "./guided-budget.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
 import {
   agentTrajectoryHeaders,
@@ -1470,6 +1471,7 @@ export async function chatCompletion(
     return await withTransientLLMRetry(
       async (attempt) => {
         signal?.throwIfAborted();
+        chargeGuidedRequest();
         const traceHeaders = agentTrajectoryHeaders(client._piModel?.baseUrl, modelCall, attempt, {
           effort: client.defaults.thinkingBudget > 0 ? "enabled" : "disabled",
           ...(client.defaults.thinkingBudget > 0

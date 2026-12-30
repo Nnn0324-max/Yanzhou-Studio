@@ -10,6 +10,7 @@ interface DoctorChecks {
   readonly globalEnv: boolean;
   readonly booksDir: boolean;
   readonly llmConnected: boolean;
+  readonly llmConfigured?: boolean;
   readonly bookCount: number;
 }
 
@@ -58,14 +59,16 @@ export function DoctorView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunc
       ) : (
         <div className={`border ${c.cardStatic} rounded-lg p-5`}>
           <CheckRow label={t("doctor.inkosJson")} ok={data.inkosJson} />
-          <CheckRow label={t("doctor.projectEnv")} ok={data.projectEnv} />
-          <CheckRow label={t("doctor.globalEnv")} ok={data.globalEnv} />
+          {data.llmConfigured === undefined && <CheckRow label={t("doctor.projectEnv")} ok={data.projectEnv} />}
+          {data.llmConfigured === undefined && <CheckRow label={t("doctor.globalEnv")} ok={data.globalEnv} />}
           <CheckRow label={t("doctor.booksDir")} ok={data.booksDir} detail={`${data.bookCount} book(s)`} />
-          <CheckRow label={t("doctor.llmApi")} ok={data.llmConnected} detail={data.llmConnected ? t("doctor.connected") : t("doctor.failed")} />
+          {data.llmConfigured === undefined
+            ? <CheckRow label={t("doctor.llmApi")} ok={data.llmConnected} detail={data.llmConnected ? t("doctor.connected") : t("doctor.failed")} />
+            : <CheckRow label="模型配置" ok={data.llmConfigured} detail={data.llmConfigured ? "已配置，可在模型设置测试连接" : "未配置，可继续使用免密钥演练"} />}
         </div>
       )}
 
-      {data && (
+      {data && data.llmConfigured === undefined && (
         <div className={`px-4 py-3 rounded-lg text-sm font-medium ${
           data.inkosJson && (data.projectEnv || data.globalEnv) && data.llmConnected
             ? "bg-emerald-500/10 text-emerald-600"

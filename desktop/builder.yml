@@ -1,0 +1,32 @@
+appId: org.yanzhou.studio
+productName: Yanzhou Studio
+electronVersion: 45.8.3
+npmRebuild: false
+asar: false
+compression: normal
+files:
+  - '**/*'
+  - 'node_modules/.pnpm/**/*'
+  - '!**/*.map'
+  - '!**/*.test.*'
+win:
+  signAndEditExecutable: false
+  icon: icon.ico
+  target:
+    - nsis
+    - portable
+nsis:
+  artifactName: Yanzhou-Studio-${version}-win-x64-setup.${ext}
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  shortcutName: 砚舟小说工作台
+  installerLanguages:
+    - zh_CN
+  language: '2052'
+portable:
+  artifactName: Yanzhou-Studio-${version}-win-x64-portable.${ext}
+  requestExecutionLevel: user

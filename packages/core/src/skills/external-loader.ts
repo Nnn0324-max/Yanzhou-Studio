@@ -98,7 +98,7 @@ function configuredSkillDirs(input: LoadConfiguredAgentSkillsInput): ConfiguredS
     .split(delimiter)
     .map((value) => value.trim())
     .filter(Boolean);
-  const homeDir = input.homeDir ?? homedir();
+  const homeDir = input.homeDir ?? process.env.INKOS_DESKTOP_HOME ?? homedir();
   return [
     ...envDirs.map((path) => ({ path, explicit: true, source: "external" as const })),
     { path: join(homeDir, ".openclaw", "skills"), explicit: false, source: "user" },

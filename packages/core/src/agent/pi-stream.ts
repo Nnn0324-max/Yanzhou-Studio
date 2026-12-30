@@ -1,4 +1,5 @@
 import { streamSimple } from "@mariozechner/pi-ai";
+import { chargeGuidedRequest } from "../llm/guided-budget.js";
 import type {
   Api,
   AssistantMessageEventStream,
@@ -37,6 +38,7 @@ export function guardedPiStream<TApi extends Api>(
     estimatedInputTokens: estimatePiContextTokens(context),
     reservedOutputTokens,
   });
+  chargeGuidedRequest();
   const modelCall = beginAgentModelCall();
   const traceHeaders = agentTrajectoryHeaders(model.baseUrl, modelCall, 1, {
     effort: String(options?.reasoning ?? (model.reasoning ? "enabled" : "disabled")),

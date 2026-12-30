@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { fetchJson, useApi, postApi } from "../hooks/use-api";
+import { useEffect, useRef, useState } from "react";
+import { fetchJson, useApi, postApi, putApi } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
@@ -47,27 +47,50 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
   const [editContent, setEditContent] = useState("");
   const [saving, setSaving] = useState(false);
   const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const desktop = document.documentElement.dataset.desktop === "true";
+  const draftUrl = `/desktop/drafts/${encodeURIComponent(bookId)}/${chapterNumber}`;
+  const [draftStatus, setDraftStatus] = useState("");
+  const draftQueue = useRef<Promise<unknown>>(Promise.resolve());
 
-  const handleStartEdit = () => {
+  useEffect(() => {
+    if (!desktop || !editing || saving || editContent === data?.content) return;
+    const timer = window.setTimeout(() => {
+      draftQueue.current = draftQueue.current.catch(() => undefined).then(async () => {
+        await putApi(draftUrl, { content: editContent });
+        setDraftStatus("草稿已自动保存");
+      }).catch(() => setDraftStatus("草稿保存失败，请手动保存章节"));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [data?.content, desktop, draftUrl, editContent, editing, saving]);
+
+  const handleStartEdit = async () => {
     if (!data) return;
-    setEditContent(data.content);
+    const draft = desktop ? await fetchJson<{ content: string | null }>(draftUrl).catch(() => null) : null;
+    setEditContent(draft?.content ?? data.content);
+    setDraftStatus(draft?.content != null ? "已恢复上次编辑草稿" : "");
     setEditing(true);
   };
 
-  const handleCancelEdit = () => {
+  const handleCancelEdit = async () => {
     setEditing(false);
     setEditContent("");
+    if (desktop) {
+      await draftQueue.current;
+      await fetchJson(draftUrl, { method: "DELETE" }).catch(() => undefined);
+    }
   };
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      await draftQueue.current;
       await fetchJson(`/books/${bookId}/chapters/${chapterNumber}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: editContent }),
       });
       setEditing(false);
+      if (desktop) await fetchJson(draftUrl, { method: "DELETE" }).catch(() => undefined);
       refetch();
       setWorkspaceRevision((revision) => revision + 1);
     } catch (e) {
@@ -227,6 +250,7 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme, t }: {
           </div>
         </header>
 
+        {desktop && editing && draftStatus && <div role="status" className="pb-2 text-xs text-muted-foreground">{draftStatus}</div>}
         {editing ? (
           <textarea
             value={editContent}

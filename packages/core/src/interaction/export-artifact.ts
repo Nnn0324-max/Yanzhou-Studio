@@ -1,6 +1,9 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { EPub } from "epub-gen-memory";
+import JSZip from "jszip";
+
+export type ManuscriptFormat = "txt" | "md" | "epub" | "docx";
 
 export interface ExportStateLike {
   readonly bookDir: (bookId: string) => string;
@@ -17,7 +20,7 @@ export interface ExportArtifact {
   readonly fileName: string;
   readonly chaptersExported: number;
   readonly totalWords: number;
-  readonly format: "txt" | "md" | "epub";
+  readonly format: ManuscriptFormat;
   readonly contentType: string;
   readonly payload: string | Buffer;
 }
@@ -55,11 +58,29 @@ function markdownToSimpleHtml(markdown: string): { title: string; html: string }
   return { title, html };
 }
 
+async function makeWordDocument(title: string, chapters: string[]): Promise<Buffer> {
+  const zip = new JSZip();
+  const header = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  zip.file("[Content_Types].xml", `${header}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+  zip.file("_rels/.rels", `${header}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+  const paragraph = (text: string, heading = false) => {
+    const safe = escapeHtml(text.replace(/[\u0000-\u0008\u000b-\u001f\ufffe\uffff]/g, ""));
+    const style = heading ? '<w:rPr><w:b/><w:sz w:val="30"/></w:rPr>' : "";
+    return `<w:p><w:r>${style}<w:t xml:space="preserve">${safe}</w:t></w:r></w:p>`;
+  };
+  const sections = chapters.map((chapter) => chapter.split(/\r?\n/).map((line) => {
+    const heading = /^#{1,6}\s+/.test(line);
+    return paragraph(line.replace(/^#{1,6}\s+/, ""), heading);
+  }).join(""));
+  zip.file("word/document.xml", `${header}<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraph(title, true)}${sections.join("")}</w:body></w:document>`);
+  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+}
+
 export async function buildExportArtifact(
   state: ExportStateLike,
   bookId: string,
   options: {
-    readonly format?: "txt" | "md" | "epub";
+    readonly format?: ManuscriptFormat;
     readonly approvedOnly?: boolean;
     readonly outputPath?: string;
   },
@@ -108,6 +129,23 @@ export async function buildExportArtifact(
     };
   }
 
+  if (format === "docx") {
+    const manuscripts: string[] = [];
+    for (const chapter of chapters) {
+      const file = chapterFiles.get(chapter.number);
+      if (file) manuscripts.push(await readFile(join(chaptersDir, file), "utf-8"));
+    }
+    return {
+      outputPath,
+      fileName: `${bookId}.docx`,
+      chaptersExported: manuscripts.length,
+      totalWords,
+      format,
+      contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      payload: await makeWordDocument(book.title, manuscripts),
+    };
+  }
+
   const parts: string[] = [];
   parts.push(format === "md" ? `# ${book.title}\n\n---\n` : `${book.title}\n\n`);
   for (const chapter of chapters) {
@@ -134,7 +172,7 @@ export async function writeExportArtifact(
   state: ExportStateLike,
   bookId: string,
   options: {
-    readonly format?: "txt" | "md" | "epub";
+    readonly format?: ManuscriptFormat;
     readonly approvedOnly?: boolean;
     readonly outputPath?: string;
   },

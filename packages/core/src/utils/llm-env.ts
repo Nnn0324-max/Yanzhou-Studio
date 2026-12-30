@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "dotenv";
 
-export const GLOBAL_CONFIG_DIR = join(homedir(), ".inkos");
+export const GLOBAL_CONFIG_DIR = join(process.env.INKOS_DESKTOP_HOME || homedir(), ".inkos");
 export const GLOBAL_ENV_PATH = join(GLOBAL_CONFIG_DIR, ".env");
 
 export type LLMEnvMap = Record<string, string | undefined>;
@@ -18,6 +18,7 @@ export async function loadLLMEnvLayers(
   root: string,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): Promise<LLMEnvLayers> {
+  if (process.env.INKOS_DESKTOP_HOME) return { global: {}, project: {}, process: {} };
   const global = await parseEnvFile(GLOBAL_ENV_PATH);
   const project = await parseEnvFile(join(root, ".env"));
   // Compatibility: modelOverrides.apiKeyEnv and detector config still read process.env directly.
