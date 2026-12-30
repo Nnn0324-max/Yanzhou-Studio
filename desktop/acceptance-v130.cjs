@@ -318,7 +318,7 @@ async function main() {
     report.shots.push(await shot(page, shots, "04-模型状态栏.png"));
 
     // 如果存在可用内核：发起对话并验证流式阶段/状态栏，再走“同意创作”或跳过真实额度。
-    if (chosenKernel) {
+    if (chosenKernel && !flags["no-chat"]) {
       const composer = page.getByPlaceholder(/描述你想写的故事/);
       await composer.fill("请只回复：砚舟验收通过。");
       await composer.press("Enter");
