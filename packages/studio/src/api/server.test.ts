@@ -4494,6 +4494,7 @@ describe("createStudioServer daemon lifecycle", () => {
     await vi.waitFor(async () => {
       const task = await loadStudioTaskSnapshot(root, "deleted-task-session");
       expect(task?.execution.status).toBe("running");
+      expect(capturedSignal).toBeDefined();
     });
 
     const deleteResponse = await app.request("http://localhost/api/v1/sessions/deleted-task-session", {
