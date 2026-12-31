@@ -56,16 +56,16 @@ type Colors = ReturnType<typeof useColors>;
 const MAX_ARC_DISPLAY = 8;
 
 // A small tasteful palette for data-viz arc polylines (SVG stroke attributes
-// require actual color values, not Tailwind class names).
+// use CSS token variables so light/dark themes both resolve).
 const ARC_STROKE_COLORS = [
-  "hsl(220 70% 55%)",
-  "hsl(160 60% 45%)",
-  "hsl(330 65% 55%)",
-  "hsl(45 80% 50%)",
-  "hsl(270 60% 60%)",
-  "hsl(195 70% 45%)",
-  "hsl(15 75% 55%)",
-  "hsl(120 45% 45%)",
+  "var(--color-action-primary)",
+  "var(--color-status-success-text)",
+  "var(--color-status-warning-text)",
+  "var(--color-status-info-text)",
+  "var(--color-status-danger-text)",
+  "var(--color-text-accent)",
+  "var(--color-text-secondary)",
+  "var(--color-border-strong)",
 ] as const;
 
 const SVG_W = 480;
@@ -78,8 +78,8 @@ const SVG_PAD_Y = 16;
 // ---------------------------------------------------------------------------
 
 function levelClass(level: "error" | "warning" | "info"): string {
-  if (level === "error") return "text-destructive";
-  if (level === "warning") return "text-amber-500";
+  if (level === "error") return "text-danger-text";
+  if (level === "warning") return "text-[var(--color-status-warning-text)]";
   return "text-muted-foreground";
 }
 
@@ -145,7 +145,7 @@ function EmotionArcChart({ arcs, c }: { arcs: EmotionArcs; c: Colors }) {
             width="100%"
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
             aria-label={tr("情感曲线图", "Emotion arc chart")}
-            className="rounded bg-muted/10"
+            className="rounded-[3px] bg-rail"
             style={{ maxHeight: SVG_H }}
           >
             {/* Neutral baseline at score=0 */}
@@ -236,7 +236,7 @@ function PathDistributionPanel({
                 >
                   {endingId}
                 </span>
-                <div className="flex-1 bg-muted/30 rounded-full h-2 overflow-hidden">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-[2px] bg-well">
                   <div
                     className="h-2 rounded-full bg-primary/70"
                     style={{ width: `${pct.toFixed(1)}%` }}

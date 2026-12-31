@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense, useMemo, useRef, useCallback, type ReactNode } from "react";
+import { useState, useEffect, useLayoutEffect, lazy, Suspense, useMemo, useRef, useCallback, type ReactNode } from "react";
 import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
 import { Sidebar } from "./components/Sidebar";
@@ -30,16 +30,26 @@ import { LanguageSelector } from "./pages/LanguageSelector";
 import { BookSidebar, BookSidebarToggle } from "./components/chat/BookSidebar";
 import { LiveStudio } from "./pages/LiveStudio";
 import { ToastHost } from "./components/ToastHost";
+import { CommandPalette } from "./components/CommandPalette";
+import { InkosLogo } from "./components/InkosLogo";
 import { useSSE, useSSEStatus, type SSEMessage } from "./hooks/use-sse";
 import { useSessionEvents } from "./hooks/use-session-events";
 import { useTheme } from "./hooks/use-theme";
+import { useReducedMotion } from "./hooks/use-reduced-motion";
 import { useI18n, type TFunction } from "./hooks/use-i18n";
 import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
 import { notify } from "./store/ui-feedback";
-import { Sun, Moon, House, Activity } from "lucide-react";
+import { Sun, Moon, Activity, PanelLeft, Search, Waves, ChevronDown } from "lucide-react";
 import { FeedbackHeaderLink } from "./components/FeedbackLink";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./components/ui/dropdown-menu";
 import { useTaskCenterStore } from "./store/task-center";
+import { cn } from "./lib/utils";
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -103,6 +113,7 @@ const PINNED_PAGE_KEYS = new Set([
   "book-create-form",
 ]);
 const MAX_RESIDENT_PAGES = 12;
+const SIDEBAR_COLLAPSED_KEY = "yanzhou:ui:sidebar-collapsed";
 
 interface ResidentPage {
   readonly key: string;
@@ -139,14 +150,17 @@ function HeaderTaskChip({
     <button
       type="button"
       onClick={onOpenCreation}
-      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 lg:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-        running ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15" : "border-border/50 bg-card/60 text-muted-foreground hover:text-foreground"
-      }`}
+      className={cn(
+        "inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium transition-colors",
+        running
+          ? "bg-selected text-accent-foreground hover:bg-selected/80"
+          : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+      )}
       data-testid="header-task-chip"
       title={tr("打开创作现场", "Open Creation Studio")}
     >
-      <Activity size={14} className={running ? "animate-pulse" : ""} />
-      <span>{running ? tr(`${activeCount} 个任务进行中`, `${activeCount} running`) : tr("创作现场", "Studio")}</span>
+      <Activity size={14} className="shrink-0" aria-hidden="true" />
+      <span className="tabular-nums">{running ? tr(`${activeCount} 个任务进行中`, `${activeCount} running`) : tr("创作现场", "Studio")}</span>
     </button>
   );
 }
@@ -157,7 +171,7 @@ function resolveHeaderLabel(
   bookTitleMap: ReadonlyMap<string, string>,
 ): string {
   switch (route.page) {
-    case "dashboard": return "砚舟小说工作台";
+    case "dashboard": return tr("作品库", "Library");
     case "creation": return tr("创作现场", "Creation Studio");
     case "chat": return t("nav.history");
     case "book-create":
@@ -166,13 +180,13 @@ function resolveHeaderLabel(
     case "book":
       return bookTitleMap.get(route.bookId) ?? route.bookId;
     case "book-settings":
-      return `${bookTitleMap.get(route.bookId) ?? route.bookId} · ${t("book.settings")}`;
+      return t("book.settings");
     case "chapter":
       return `${bookTitleMap.get(route.bookId) ?? route.bookId} · ${t("bread.chapter").replace("{n}", String(route.chapterNumber))}`;
     case "analytics":
-      return `${bookTitleMap.get(route.bookId) ?? route.bookId} · ${t("book.analytics")}`;
+      return t("book.analytics");
     case "truth":
-      return `${bookTitleMap.get(route.bookId) ?? route.bookId} · ${t("book.truthFiles")}`;
+      return t("book.truthFiles");
     case "services": return t("nav.config");
     case "service-detail": return route.serviceId;
     case "project-settings": return t("nav.projectSettings");
@@ -193,15 +207,83 @@ function resolveHeaderLabel(
   }
 }
 
+function BookContextBar({
+  route,
+  bookId,
+  bookTitle,
+  books,
+}: {
+  readonly route: HashRoute;
+  readonly bookId: string;
+  readonly bookTitle: string;
+  readonly books: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+}) {
+  const encoded = encodeURIComponent(bookId);
+  const items = [
+    { key: "chat", label: tr("创作对话", "Writing chat"), href: `#/book/${encoded}`, active: route.page === "book" },
+    { key: "chapters", label: tr("章节与审稿", "Chapters & review"), href: `#/book/${encoded}/settings`, active: route.page === "book-settings" || route.page === "chapter" },
+    { key: "truth", label: tr("设定文件", "Truth files"), href: `#/book/${encoded}/truth`, active: route.page === "truth" },
+    { key: "analytics", label: tr("数据分析", "Analytics"), href: `#/book/${encoded}/analytics`, active: route.page === "analytics" },
+  ];
+
+  return (
+    <div className="flex h-10 shrink-0 min-w-0 items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] bg-background px-4 sm:px-6">
+      <div className="flex min-w-0 items-center gap-3">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            className="flex h-7 min-w-0 max-w-[260px] items-center gap-1 rounded-md px-1.5 text-[13px] font-semibold text-foreground hover:bg-secondary transition-colors"
+            aria-label={tr("切换作品", "Switch book")}
+            title={bookTitle}
+          >
+            <span className="truncate">{bookTitle}</span>
+            <ChevronDown size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="max-h-80 w-56">
+            {books.map((b) => (
+              <DropdownMenuItem key={b.id} onClick={() => { window.location.hash = `#/book/${encodeURIComponent(b.id)}`; }}>
+                <span className="truncate">{b.title}</span>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <nav aria-label={tr("作品内导航", "Book navigation")} className="flex h-full min-w-0 items-center gap-4 overflow-x-auto">
+          {items.map((item) => (
+            <a
+              key={item.key}
+              href={item.href}
+              aria-current={item.active ? "page" : undefined}
+              className={cn(
+                "yz-tabs-underline inline-flex h-full shrink-0 items-center text-[13px] font-medium text-muted-foreground hover:text-foreground",
+                item.active && "text-accent-foreground font-semibold",
+              )}
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const { route, setRoute } = useHashRoute();
-  // 根壳层仅订阅连接状态/重连计数，彻底避免高频 log/delta SSE 引发整棵 App 重渲染。
   const sseStatus = useSSEStatus();
   const { theme, setTheme } = useTheme();
+  const { reducedMotion, toggleReduced } = useReducedMotion();
   const { t, lang: currentLang } = useI18n();
   const { data: project, error: projectError, refetch: refetchProject } = useApi<{ language: string; languageExplicit: boolean }>("/project");
   const { data: booksSummary } = useApi<{ books: ReadonlyArray<{ readonly id: string; readonly title: string }> }>("/books");
   const [showLanguageSelector, setShowLanguageSelector] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [ready, setReady] = useState(false);
   const [langSwitching, setLangSwitching] = useState(false);
   const langSwitchingRef = useRef(false);
@@ -214,13 +296,15 @@ export function App() {
   const previousActiveKeyRef = useRef<string | null>(null);
 
   const isDark = theme === "dark";
+  const isDashboard = route.page === "dashboard";
 
   useEffect(() => {
     setAppLanguage(currentLang);
   }, [currentLang]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
+    document.documentElement.dataset.theme = isDark ? "dark" : "light";
   }, [isDark]);
 
   useEffect(() => {
@@ -235,7 +319,6 @@ export function App() {
     }
   }, [project]);
 
-  // 全局 SSE 生命周期监听（直接订阅共享事件总线，不经过 App state）。
   useSessionEvents();
 
   const nav = useMemo(() => ({
@@ -288,14 +371,51 @@ export function App() {
           : route.page;
   const activeKey = pageKeyOf(route);
   const activeRouteRef = useRef(route);
-  activeRouteRef.current = route;
-
   const setPageScrollRef = useCallback((key: string, element: HTMLDivElement | null) => {
     if (element) pageScrollRefs.current.set(key, element);
     else pageScrollRefs.current.delete(key);
   }, []);
+  activeRouteRef.current = route;
 
-  // 常驻页面管理：新页面加入常驻；超过上限时按最近最少使用回收非固定页面（纯 updater，无副作用）。
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage failures.
+      }
+      return next;
+    });
+  }, []);
+
+  // 键盘发起时标记 kbd-nav 以禁用切页动画；指针按下时移除。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
+        e.preventDefault();
+        if (!e.repeat) setPaletteOpen((v) => !v);
+        return;
+      }
+      if (
+        e.key === "Tab" || e.key === "Enter" || e.key === "Escape" || e.key === " " ||
+        e.key.startsWith("Arrow")
+      ) {
+        document.documentElement.classList.add("kbd-nav");
+      }
+    };
+    const onPointerDown = () => {
+      document.documentElement.classList.remove("kbd-nav");
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, []);
+
   useEffect(() => {
     const currentRoute = activeRouteRef.current;
     setResidents((previous) => {
@@ -317,7 +437,6 @@ export function App() {
     });
   }, [activeKey]);
 
-  // 清理已回收页面的滚动位置缓存（在 effect 中执行，兼容 React StrictMode）。
   useEffect(() => {
     const currentKeys = new Set(residents.map((item) => item.key));
     for (const prevKey of previousResidentKeysRef.current) {
@@ -329,7 +448,6 @@ export function App() {
     previousResidentKeysRef.current = currentKeys;
   }, [residents]);
 
-  // 切回目标页时恢复此前记录的滚动位置（display:none 切换后在下一帧确保容器可滚动）。
   useEffect(() => {
     const previousKey = previousActiveKeyRef.current;
     if (previousKey && previousKey !== activeKey) {
@@ -353,7 +471,6 @@ export function App() {
     return undefined;
   }, [activeKey]);
 
-  // 应用启动后拉取一次任务列表，侧栏/顶栏任务徽标即可常驻显示。
   useEffect(() => {
     void useTaskCenterStore.getState().refresh();
   }, []);
@@ -397,255 +514,125 @@ export function App() {
 
   const renderPage = (resident: ResidentPage, isActive: boolean) => {
     const pageRoute = resident.route;
-    if (pageRoute.page === "dashboard") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <Dashboard nav={nav} sse={sseStatus} theme={theme} t={t} active={isActive} />
-        </div>
-      );
+    const fill = "flex h-full min-h-0 w-full min-w-0 overflow-hidden";
+    const flowPad = "mx-auto w-full max-w-[1360px] px-4 py-4 sm:px-6 sm:py-5";
+
+    switch (pageRoute.page) {
+      case "dashboard":
+        return <div className={flowPad}><Dashboard nav={nav} sse={sseStatus} theme={theme} t={t} active={isActive} /></div>;
+      case "book-create":
+        return <div className={fill}><ChatPage mode="book-create" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
+      case "book-create-form":
+        return <div className={flowPad}><BookCreate nav={nav} theme={theme} t={t} active={isActive} /></div>;
+      case "chat":
+        return <div className={fill}><ChatPage mode="project-chat" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
+      case "book":
+        return (
+          <div className={fill}>
+            <ChatPage activeBookId={pageRoute.bookId} mode="book" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} />
+            <WithSSEMessages active={isActive}>
+              {(bookSse) => (
+                <>
+                  <BookSidebar bookId={pageRoute.bookId} theme={theme} t={t} sse={bookSse} active={isActive} />
+                  <BookSidebarToggle bookId={pageRoute.bookId} theme={theme} t={t} sse={bookSse} active={isActive} />
+                </>
+              )}
+            </WithSSEMessages>
+          </div>
+        );
+      case "book-settings":
+        return <div className={flowPad}><BookDetail bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
+      case "chapter":
+        return <div className="mx-auto w-full max-w-[1200px] px-4 py-4 sm:px-6 sm:py-5"><ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} active={isActive} /></div>;
+      case "analytics":
+        return <div className={flowPad}><Analytics bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} /></div>;
+      case "services":
+        return <div className="mx-auto w-full max-w-[1320px] px-4 py-4 sm:px-6 sm:py-5"><ServiceListPage nav={nav} /></div>;
+      case "project-settings":
+        return <div className={flowPad}><ProjectSettings nav={nav} theme={theme} t={t} /></div>;
+      case "service-detail":
+        return <div className="mx-auto w-full max-w-[1240px] px-4 py-4 sm:px-6 sm:py-5"><ServiceDetailPage serviceId={pageRoute.serviceId} nav={nav} /></div>;
+      case "truth":
+        return <div className={flowPad}><TruthFiles bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} /></div>;
+      case "daemon":
+        return (
+          <div className={flowPad}>
+            <WithSSEMessages active={isActive}>
+              {(daemonSse) => <DaemonControl nav={nav} theme={theme} t={t} sse={daemonSse} />}
+            </WithSSEMessages>
+          </div>
+        );
+      case "logs":
+        return <div className="mx-auto w-full max-w-[1520px] px-4 py-4 sm:px-6 sm:py-5"><LogViewer nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} {...(pageRoute.taskId ? { taskId: pageRoute.taskId } : {})} /></div>;
+      case "diagnostics":
+        return <div className={flowPad}><DiagnosticsPage nav={nav} active={isActive} /></div>;
+      case "genres":
+        return <div className={flowPad}><GenreManager nav={nav} theme={theme} t={t} /></div>;
+      case "style":
+        return <div className={flowPad}><StyleManager nav={nav} theme={theme} t={t} /></div>;
+      case "translation":
+        return <div className="mx-auto w-full max-w-[1440px] px-4 py-4 sm:px-6 sm:py-5"><TranslationManager nav={nav} theme={theme} t={t} /></div>;
+      case "import":
+        return <div className={flowPad}><ImportManager nav={nav} theme={theme} t={t} initialTab={pageRoute.tab} /></div>;
+      case "radar":
+        return <div className={flowPad}><RadarView nav={nav} theme={theme} t={t} /></div>;
+      case "doctor":
+        return <div className="mx-auto w-full max-w-[1100px] px-4 py-4 sm:px-6 sm:py-5"><DoctorView nav={nav} theme={theme} t={t} /></div>;
+      case "play":
+        return <div className="mx-auto w-full max-w-[980px] px-4 py-4 sm:px-6 sm:py-5"><StoryPlayer projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
+      case "film":
+        return <div className="mx-auto w-full max-w-[1240px] px-4 py-4 sm:px-6 sm:py-5"><StoryGraphTree projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
+      case "film-author":
+        return <div className={fill}><ChatPage activeBookId={pageRoute.projectId} mode="interactive-film-authoring" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
+      case "film-studio":
+        return (
+          <div className="flex h-full min-h-[480px] w-full flex-col overflow-hidden">
+            <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">{tr("加载创作向导…", "Loading creation wizard…")}</div>}>
+              <WithSSEMessages active={isActive}>
+                {(filmSse) => <FilmWizard projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} sse={filmSse} />}
+              </WithSSEMessages>
+            </Suspense>
+          </div>
+        );
+      case "flow":
+        return (
+          <div className="h-full min-h-[480px] w-full overflow-hidden">
+            <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">{tr("加载流程图…", "Loading flow view…")}</div>}>
+              <FlowView projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} />
+            </Suspense>
+          </div>
+        );
+      case "creation":
+        return (
+          <div className="h-full min-h-0 w-full overflow-hidden">
+            <WithSSEMessages active={isActive}>
+              {(creationSse) => (
+                <LiveStudio
+                  nav={nav}
+                  sse={creationSse}
+                  active={isActive}
+                  {...(pageRoute.bookId ? { bookId: pageRoute.bookId } : {})}
+                />
+              )}
+            </WithSSEMessages>
+          </div>
+        );
+      default:
+        return null;
     }
-    if (isBookCreateChatRoute(pageRoute)) {
-      return (
-        <div className="absolute inset-0 flex min-w-0">
-          <ChatPage mode="book-create" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "book-create-form") {
-      return (
-        <div className="mx-auto w-full max-w-5xl px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <BookCreate nav={nav} theme={theme} t={t} active={isActive} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "chat") {
-      return (
-        <div className="absolute inset-0 flex min-w-0">
-          <ChatPage mode="project-chat" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "book") {
-      return (
-        <div className="absolute inset-0 flex min-w-0">
-          <ChatPage
-            activeBookId={pageRoute.bookId}
-            mode="book"
-            nav={nav}
-            theme={theme}
-            t={t}
-            sse={sseStatus}
-            active={isActive}
-          />
-          <WithSSEMessages active={isActive}>
-            {(bookSse) => (
-              <>
-                <BookSidebar bookId={pageRoute.bookId} theme={theme} t={t} sse={bookSse} active={isActive} />
-                <BookSidebarToggle bookId={pageRoute.bookId} theme={theme} t={t} sse={bookSse} active={isActive} />
-              </>
-            )}
-          </WithSSEMessages>
-        </div>
-      );
-    }
-    if (pageRoute.page === "book-settings") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <BookDetail bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "chapter") {
-      return (
-        <div className="mx-auto w-full max-w-[1400px] px-4 py-8 sm:px-6 lg:px-10 lg:py-14 2xl:px-12 fade-in">
-          <ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "analytics") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <Analytics bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "services") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <ServiceListPage nav={nav} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "project-settings") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <ProjectSettings nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "service-detail") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <ServiceDetailPage serviceId={pageRoute.serviceId} nav={nav} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "truth") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <TruthFiles bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "daemon") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <WithSSEMessages active={isActive}>
-            {(daemonSse) => (
-              <DaemonControl nav={nav} theme={theme} t={t} sse={daemonSse} />
-            )}
-          </WithSSEMessages>
-        </div>
-      );
-    }
-    if (pageRoute.page === "logs") {
-      return (
-        <div className="max-w-6xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <LogViewer
-            nav={nav}
-            theme={theme}
-            t={t}
-            sse={sseStatus}
-            active={isActive}
-            {...(pageRoute.taskId ? { taskId: pageRoute.taskId } : {})}
-          />
-        </div>
-      );
-    }
-    if (pageRoute.page === "diagnostics") {
-      return <DiagnosticsPage nav={nav} active={isActive} />;
-    }
-    if (pageRoute.page === "genres") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <GenreManager nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "style") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <StyleManager nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "translation") {
-      return (
-        <div className="max-w-6xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <TranslationManager nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "import") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <ImportManager nav={nav} theme={theme} t={t} initialTab={pageRoute.tab} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "radar") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <RadarView nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "doctor") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <DoctorView nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "play") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <StoryPlayer projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "film") {
-      return (
-        <div className="max-w-4xl mx-auto px-5 py-8 md:px-10 lg:py-14 fade-in">
-          <StoryGraphTree projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} />
-        </div>
-      );
-    }
-    if (pageRoute.page === "film-author") {
-      return (
-        <div className="absolute inset-0 flex min-w-0">
-          <ChatPage
-            activeBookId={pageRoute.projectId}
-            mode="interactive-film-authoring"
-            nav={nav}
-            theme={theme}
-            t={t}
-            sse={sseStatus}
-            active={isActive}
-          />
-        </div>
-      );
-    }
-    if (pageRoute.page === "film-studio") {
-      return (
-        <Suspense fallback={<div className="p-6 text-sm">{tr("加载创作向导…", "Loading creation wizard…")}</div>}>
-          <WithSSEMessages active={isActive}>
-            {(filmSse) => (
-              <FilmWizard projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} sse={filmSse} />
-            )}
-          </WithSSEMessages>
-        </Suspense>
-      );
-    }
-    if (pageRoute.page === "flow") {
-      return (
-        <Suspense fallback={<div className="p-6 text-sm">{tr("加载流程图…", "Loading flow view…")}</div>}>
-          <FlowView projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} />
-        </Suspense>
-      );
-    }
-    if (pageRoute.page === "creation") {
-      return (
-        <WithSSEMessages active={isActive}>
-          {(creationSse) => (
-            <LiveStudio
-              nav={nav}
-              sse={creationSse}
-              active={isActive}
-              {...(pageRoute.bookId ? { bookId: pageRoute.bookId } : {})}
-            />
-          )}
-        </WithSSEMessages>
-      );
-    }
-    return null;
   };
 
   const startupGate = deriveStartupGate({ ready, projectError });
   const headerLabel = resolveHeaderLabel(route, t, bookTitleMap);
-  const isDashboard = route.page === "dashboard";
 
   if (startupGate === "error") {
     return (
       <ErrorBoundary scope="app">
         <div className="min-h-screen bg-background flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-2xl border border-destructive/30 bg-destructive/5 p-6 space-y-4">
-            <div>
-              <h1 className="text-lg font-semibold text-destructive">无法加载项目配置 / Failed to load project config</h1>
-              <p className="mt-2 text-sm text-muted-foreground break-all">{projectError}</p>
-            </div>
-            {/* 项目配置没加载出来，语言未知，所以这屏中英双语并排展示。 */}
-            <p className="text-sm text-muted-foreground">
+          <div role="alert" className="max-w-lg w-full rounded-lg border border-[var(--color-border-default)] bg-card p-6 space-y-4">
+            <h1 className="text-[15px] font-semibold text-danger-text">无法加载项目配置 / Failed to load project config</h1>
+            <p className="text-xs text-foreground break-all">{projectError}</p>
+            <p className="text-xs text-muted-foreground leading-5">
               请检查项目根目录下的 inkos.json 是否存在且为合法 JSON，然后重试。
               <br />
               Check that inkos.json in the project root exists and is valid JSON, then retry.
@@ -653,7 +640,7 @@ export function App() {
             <button
               type="button"
               onClick={() => void refetchProject({ force: true })}
-              className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+              className="yz-btn yz-btn-primary"
             >
               重试 / Retry
             </button>
@@ -665,8 +652,9 @@ export function App() {
 
   if (startupGate === "loading") {
     return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="w-12 h-12 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-3" role="status">
+        <InkosLogo className="h-7 w-7 text-ink-accent" />
+        <span className="text-xs text-muted-foreground">{tr("正在加载项目配置…", "Loading project configuration…")}</span>
       </div>
     );
   }
@@ -680,97 +668,176 @@ export function App() {
     );
   }
 
+  const showBookContextBar =
+    route.page === "book" ||
+    route.page === "book-settings" ||
+    route.page === "chapter" ||
+    route.page === "truth" ||
+    route.page === "analytics";
+  const contextBookId = "bookId" in route ? route.bookId : undefined;
+  const activeBookTitle = contextBookId ? (bookTitleMap.get(contextBookId) ?? contextBookId) : "";
+
   return (
     <ErrorBoundary scope="app">
-      <div className="h-screen bg-background text-foreground flex overflow-hidden font-sans relative z-[1]">
-        {/* Left Sidebar */}
-        <Sidebar nav={nav} activePage={activePage} t={t} />
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground font-sans">
+        {/* Top Bar (48px) */}
+        <header className="flex h-12 shrink-0 min-w-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2.5 sm:px-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label={sidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
+              title={sidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
+              aria-pressed={sidebarCollapsed}
+              data-action="toggle-sidebar"
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <PanelLeft size={16} aria-hidden="true" />
+            </button>
 
-        {/* Center Content */}
-        <div className="flex-1 flex flex-col min-w-0 bg-background/30">
-          {/* Header Strip — responsive down to 960×640 without horizontal overflow */}
-          <header className="h-14 shrink-0 flex items-center justify-between gap-2 px-4 lg:px-8 border-b border-border/40 min-w-0">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={nav.toDashboard}
+              title={tr("返回作品库", "Back to library")}
+              className="flex h-8 shrink-0 items-center gap-2 rounded-md px-1.5 text-left transition-colors hover:bg-secondary/70"
+            >
+              <InkosLogo className="h-5 w-5 shrink-0 text-ink-accent" />
+              <span className="whitespace-nowrap text-[14px] font-semibold text-foreground">砚舟小说工作台</span>
+            </button>
+
+            <span aria-hidden="true" className="mx-1 hidden h-4 w-px shrink-0 bg-[var(--color-border-default)] sm:block" />
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={headerLabel}>
+              {isDashboard ? tr("作品库", "Library") : headerLabel}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label={tr("打开快速跳转", "Open quick jump")}
+              title={`${tr("快速跳转", "Quick jump")} (Ctrl+K)`}
+              data-action="open-command-palette"
+              className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <Search size={14} aria-hidden="true" />
+              <span className="hidden lg:inline">{tr("快速跳转", "Quick jump")}</span>
+            </button>
+
+            <HeaderTaskChip onCreationPage={route.page === "creation"} onOpenCreation={() => nav.toCreation()} />
+
+            <FeedbackHeaderLink />
+
+            <button
+              type="button"
+              onClick={toggleReduced}
+              aria-pressed={reducedMotion}
+              aria-label={tr("减少动态效果", "Reduce motion")}
+              title={tr("减少动态效果", "Reduce motion")}
+              data-action="toggle-motion"
+              className={cn(
+                "flex size-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                reducedMotion ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+              )}
+            >
+              <Waves size={15} aria-hidden="true" />
+            </button>
+
+            <div className="flex shrink-0 items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("界面语言", "Interface language")}>
               <button
                 type="button"
-                onClick={nav.toDashboard}
-                title={headerLabel}
-                className="inline-flex min-w-0 max-w-full items-center gap-1.5 lg:gap-2 rounded-lg border border-border/50 bg-card/70 px-2.5 lg:px-3.5 py-1.5 text-[14px] lg:text-[16px] font-semibold text-foreground hover:bg-secondary/50 transition-colors"
+                disabled={langSwitching}
+                onClick={() => void handleSwitchLanguage("zh")}
+                aria-pressed={currentLang === "zh"}
+                className={cn(
+                  "h-6 rounded-[4px] px-1.5 text-xs font-medium transition-colors disabled:opacity-50",
+                  currentLang === "zh" ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
               >
-                <House size={16} className="shrink-0" />
-                <span className="shrink-0 hidden sm:inline">{t("bread.home")}</span>
-                <span className="text-muted-foreground/70 shrink-0 hidden sm:inline">/</span>
-                <span className={`truncate ${isDashboard ? "font-serif" : ""}`}>{headerLabel}</span>
+                中
+              </button>
+              <button
+                type="button"
+                disabled={langSwitching}
+                onClick={() => void handleSwitchLanguage("en")}
+                aria-pressed={currentLang === "en"}
+                className={cn(
+                  "h-6 rounded-[4px] px-1.5 text-xs font-medium transition-colors disabled:opacity-50",
+                  currentLang === "en" ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                EN
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 lg:gap-3 shrink-0">
-              <HeaderTaskChip
-                onCreationPage={route.page === "creation"}
-                onOpenCreation={() => nav.toCreation()}
+            <button
+              type="button"
+              onClick={() => setTheme(isDark ? "light" : "dark")}
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              aria-label={isDark ? tr("切换到浅色主题", "Switch to light theme") : tr("切换到深色主题", "Switch to dark theme")}
+              title={isDark ? tr("切换到浅色主题", "Switch to light theme") : tr("切换到深色主题", "Switch to dark theme")}
+              data-action="toggle-theme"
+            >
+              {isDark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+            </button>
+          </div>
+        </header>
+
+        {/* Body: Sidebar + Workbench */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <Sidebar nav={nav} activePage={activePage} collapsed={sidebarCollapsed} t={t} />
+
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            {showBookContextBar && contextBookId ? (
+              <BookContextBar
+                route={route}
+                bookId={contextBookId}
+                bookTitle={activeBookTitle}
+                books={booksSummary?.books ?? []}
               />
-              <div className="hidden md:flex shrink-0">
-                <FeedbackHeaderLink />
-              </div>
-              <div className="flex gap-0.5 bg-muted/50 rounded-lg p-0.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={langSwitching}
-                  onClick={() => void handleSwitchLanguage("zh")}
-                  className={`px-2 py-1 text-[13px] lg:text-[15px] font-medium rounded-md disabled:opacity-50 ${currentLang === "zh" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
-                >
-                  中
-                </button>
-                <button
-                  type="button"
-                  disabled={langSwitching}
-                  onClick={() => void handleSwitchLanguage("en")}
-                  className={`px-2 py-1 text-[13px] lg:text-[15px] font-medium rounded-md disabled:opacity-50 ${currentLang === "en" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"}`}
-                >
-                  EN
-                </button>
-              </div>
+            ) : null}
 
-              <button
-                type="button"
-                onClick={() => setTheme(isDark ? "light" : "dark")}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors shrink-0"
-                aria-label={isDark ? tr("切换到浅色主题", "Switch to light theme") : tr("切换到深色主题", "Switch to dark theme")}
-              >
-                {isDark ? <Sun size={18} /> : <Moon size={18} />}
-              </button>
-            </div>
-          </header>
-
-          {/* Main Content Area：每个常驻页面拥有独立滚动容器，隐藏页面 display:none 跳过布局与绘制。 */}
-          <main className="flex-1 relative overflow-hidden">
-            {residents.map((resident) => {
-              const isActive = resident.key === activeKey;
-              const pageRoute = isActive ? route : resident.route;
-              const currentResident = isActive ? { key: resident.key, route: pageRoute } : resident;
-              return (
-                <div
-                  key={resident.key}
-                  data-page-key={resident.key}
-                  data-route-active={isActive ? "true" : "false"}
-                  aria-hidden={isActive ? undefined : true}
-                  inert={isActive ? undefined : true}
-                  ref={(element) => setPageScrollRef(resident.key, element)}
-                  onScroll={(event) => {
-                    if (isActive) {
-                      scrollPositionsRef.current.set(resident.key, (event.currentTarget as HTMLDivElement).scrollTop);
-                    }
-                  }}
-                  className={`absolute inset-0 overflow-y-auto overflow-x-hidden ${isActive ? "page-enter" : "page-hidden"}`}
-                >
-                  <ErrorBoundary scope="page" resetKey={resident.key}>
-                    {renderPage(currentResident, isActive)}
-                  </ErrorBoundary>
-                </div>
-              );
-            })}
-          </main>
+            <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+              {residents.map((resident) => {
+                const isActive = resident.key === activeKey;
+                const pageRoute = isActive ? route : resident.route;
+                const currentResident = isActive ? { key: resident.key, route: pageRoute } : resident;
+                return (
+                  <div
+                    key={resident.key}
+                    data-page-key={resident.key}
+                    data-route-active={isActive ? "true" : "false"}
+                    aria-hidden={isActive ? undefined : true}
+                    inert={isActive ? undefined : true}
+                    ref={(element) => setPageScrollRef(resident.key, element)}
+                    onScroll={(event) => {
+                      if (isActive) {
+                        scrollPositionsRef.current.set(resident.key, (event.currentTarget as HTMLDivElement).scrollTop);
+                      }
+                    }}
+                    className={`absolute inset-0 overflow-y-auto overflow-x-hidden ${isActive ? "page-enter" : "page-hidden"}`}
+                  >
+                    <ErrorBoundary scope="page" resetKey={resident.key}>
+                      {renderPage(currentResident, isActive)}
+                    </ErrorBoundary>
+                  </div>
+                );
+              })}
+            </main>
+          </div>
         </div>
+
+        <CommandPalette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          nav={nav}
+          isDark={isDark}
+          onToggleTheme={() => setTheme(isDark ? "light" : "dark")}
+          reducedMotion={reducedMotion}
+          onToggleMotion={toggleReduced}
+          currentLang={currentLang}
+          onSwitchLanguage={(lang) => { void handleSwitchLanguage(lang); }}
+        />
         <ToastHost />
       </div>
     </ErrorBoundary>

@@ -14,40 +14,20 @@ interface Nav {
   toServiceDetail: (id: string) => void;
 }
 
-function SkeletonCard() {
-  return (
-    <div className="rounded-lg border border-border/30 p-5 animate-pulse">
-      <div className="flex items-center justify-between mb-3">
-        <div className="h-4 w-24 bg-muted rounded" />
-        <div className="w-2 h-2 rounded-full bg-muted" />
-      </div>
-      <div className="h-3 w-16 bg-muted/60 rounded" />
-    </div>
-  );
-}
-
 function ServiceCard({ svc, onClick }: { svc: ServiceInfo; onClick: () => void }) {
   const quickLinks = getServiceQuickLinks(svc.service);
   return (
-    <div
-      className={[
-        "flex min-h-[92px] flex-col gap-2 rounded-lg border p-5 text-left transition-all hover:shadow-sm",
-        svc.connected
-          ? "border-emerald-500/30 bg-emerald-500/[0.03]"
-          : "border-dashed border-border/40",
-      ].join(" ")}
-    >
-      <button onClick={onClick} className="flex flex-1 flex-col gap-2 text-left">
-        <div className="flex items-center justify-between gap-3">
-          <span className="truncate text-sm font-medium">{svc.label}</span>
-          <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${svc.connected ? "bg-emerald-500" : "bg-muted-foreground/30"}`} />
-        </div>
-        <span className="text-xs text-muted-foreground/60">
+    <div className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2 transition-colors hover:bg-rail/60">
+      <button type="button" onClick={onClick} className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left">
+        <span className="min-w-0 truncate text-[13px] font-medium text-foreground" title={svc.label}>{svc.label}</span>
+        <span className={`shrink-0 text-xs ${svc.connected ? "text-[var(--color-status-success-text)]" : "text-muted-foreground"}`}>
           {svc.connected ? tr("已连接", "Connected") : tr("未配置", "Not configured")}
         </span>
       </button>
       {quickLinks.length > 0 && (
-        <ServiceQuickLinks serviceId={svc.service} variant="card" className="pt-1" />
+        <div className="shrink-0">
+          <ServiceQuickLinks serviceId={svc.service} variant="card" />
+        </div>
       )}
     </div>
   );
@@ -156,104 +136,61 @@ function CoverConfigCard() {
   if (providers.length === 0 && status !== "error") return null;
 
   return (
-    <section className="rounded-xl border border-border/50 bg-card/50 p-4 space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-medium text-foreground">{tr("封面生成", "Cover generation")}</h2>
-          <p className="mt-1 text-xs text-muted-foreground/70">
-            {tr(
-              "只配置封面通道和模型；封面尺寸由短篇封面提示词和内部默认处理。",
-              "Only configures the cover provider and model; cover size is handled by the short-story cover prompt and internal defaults.",
-            )}
-          </p>
+    <details className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3.5 py-3">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-semibold text-foreground select-none">
+        <span>{tr("封面生成", "Cover generation")}</span>
+        <span className="text-xs font-normal text-muted-foreground">{tr("展开/收起封面模型配置", "Cover provider & model")}</span>
+      </summary>
+      <div className="mt-3 space-y-3 border-t border-[var(--color-border-subtle)] pt-3">
+        <p className="text-xs text-muted-foreground">
+          {tr("只配置封面通道和模型；封面尺寸由短篇封面提示词和内部默认处理。", "Only configures the cover provider and model.")}
+          {selected?.connected ? <span className="ml-2 text-[var(--color-status-success-text)]">{tr("已有密钥", "Key saved")}</span> : null}
+        </p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className="block text-xs font-medium text-muted-foreground">
+            <span className="mb-1 block">{tr("服务", "Service")}</span>
+            <select value={service} onChange={(event) => handleServiceChange(event.target.value)} className="yz-input font-normal text-foreground">
+              {providers.map((provider) => (
+                <option key={provider.service} value={provider.service}>{provider.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-muted-foreground">
+            <span className="mb-1 block">{tr("封面模型", "Cover model")}</span>
+            <select value={model} onChange={(event) => setModel(event.target.value)} className="yz-input font-normal text-foreground">
+              {(selected?.models ?? [model]).map((item) => (
+                <option key={item} value={item}>{item}</option>
+              ))}
+            </select>
+          </label>
         </div>
-        {selected?.connected && (
-          <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
-            {tr("已有密钥", "Key saved")}
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">Base URL</span>
+          <input type="url" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} placeholder={selected?.baseUrl ?? "https://example.com/v1"} className="yz-input font-mono font-normal" />
+          <span className="mt-1 block text-xs font-normal text-muted-foreground">{tr("留空使用该服务的默认地址；自定义地址会作为封面生成 API 根路径。", "Leave blank to use provider default.")}</span>
+        </label>
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">API Key</span>
+          <span className="relative block">
+            <input type={showKey ? "text" : "password"} value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="sk-..." className="yz-input pr-10 font-mono font-normal" />
+            <button type="button" onClick={() => setShowKey((value) => !value)} aria-label={showKey ? tr("隐藏密钥", "Hide API key") : tr("显示密钥", "Show API key")} className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground">
+              {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+            </button>
           </span>
-        )}
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-2">
-        <label className="space-y-1.5">
-          <span className="block text-xs font-medium text-muted-foreground/70">{tr("服务", "Service")}</span>
-          <select
-            value={service}
-            onChange={(event) => handleServiceChange(event.target.value)}
-            className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm"
-          >
-            {providers.map((provider) => (
-              <option key={provider.service} value={provider.service}>{provider.label}</option>
-            ))}
-          </select>
         </label>
-        <label className="space-y-1.5">
-          <span className="block text-xs font-medium text-muted-foreground/70">{tr("封面模型", "Cover model")}</span>
-          <select
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm"
-          >
-            {(selected?.models ?? [model]).map((item) => (
-              <option key={item} value={item}>{item}</option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      <label className="space-y-1.5">
-        <span className="block text-xs font-medium text-muted-foreground/70">Base URL</span>
-        <input
-          type="url"
-          value={baseUrl}
-          onChange={(event) => setBaseUrl(event.target.value)}
-          placeholder={selected?.baseUrl ?? "https://example.com/v1"}
-          className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono"
-        />
-        <span className="block text-[11px] leading-5 text-muted-foreground/55">
-          {tr(
-            "留空使用该服务的默认地址；自定义地址会作为封面生成 API 根路径。",
-            "Leave blank to use the provider default; a custom value becomes the cover generation API root.",
-          )}
-        </span>
-      </label>
-
-      <label className="space-y-1.5">
-        <span className="block text-xs font-medium text-muted-foreground/70">API Key</span>
-        <div className="relative">
-          <input
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(event) => setApiKey(event.target.value)}
-            placeholder="sk-..."
-            className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 pr-10 text-sm font-mono"
-          />
-          <button
-            type="button"
-            onClick={() => setShowKey((value) => !value)}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/50 hover:text-muted-foreground"
-          >
-            {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={handleSave} disabled={status === "saving" || !selected} className="yz-btn yz-btn-primary">
+            {status === "saving" && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+            {tr("保存封面配置", "Save cover config")}
           </button>
+          {message && (
+            <span role={status === "error" ? "alert" : "status"} className={`text-xs ${status === "error" ? "text-danger-text" : "text-[var(--color-status-success-text)]"}`}>
+              {message}
+            </span>
+          )}
         </div>
-      </label>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          onClick={handleSave}
-          disabled={status === "saving" || !selected}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
-        >
-          {status === "saving" && <Loader2 size={12} className="animate-spin" />}
-          {tr("保存封面配置", "Save cover config")}
-        </button>
-        {message && (
-          <span className={`text-xs ${status === "error" ? "text-destructive" : "text-emerald-500"}`}>
-            {message}
-          </span>
-        )}
       </div>
-    </section>
+    </details>
   );
 }
 
@@ -333,162 +270,136 @@ export function ServiceListPage({ nav }: { nav: Nav }) {
   const showCustomSection = !loading && selectedGroups.size === 0 && (filteredCustom.length > 0 || canCreateCustom);
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <button
-          onClick={nav.toDashboard}
-          className="inline-flex items-center rounded-lg border border-border/50 bg-card/60 px-3 py-1.5 font-medium text-foreground hover:bg-secondary/50 transition-colors"
-        >
-          {tr("首页", "Home")}
-        </button>
-        <span className="text-border">/</span>
-        <span className="text-foreground">{tr("服务商管理", "Providers")}</span>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{tr("服务商管理", "Providers")}</h1>
+        <span className="text-xs tabular-nums text-muted-foreground">
+          {tr(`已连接 ${connectedCount} / ${services.length} 个服务`, `Connected ${connectedCount} of ${services.length}`)}
+        </span>
       </div>
-
-      <h1 className="font-serif text-2xl">{tr("服务商管理", "Providers")}</h1>
 
       <ServiceConfigSourceCard onChange={() => { void refreshServices(); }} />
 
       <LocalAgentPanel onChanged={() => { void refreshServices(); }} />
 
-      <CoverConfigCard />
-
-      <div className="relative">
-        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/40" />
-        <input
-          type="text"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={tr("搜索服务商", "Search providers")}
-          className="w-full rounded-lg border border-border/60 bg-background py-2 pl-9 pr-9 text-sm outline-none focus:border-primary/50"
-        />
-        {query && (
-          <button
-            onClick={() => setQuery("")}
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/50 hover:text-muted-foreground"
-            aria-label={tr("清空搜索", "Clear search")}
-          >
-            <X size={14} />
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <button
-          onClick={() => setSelectedGroups(new Set())}
-          className={[
-            "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors",
-            selectedGroups.size === 0
-              ? "border-foreground bg-foreground text-background"
-              : "border-border/60 text-muted-foreground hover:bg-secondary/50",
-          ].join(" ")}
-        >
-          {tr("全部", "All")} {bankServices.length}
-        </button>
-        {GROUP_ORDER.map((group) => {
-          const selected = selectedGroups.has(group);
-          return (
-            <button
-              key={group}
-              onClick={() => toggleGroup(group)}
-              className={[
-                "inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs transition-colors",
-                selected
-                  ? "border-foreground bg-foreground text-background"
-                  : "border-border/60 text-muted-foreground hover:bg-secondary/50",
-              ].join(" ")}
-            >
-              {selected && <Check size={12} />}
-              {getGroupShortLabel(group)} {groupCounts[group]}
-            </button>
-          );
-        })}
-        {selectedGroups.size > 0 && (
-          <button
-            onClick={() => setSelectedGroups(new Set())}
-            className="inline-flex items-center rounded-full px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {tr("清除筛选", "Clear filters")}
-          </button>
-        )}
-      </div>
-
-      <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-muted-foreground">
-        <input
-          type="checkbox"
-          checked={onlyConnected}
-          onChange={(event) => setOnlyConnected(event.target.checked)}
-        />
-        <span>{tr("只看已连接", "Connected only")} ({connectedCount})</span>
-      </label>
-
-      <div className="h-px bg-border/30" />
-
-      {loading && (
-        <div className="grid grid-cols-2 gap-3">
-          {Array.from({ length: 6 }, (_, i) => <SkeletonCard key={i} />)}
-        </div>
-      )}
-
-      {!loading && GROUP_ORDER.map((group) => {
-        const list = byGroup[group];
-        if (!list || list.length === 0) return null;
-        return (
-          <section key={group} className="space-y-3">
-            <div className="space-y-1">
-              <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground/70">
-                {getGroupLabel(group)}
-              </h2>
-              {getGroupDescription(group) && (
-                <p className="text-xs text-muted-foreground/60">
-                  {getGroupDescription(group)}
-                </p>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              {list.map((svc) => (
-                <ServiceCard
-                  key={svc.service}
-                  svc={svc}
-                  onClick={() => nav.toServiceDetail(svc.service)}
-                />
-              ))}
-            </div>
-          </section>
-        );
-      })}
-
-      {showCustomSection && (
-        <section className="space-y-3">
-          <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground/70">
-            {tr("自定义服务", "Custom services")}
-          </h2>
-          <div className="grid grid-cols-2 gap-3">
-            {filteredCustom.map((svc) => (
-              <ServiceCard
-                key={svc.service}
-                svc={svc}
-                onClick={() => nav.toServiceDetail(svc.service)}
-              />
-            ))}
-            {canCreateCustom && (
+      <section aria-label={tr("服务商目录", "Provider catalog")} className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
+        <div className="space-y-2.5 border-b border-[var(--color-border-subtle)] p-3">
+          <div className="relative max-w-md">
+            <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={tr("搜索服务商", "Search providers")}
+              aria-label={tr("搜索服务商", "Search providers")}
+              className="yz-input pl-8 pr-8"
+            />
+            {query && (
               <button
-                onClick={() => nav.toServiceDetail("custom")}
-                className="flex min-h-[92px] flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-border/40 p-5 text-muted-foreground/60 transition-all hover:border-primary/30 hover:text-muted-foreground"
+                type="button"
+                onClick={() => setQuery("")}
+                aria-label={tr("清空搜索", "Clear search")}
+                title={tr("清空搜索", "Clear search")}
+                className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
               >
-                <Plus size={18} />
-                <span className="text-xs">{tr("自定义服务", "Custom service")}</span>
+                <X size={13} aria-hidden="true" />
               </button>
             )}
           </div>
-        </section>
-      )}
 
-      {!loading && filtered.length === 0 && filteredCustom.length === 0 && !canCreateCustom && (
-        <div className="rounded-lg border border-dashed border-border/40 p-8 text-center text-sm text-muted-foreground">
-          {tr("没有匹配的服务商", "No matching providers")}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSelectedGroups(new Set())}
+              aria-pressed={selectedGroups.size === 0}
+              className={`h-7 rounded-md border px-2 text-xs font-medium transition-colors ${selectedGroups.size === 0 ? "border-[var(--color-border-default)] bg-selected text-accent-foreground" : "border-[var(--color-border-subtle)] text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+            >
+              {tr("全部", "All")} {bankServices.length}
+            </button>
+            {GROUP_ORDER.map((group) => {
+              const selected = selectedGroups.has(group);
+              return (
+                <button
+                  key={group}
+                  type="button"
+                  onClick={() => toggleGroup(group)}
+                  aria-pressed={selected}
+                  className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs transition-colors ${selected ? "border-[var(--color-border-default)] bg-selected font-medium text-accent-foreground" : "border-[var(--color-border-subtle)] text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                >
+                  {selected && <Check size={12} aria-hidden="true" />}
+                  <span>{getGroupShortLabel(group)}</span>
+                  <span className="tabular-nums">{groupCounts[group]}</span>
+                </button>
+              );
+            })}
+            {selectedGroups.size > 0 && (
+              <button type="button" onClick={() => setSelectedGroups(new Set())} className="h-7 px-2 text-xs text-ink-accent hover:underline">
+                {tr("清除筛选", "Clear filters")}
+              </button>
+            )}
+
+            <label className="ml-auto inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted-foreground">
+              <input type="checkbox" checked={onlyConnected} onChange={(event) => setOnlyConnected(event.target.checked)} />
+              <span className="tabular-nums">{tr("只看已连接", "Connected only")} ({connectedCount})</span>
+            </label>
+          </div>
         </div>
-      )}
+
+        {loading && (
+          <div className="space-y-2 p-3" aria-busy="true">
+            {Array.from({ length: 6 }, (_, i) => <div key={i} className="h-10 rounded-md bg-well" />)}
+          </div>
+        )}
+
+        {!loading && GROUP_ORDER.map((group) => {
+          const list = byGroup[group];
+          if (!list || list.length === 0) return null;
+          return (
+            <section key={group} className="border-b border-[var(--color-border-subtle)] px-3 py-3 last:border-b-0">
+              <div className="mb-2">
+                <h2 className="text-[13px] font-semibold text-foreground">{getGroupLabel(group)}</h2>
+                {getGroupDescription(group) && (
+                  <p className="mt-0.5 text-xs text-muted-foreground">{getGroupDescription(group)}</p>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                {list.map((svc) => (
+                  <ServiceCard key={svc.service} svc={svc} onClick={() => nav.toServiceDetail(svc.service)} />
+                ))}
+              </div>
+            </section>
+          );
+        })}
+
+        {showCustomSection && (
+          <section className="border-b border-[var(--color-border-subtle)] px-3 py-3 last:border-b-0">
+            <h2 className="mb-2 text-[13px] font-semibold text-foreground">{tr("自定义服务", "Custom services")}</h2>
+            <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+              {filteredCustom.map((svc) => (
+                <ServiceCard key={svc.service} svc={svc} onClick={() => nav.toServiceDetail(svc.service)} />
+              ))}
+              {canCreateCustom && (
+                <button
+                  type="button"
+                  onClick={() => nav.toServiceDetail("custom")}
+                  className="flex items-center justify-center gap-1.5 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  <span>{tr("自定义服务", "Custom service")}</span>
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {!loading && filtered.length === 0 && filteredCustom.length === 0 && !canCreateCustom && (
+          <div className="px-4 py-8 text-center text-xs text-muted-foreground">
+            {tr("没有匹配的服务商", "No matching providers")}
+          </div>
+        )}
+      </section>
+
+      <CoverConfigCard />
     </div>
   );
 }

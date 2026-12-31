@@ -2,16 +2,15 @@ import { useApi, postApi } from "../hooks/use-api";
 import { useEffect, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
-import { useColors } from "../hooks/use-colors";
 import type { SSEMessage } from "../hooks/use-sse";
 import { shouldRefetchDaemonStatus } from "../hooks/use-book-activity";
+import { StatusBadge } from "../components/primitives";
 
 interface Nav {
   toDashboard: () => void;
 }
 
-export function DaemonControl({ nav, theme, t, sse }: { nav: Nav; theme: Theme; t: TFunction; sse: { messages: ReadonlyArray<SSEMessage> } }) {
-  const c = useColors(theme);
+export function DaemonControl({ nav: _nav, theme: _theme, t, sse }: { nav: Nav; theme: Theme; t: TFunction; sse: { messages: ReadonlyArray<SSEMessage> } }) {
   const { data, refetch } = useApi<{ running: boolean }>("/daemon");
   const [loading, setLoading] = useState(false);
 
@@ -52,65 +51,49 @@ export function DaemonControl({ nav, theme, t, sse }: { nav: Nav; theme: Theme; 
   const isRunning = data?.running ?? false;
 
   return (
-    <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
-        <span className="text-foreground">{t("nav.daemon")}</span>
-      </div>
-
-      <div className="flex items-baseline justify-between">
-        <h1 className="font-serif text-3xl">{t("daemon.title")}</h1>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <span className={`text-sm uppercase tracking-wide font-medium ${isRunning ? "text-emerald-500" : "text-muted-foreground"}`}>
+          <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{t("daemon.title")}</h1>
+          <StatusBadge tone={isRunning ? "success" : "neutral"}>
             {isRunning ? t("daemon.running") : t("daemon.stopped")}
-          </span>
-          {isRunning ? (
-            <button
-              onClick={handleStop}
-              disabled={loading}
-              className={`px-4 py-2.5 text-sm rounded-md ${c.btnDanger} disabled:opacity-50`}
-            >
-              {loading ? t("daemon.stopping") : t("daemon.stop")}
-            </button>
-          ) : (
-            <button
-              onClick={handleStart}
-              disabled={loading}
-              className={`px-4 py-2.5 text-sm rounded-md ${c.btnPrimary} disabled:opacity-50`}
-            >
-              {loading ? t("daemon.starting") : t("daemon.start")}
-            </button>
-          )}
+          </StatusBadge>
         </div>
+        {isRunning ? (
+          <button type="button" onClick={handleStop} disabled={loading} className="yz-btn yz-btn-outline text-danger-text">
+            {loading ? t("daemon.stopping") : t("daemon.stop")}
+          </button>
+        ) : (
+          <button type="button" onClick={handleStart} disabled={loading} className="yz-btn yz-btn-primary">
+            {loading ? t("daemon.starting") : t("daemon.start")}
+          </button>
+        )}
       </div>
 
-      {/* Daemon event log */}
-      <div className={`border ${c.cardStatic} rounded-lg`}>
-        <div className="px-5 py-3.5 border-b border-border">
-          <span className="text-sm uppercase tracking-wide text-muted-foreground font-medium">{t("daemon.eventLog")}</span>
+      <section className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]" aria-label={t("daemon.eventLog")}>
+        <div className="border-b border-[var(--color-border-subtle)] px-3 py-2 text-xs font-medium text-foreground">
+          {t("daemon.eventLog")}
         </div>
-        <div className="p-4 max-h-[500px] overflow-y-auto">
+        <div className="max-h-[500px] overflow-y-auto bg-well p-3 font-mono text-xs leading-6">
           {daemonEvents.length > 0 ? (
-            <div className="space-y-1.5 font-mono text-sm">
+            <div className="space-y-1">
               {daemonEvents.map((msg, i) => {
                 const d = msg.data as Record<string, unknown>;
                 return (
-                  <div key={i} className="leading-relaxed text-muted-foreground">
-                    <span className="text-primary/50">{msg.event}</span>
-                    <span className="text-border mx-1.5">›</span>
-                    <span>{String(d.message ?? d.bookId ?? JSON.stringify(d))}</span>
+                  <div key={i} className="flex min-w-0 gap-2.5 break-words">
+                    <span className="shrink-0 text-ink-accent">{msg.event}</span>
+                    <span className="min-w-0 break-anywhere text-muted-foreground">{String(d.message ?? d.bookId ?? JSON.stringify(d))}</span>
                   </div>
                 );
               })}
             </div>
           ) : (
-            <div className="text-muted-foreground text-sm italic py-8 text-center">
+            <div className="py-6 text-xs text-muted-foreground">
               {isRunning ? t("daemon.waitingEvents") : t("daemon.startHint")}
             </div>
           )}
         </div>
-      </div>
+      </section>
     </div>
   );
 }

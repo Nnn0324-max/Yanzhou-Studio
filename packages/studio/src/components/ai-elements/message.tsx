@@ -29,6 +29,7 @@ import {
   useState,
 } from "react";
 import { Streamdown } from "streamdown";
+import { MARKDOWN_GRID_COMPONENTS } from "../markdown-grid-table";
 
 export type MessageProps = HTMLAttributes<HTMLDivElement> & {
   from: UIMessage["role"];
@@ -324,13 +325,14 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 const streamdownPlugins = { cjk, code, math, mermaid };
 
 export const MessageResponse = memo(
-  ({ className, ...props }: MessageResponseProps) => (
+  ({ className, components, ...props }: MessageResponseProps) => (
     <Streamdown
       className={cn(
-        "size-full text-[17px] leading-[1.72] font-['SimSun','Songti_SC','STSong',serif] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&>p+p]:mt-4",
+        "size-full text-[15px] leading-[1.75] font-sans [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&>p+p]:mt-3.5",
         className
       )}
       plugins={streamdownPlugins}
+      components={components ? { ...MARKDOWN_GRID_COMPONENTS, ...components } : MARKDOWN_GRID_COMPONENTS}
       {...props}
     />
   ),

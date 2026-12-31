@@ -257,16 +257,16 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("nav.translation")}</span>
       </div>
 
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="font-serif text-3xl flex items-center gap-3">
-            <Languages size={28} className="text-primary" />
+          <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+            <Languages size={18} className="text-ink-accent" />
             {t("translation.title")}
           </h1>
           <p className="mt-2 text-sm text-muted-foreground">
@@ -276,7 +276,7 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-[420px_1fr] gap-6">
-        <section className={`rounded-2xl border ${c.cardStatic} p-5 space-y-4`}>
+        <section className={`rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-3`}>
           <div className="flex items-center gap-2">
             <Upload size={18} className="text-primary" />
             <h2 className="font-semibold">{t("translation.newProject")}</h2>
@@ -349,14 +349,14 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
           <button
             onClick={createProject}
             disabled={!uploaded || busy === "create"}
-            className={`w-full rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+            className={`yz-btn yz-btn-primary w-full`}
           >
             {busy === "create" ? <Loader2 size={14} className="inline animate-spin mr-2" /> : null}
             {t("translation.create")}
           </button>
         </section>
 
-        <section className={`rounded-2xl border ${c.cardStatic} p-5 space-y-5`}>
+        <section className={`rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-3.5`}>
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <FileText size={18} className="text-primary" />
@@ -389,7 +389,7 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
           )}
 
           {selected && (
-            <div className="rounded-2xl border border-border bg-background/40 p-4 space-y-4">
+            <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail/40 p-3 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="font-semibold">{selected.title}</div>
@@ -428,20 +428,20 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <div className="text-xs font-bold uppercase tracking-wide text-muted-foreground">{t("translation.preview")}</div>
+                      <div className="text-xs font-medium text-muted-foreground">{t("translation.preview")}</div>
                       <div className="font-semibold">{previewChapter.title}</div>
                     </div>
                     <div className="text-xs text-muted-foreground">{previewChapter.status}</div>
                   </div>
                   <div className="max-h-[560px] overflow-auto rounded-xl border border-border bg-background/50">
                     {previewChapter.segments.map((segment) => (
-                      <div key={segment.index} className="grid gap-0 border-b border-border/70 last:border-b-0 lg:grid-cols-2">
+                      <div key={segment.index} className="grid grid-cols-1 gap-0 border-b border-[var(--color-border-subtle)] last:border-b-0 lg:grid-cols-2">
                         <div className="space-y-2 p-4">
-                          <div className="text-[11px] font-bold uppercase tracking-wide text-muted-foreground">{t("translation.original")}</div>
+                          <div className="text-xs font-medium text-muted-foreground">{t("translation.original")}</div>
                           <p className="whitespace-pre-wrap text-sm leading-7 text-muted-foreground">{segment.source}</p>
                         </div>
-                        <div className="space-y-2 border-t border-border/70 bg-secondary/20 p-4 lg:border-l lg:border-t-0">
-                          <div className="text-[11px] font-bold uppercase tracking-wide text-primary">{t("translation.translated")}</div>
+                        <div className="space-y-2 border-t border-[var(--color-border-subtle)] bg-rail/40 p-3.5 lg:border-l lg:border-t-0">
+                          <div className="text-xs font-medium text-accent-foreground">{t("translation.translated")}</div>
                           <p className="whitespace-pre-wrap text-sm leading-7">{segment.target?.trim() || t("translation.untranslated")}</p>
                           {segment.notes?.trim() ? (
                             <p className="rounded-lg bg-background/70 px-3 py-2 text-xs leading-5 text-muted-foreground">{segment.notes}</p>
@@ -453,7 +453,7 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
                 </div>
               )}
               <div>
-                <div className="mb-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">{t("translation.report")}</div>
+                <div className="mb-2 text-xs font-medium text-muted-foreground">{t("translation.report")}</div>
                 <pre className="max-h-80 overflow-auto rounded-xl bg-secondary/30 p-4 text-xs leading-6 whitespace-pre-wrap">
                   {detail?.report?.trim() || t("translation.noReport")}
                 </pre>
@@ -464,7 +464,7 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
       </div>
 
       {status && (
-        <div className={`rounded-xl px-4 py-3 text-sm ${status.startsWith("Error:") ? "bg-destructive/10 text-destructive" : "bg-emerald-500/10 text-emerald-600"}`}>
+        <div className={`yz-notice ${status.startsWith("Error:") ? "yz-notice-danger" : "yz-notice-success"}`}>
           {status}
         </div>
       )}

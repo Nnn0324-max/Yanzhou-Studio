@@ -248,10 +248,10 @@ export default function FilmWizard({
   }
 
   return (
-    <div data-testid="film-wizard" className="flex flex-col h-screen bg-background text-foreground">
+    <div data-testid="film-wizard" className="flex h-full min-h-0 flex-col bg-background text-foreground">
 
       {/* ── Phase stepper top bar ── */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2 shrink-0 gap-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-3 py-1.5">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -272,21 +272,21 @@ export default function FilmWizard({
                 data-testid={`wizard-step-${p}`}
                 onClick={() => handlePhaseClick(p)}
                 className={[
-                  "relative flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-all",
-                  isActive ? c.btnPrimary : c.btnSecondary,
+                  "relative flex h-8 items-center gap-1.5 border-b-2 px-2.5 text-[13px] font-medium transition-colors",
+                  isActive ? "border-[var(--color-action-primary)] text-accent-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
                 ].join(" ")}
               >
                 {stale[p] && (
-                  <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-destructive" />
+                  <span className="text-[10px] font-normal text-[var(--color-status-warning-text)]">{tr("待更新", "Stale")}</span>
                 )}
                 <span
                   className={[
-                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold tabular-nums",
+                    "flex h-5 w-5 shrink-0 items-center justify-center rounded-[3px] border text-[11px] font-medium tabular-nums",
                     status === "done"
-                      ? "border-current bg-current/25"
+                      ? "border-[var(--color-status-success-text)] text-[var(--color-status-success-text)]"
                       : status === "partial"
-                        ? "border-current/80"
-                        : "border-current/40 opacity-70",
+                        ? "border-[var(--color-border-focus)] text-accent-foreground"
+                        : "border-[var(--color-border-strong)] text-muted-foreground",
                   ].join(" ")}
                 >
                   {i + 1}
@@ -303,8 +303,8 @@ export default function FilmWizard({
           data-testid="wizard-preview"
           onClick={handlePreviewToggle}
           className={[
-            "shrink-0 flex items-center gap-1 rounded-md px-3 py-1.5 text-sm font-medium",
-            showPreview ? c.btnPrimary : c.btnSecondary,
+            "yz-btn shrink-0 text-xs",
+            showPreview ? "yz-btn-primary" : "yz-btn-outline",
           ].join(" ")}
         >
           {tr("试玩", "Play")}
@@ -313,7 +313,7 @@ export default function FilmWizard({
 
       {/* ── Sub-view switch bar ── */}
       {!showPreview && subviews.length > 0 && (
-        <div className="flex items-center gap-1 border-b border-border px-4 py-1.5 shrink-0">
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--color-border-subtle)] bg-rail/40 px-3">
           {subviews.map((sv) => (
             <button
               key={sv.key}
@@ -321,8 +321,8 @@ export default function FilmWizard({
               data-testid={`wizard-subview-${sv.key}`}
               onClick={() => handleSubViewClick(sv.key)}
               className={[
-                "rounded px-3 py-1 text-sm font-medium transition-colors",
-                currentSubView === sv.key ? c.btnPrimary : c.btnSecondary,
+                "h-8 whitespace-nowrap border-b-2 px-3 text-xs font-medium transition-colors",
+                currentSubView === sv.key ? "border-[var(--color-action-primary)] text-accent-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
               ].join(" ")}
             >
               {tr(sv.zh, sv.en)}

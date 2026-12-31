@@ -1,6 +1,13 @@
-import { useEffect, useRef } from "react";
-import { createPortal } from "react-dom";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle } from "lucide-react";
+import { tr } from "../lib/app-language";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
 
 interface ConfirmDialogProps {
   readonly open: boolean;
@@ -23,73 +30,40 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
-  const overlayRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancel();
-    };
-    document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
-  }, [open, onCancel]);
-
-  if (!open) return null;
-  if (typeof document === "undefined") return null;
-
   const isDanger = variant === "danger";
 
-  return createPortal(
-    <div
-      ref={overlayRef}
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm fade-in"
-      onClick={(e) => { if (e.target === overlayRef.current) onCancel(); }}
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onCancel();
+      }}
     >
-      <div className="bg-card border border-border rounded-2xl shadow-2xl shadow-primary/10 w-full max-w-md mx-4 overflow-hidden chat-msg-assistant">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 pt-6 pb-2">
-          <div className="flex items-center gap-3">
-            {isDanger && (
-              <div className="w-10 h-10 rounded-xl bg-destructive/10 flex items-center justify-center">
-                <AlertTriangle size={20} className="text-destructive" />
-              </div>
-            )}
-            <h3 className="text-lg font-semibold">{title}</h3>
-          </div>
-          <button
-            onClick={onCancel}
-            className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="px-6 py-4">
-          <p className="text-sm text-muted-foreground leading-relaxed">{message}</p>
-        </div>
-
-        {/* Footer */}
-        <div className="flex justify-end gap-3 px-6 pb-6">
-          <button
-            onClick={onCancel}
-            className="px-4 py-2.5 text-sm font-medium rounded-xl bg-secondary text-foreground hover:bg-secondary/80 transition-all border border-border/50"
-          >
+      <DialogContent showCloseButton={false} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            {isDanger ? (
+              <AlertTriangle size={16} className="shrink-0 text-danger-text" aria-hidden="true" />
+            ) : null}
+            <span className="min-w-0 break-words">{title}</span>
+          </DialogTitle>
+        </DialogHeader>
+        <DialogDescription className="whitespace-pre-line break-words text-foreground/90">
+          {message}
+        </DialogDescription>
+        <DialogFooter>
+          <button type="button" autoFocus onClick={onCancel} className="yz-btn yz-btn-outline">
             {cancelLabel}
           </button>
           <button
+            type="button"
             onClick={onConfirm}
-            className={`px-4 py-2.5 text-sm font-bold rounded-xl transition-all hover:scale-105 active:scale-95 shadow-sm ${
-              isDanger
-                ? "bg-destructive text-white hover:shadow-destructive/20"
-                : "bg-primary text-primary-foreground hover:shadow-primary/20"
-            }`}
+            className={isDanger ? "yz-btn yz-btn-danger" : "yz-btn yz-btn-primary"}
           >
             {confirmLabel}
           </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

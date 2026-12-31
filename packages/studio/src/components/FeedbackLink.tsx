@@ -12,30 +12,30 @@ export function FeedbackHeaderLink() {
     <a
       href={FEEDBACK_MAILTO}
       data-testid="feedback-header-link"
-      title={`${tr("反馈与支持", "Feedback & Support")} · ${FEEDBACK_EMAIL}`}
-      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card/70 px-3 py-2 text-[15px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+      title={`${tr("反馈与支持", "Feedback & Support")} ${FEEDBACK_EMAIL}`}
+      aria-label={`${tr("反馈与支持", "Feedback & Support")} (${FEEDBACK_EMAIL})`}
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
     >
-      <Mail size={16} />
-      <span>{tr("反馈与支持", "Feedback & Support")}</span>
+      <Mail size={15} aria-hidden="true" />
+      <span className="hidden xl:inline">{tr("反馈与支持", "Feedback & Support")}</span>
+      <span className="sr-only xl:hidden">{tr("反馈与支持", "Feedback & Support")}</span>
     </a>
   );
 }
 
-/** 侧边栏“帮助与支持”入口：问题反馈（mailto），同时展示反馈邮箱。 */
+/** 侧边栏“问题反馈”入口（mailto），同时展示反馈邮箱。 */
 export function FeedbackSidebarItem() {
   return (
     <a
       href={FEEDBACK_MAILTO}
       data-testid="feedback-sidebar-link"
-      title={`${tr("问题反馈", "Feedback")} · ${FEEDBACK_EMAIL}`}
-      className="w-full group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-all duration-200 text-foreground font-medium hover:text-foreground hover:bg-secondary/50"
+      title={`${tr("问题反馈", "Feedback")} ${FEEDBACK_EMAIL}`}
+      className="group flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
     >
-      <span className="transition-colors text-muted-foreground group-hover:text-foreground">
-        <Mail size={16} />
-      </span>
-      <span className="flex-1 min-w-0 text-left">
-        <span className="block">{tr("问题反馈", "Feedback")}</span>
-        <span className="block truncate text-[11px] font-normal text-muted-foreground/70">{FEEDBACK_EMAIL}</span>
+      <Mail size={14} className="shrink-0" aria-hidden="true" />
+      <span className="min-w-0 flex-1">
+        <span className="block leading-4">{tr("问题反馈", "Feedback")}</span>
+        <span className="block truncate text-xs leading-4 text-muted-foreground">{FEEDBACK_EMAIL}</span>
       </span>
     </a>
   );
@@ -46,17 +46,17 @@ export function FeedbackFooter() {
   return (
     <footer
       data-testid="feedback-footer"
-      className="flex flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-6 text-xs text-muted-foreground"
+      className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-subtle)] pt-4 text-xs text-muted-foreground"
     >
-      <span className="font-serif text-sm italic text-foreground/70">砚舟小说工作台</span>
+      <span className="text-xs text-foreground/70">砚舟小说工作台</span>
       <a
         href={FEEDBACK_MAILTO}
         data-testid="feedback-footer-link"
-        className="inline-flex items-center gap-1.5 whitespace-nowrap transition-colors hover:text-primary"
+        className="inline-flex items-center gap-2 whitespace-nowrap text-muted-foreground transition-colors hover:text-ink-accent"
       >
-        <Mail size={13} />
+        <Mail size={13} aria-hidden="true" />
         <span>{tr("反馈与支持", "Feedback & Support")}</span>
-        <span className="text-muted-foreground/70">· {FEEDBACK_EMAIL}</span>
+        <span>{FEEDBACK_EMAIL}</span>
       </a>
     </footer>
   );

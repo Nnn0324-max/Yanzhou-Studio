@@ -14,7 +14,7 @@ export function HoldingSlot(props: {
     <button
       type="button"
       onClick={onOpen}
-      className="flex w-full items-center gap-2.5 rounded-lg border border-border/30 bg-secondary/30 px-2.5 py-2 text-left hover:border-border/60"
+      className="flex w-full items-center gap-2.5 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2.5 py-2 text-left transition-colors hover:bg-secondary"
     >
       {row.imageUrl ? (
         <img src={row.imageUrl} alt="" aria-hidden="true" className="h-8 w-8 shrink-0 rounded object-cover" />
@@ -27,7 +27,7 @@ export function HoldingSlot(props: {
         <span className="flex items-center gap-1.5">
           <span className="truncate text-[15px] leading-6 font-semibold text-foreground">{row.label}</span>
           {row.isFresh ? (
-            <span className="shrink-0 rounded-full bg-emerald-500/20 px-1.5 text-[12px] leading-5 font-medium text-emerald-300">
+            <span className="shrink-0 rounded-[3px] bg-[var(--color-status-success-surface)] px-1.5 text-xs leading-5 font-medium text-[var(--color-status-success-text)]">
               {isZh ? "新" : "NEW"}
             </span>
           ) : null}

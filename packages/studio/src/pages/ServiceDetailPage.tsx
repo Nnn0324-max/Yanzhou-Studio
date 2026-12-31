@@ -42,18 +42,13 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
 function LocalAgentDetailPage({ nav }: { nav: Nav }) {
   const refreshServices = useServiceStore((s) => s.refreshServices);
   return (
-    <div className="max-w-xl mx-auto space-y-6">
-      {/* Back */}
-      <button
-        onClick={nav.toServices}
-        className="inline-flex items-center gap-2 rounded-lg border border-border/50 bg-card/60 px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary/50 transition-colors"
-      >
-        <ArrowLeft size={14} />
-        {tr("返回服务商管理", "Back to providers")}
-      </button>
-
-      <div className="flex items-center gap-3">
-        <h1 className="font-serif text-2xl">{tr("本机 Agent 内核", "Local agent kernel")}</h1>
+    <div className="mx-auto w-full max-w-5xl space-y-3">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button type="button" onClick={nav.toServices} className="yz-btn yz-btn-outline h-8 px-2 text-xs">
+          <ArrowLeft size={14} aria-hidden="true" />
+          <span>{tr("返回服务商管理", "Back to providers")}</span>
+        </button>
+        <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{tr("本机 Agent 内核", "Local agent kernel")}</h1>
       </div>
 
       <LocalAgentPanel
@@ -299,193 +294,180 @@ function GenericServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
   };
 
   return (
-    <div className="max-w-xl mx-auto space-y-6">
-      {/* Back */}
-      <button
-        onClick={nav.toServices}
-        className="inline-flex items-center gap-2 rounded-lg border border-border/50 bg-card/60 px-3 py-2 text-sm font-medium text-foreground hover:bg-secondary/50 transition-colors"
-      >
-        <ArrowLeft size={14} />
-        {tr("返回服务商管理", "Back to providers")}
-      </button>
-
-      {/* Title + status */}
-      <div className="flex items-center gap-3">
-        <h1 className="font-serif text-2xl">{label}</h1>
-        {isConnected && (
-          <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-medium">
-            {tr("已连接", "Connected")}
-          </span>
-        )}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <button type="button" onClick={nav.toServices} className="yz-btn yz-btn-outline h-8 px-2 text-xs">
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span className="hidden sm:inline">{tr("返回服务商管理", "Back to providers")}</span>
+          </button>
+          <h1 className="truncate text-[20px] font-semibold leading-[1.3] text-foreground">{label}</h1>
+          {isConnected && (
+            <span className="shrink-0 rounded-[4px] bg-[var(--color-status-success-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--color-status-success-text)]">
+              {tr("已连接", "Connected")}
+            </span>
+          )}
+        </div>
+        <ServiceQuickLinks serviceId={serviceId} />
       </div>
-      <ServiceQuickLinks serviceId={serviceId} />
 
-      <div className="space-y-5">
-        {/* Custom fields */}
-        {isCustom && (
-        <div className="grid grid-cols-2 gap-4">
-            <Field label={tr("服务名称", "Service name")}>
-              <input type="text" value={customName} onChange={(e) => setCustomName(e.target.value)}
-                placeholder={tr("例如：本地 Ollama", "e.g. local Ollama")} className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm" />
+      <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4">
+        <div className="grid gap-5 lg:grid-cols-2">
+          <div className="min-w-0 space-y-3.5">
+            {isCustom && (
+              <>
+                <Field label={tr("服务名称", "Service name")}>
+                  <input type="text" value={customName} onChange={(e) => setCustomName(e.target.value)}
+                    placeholder={tr("例如：本地 Ollama", "e.g. local Ollama")} className="yz-input" />
+                </Field>
+                <Field label="Base URL">
+                  <input type="text" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://api.example.com/v1" className="yz-input font-mono" />
+                </Field>
+              </>
+            )}
+
+            <Field label={apiKeyOptional ? tr("API Key（可选）", "API key (optional)") : "API Key"}>
+              <span className="relative block">
+                <input
+                  type={showKey ? "text" : "password"} value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)} placeholder={apiKeyOptional ? tr("本地服务可留空", "Optional for local service") : "sk-..."}
+                  className="yz-input pr-10 font-mono"
+                />
+                <button type="button" onClick={() => setShowKey((v) => !v)}
+                  aria-label={showKey ? tr("隐藏密钥", "Hide API key") : tr("显示密钥", "Show API key")}
+                  title={showKey ? tr("隐藏密钥", "Hide API key") : tr("显示密钥", "Show API key")}
+                  className="absolute right-1.5 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground">
+                  {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                </button>
+              </span>
             </Field>
-            <Field label="Base URL">
-              <input type="text" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.example.com/v1" className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono" />
-            </Field>
-          </div>
-        )}
 
-        {/* API Key */}
-        <Field label={apiKeyOptional ? tr("API Key（可选）", "API key (optional)") : "API Key"}>
-          <div className="relative">
-            <input
-              type={showKey ? "text" : "password"} value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)} placeholder={apiKeyOptional ? tr("本地服务可留空", "Optional for local service") : "sk-..."}
-              className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 pr-10 text-sm font-mono"
-            />
-            <button type="button" onClick={() => setShowKey((v) => !v)}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground/50 hover:text-muted-foreground transition-colors">
-              {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
-            </button>
-          </div>
-        </Field>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label={tr("协议类型", "Protocol")}>
+                <select
+                  value={apiFormat}
+                  onChange={(e) => setApiFormat(e.target.value as "chat" | "responses")}
+                  className="yz-input"
+                >
+                  <option value="chat">Chat / Completions</option>
+                  <option value="responses">Responses</option>
+                </select>
+              </Field>
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-muted-foreground">{tr("流式响应", "Streaming")}</span>
+                <label className="flex h-8 cursor-pointer items-center gap-2 rounded-md border border-[var(--color-border-subtle)] bg-rail px-2.5 text-xs text-foreground">
+                  <input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} />
+                  <span>{stream ? tr("开启", "On") : tr("关闭", "Off")}</span>
+                </label>
+              </div>
+            </div>
 
-        {/* Actions + feedback */}
-        <div className="flex items-center gap-2">
-          <button onClick={handleTest} disabled={isBusy}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg border border-border/60 hover:bg-secondary/50 transition-colors disabled:opacity-50">
-            {status.state === "testing" && <Loader2 size={12} className="animate-spin" />}
+            <details className="pt-1 border-t border-[var(--color-border-subtle)]">
+              <summary className="cursor-pointer select-none py-2 text-xs font-medium text-muted-foreground hover:text-foreground">
+                {tr("高级参数", "Advanced")}
+              </summary>
+              <div className="pt-1">
+                <div className="flex items-center justify-between text-xs text-muted-foreground"><span>temperature</span></div>
+                <div className="mt-1.5 flex items-center gap-3">
+                  <input type="range" min="0" max="2" step="0.05" value={temperature}
+                    onChange={(e) => setTemperature(e.target.value)} className="h-1 flex-1 accent-primary" aria-label="temperature" />
+                  <input type="number" value={temperature} onChange={(e) => setTemperature(e.target.value)}
+                    min="0" max="2" step="0.05" aria-label="temperature" className="yz-input w-20 text-right font-mono text-xs" />
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div className="min-w-0 space-y-3 lg:border-l lg:border-[var(--color-border-subtle)] lg:pl-5">
+            <div>
+              <h2 className="text-[13px] font-semibold text-foreground">{tr(`模型目录（${models.length}）`, `Model catalog (${models.length})`)}</h2>
+              <div className="mt-2 flex gap-2">
+                <input
+                  type="text"
+                  value={modelIdInput}
+                  onChange={(event) => setModelIdInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      handleAddModel();
+                    }
+                  }}
+                  placeholder={tr("输入模型 ID，例如 gemini-3.1-pro", "Enter a model ID, e.g. gemini-3.1-pro")}
+                  aria-label={tr("模型 ID", "Model ID")}
+                  className="yz-input min-w-0 flex-1 font-mono"
+                />
+                <button type="button" onClick={handleAddModel} disabled={!modelIdInput.trim()} className="yz-btn yz-btn-secondary h-8 shrink-0">
+                  <Plus size={13} aria-hidden="true" />
+                  {tr("添加", "Add")}
+                </button>
+              </div>
+              <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                {tr("测试连接发现的模型和手动添加的模型都会在保存后持久化；内置目录只作为兜底。", "Discovered and manually added models are persisted on save; the built-in catalog is only a fallback.")}
+              </p>
+            </div>
+
+            {hasModelCatalog && (
+              <div role="list" aria-label={tr("模型目录", "Model catalog")} className="max-h-56 divide-y divide-[var(--color-border-subtle)] overflow-y-auto rounded-md border border-[var(--color-border-subtle)] bg-well">
+                {models.length > 0 ? (
+                  models.map((m) => (
+                    <div key={m.id} role="listitem" className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                      <span className="min-w-0 break-all font-mono text-foreground" title={m.id}>{m.name ?? m.id}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveModel(m.id)}
+                        aria-label={tr(`移除模型 ${m.id}`, `Remove model ${m.id}`)}
+                        title={tr(`移除模型 ${m.id}`, `Remove model ${m.id}`)}
+                        className="shrink-0 rounded p-1 text-muted-foreground hover:bg-secondary hover:text-danger-text"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <p className="px-3 py-4 text-xs text-muted-foreground">{tr("点击“测试连接”查看可用模型", "Click “Test connection” to list available models")}</p>
+                )}
+              </div>
+            )}
+
+            <div className="min-h-10 space-y-1 text-xs" aria-live="polite">
+              {status.state === "connected" && (
+                <div className="text-[var(--color-status-success-text)]">
+                  {tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
+                  {detectedModel
+                    ? tr(
+                      `，已自动匹配 ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "responses" ? "Responses" : "Chat"} / ${detectedConfig.stream ? "流式" : "非流式"}` : ""}`,
+                      `, auto-matched ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "responses" ? "Responses" : "Chat"} / ${detectedConfig.stream ? "streaming" : "non-streaming"}` : ""}`,
+                    )
+                    : ""}
+                </div>
+              )}
+              {status.state === "error" && (
+                <div role="alert" className="yz-notice yz-notice-danger break-anywhere">{status.message}</div>
+              )}
+              {status.state === "saved" && (
+                <div className="text-[var(--color-status-success-text)]">{tr("已保存", "Saved")}</div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-border-subtle)] pt-3">
+          <button onClick={handleTest} disabled={isBusy} className="yz-btn yz-btn-outline">
+            {status.state === "testing" && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
             {tr("测试连接", "Test connection")}
           </button>
-          <button onClick={handleSave} disabled={isBusy}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50">
-            {status.state === "saving" && <Loader2 size={12} className="animate-spin" />}
+          <button onClick={handleSave} disabled={isBusy} className="yz-btn yz-btn-primary" data-action="service-save">
+            {status.state === "saving" && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
             {tr("保存", "Save")}
           </button>
           {(isConnected || isCustom) && (
-            <button onClick={handleDelete} disabled={isBusy}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg border border-destructive/30 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-50">
-              <Trash2 size={12} />
+            <button onClick={handleDelete} disabled={isBusy} className="yz-btn yz-btn-ghost text-danger-text hover:bg-[var(--color-status-danger-surface)]">
+              <Trash2 size={13} aria-hidden="true" />
               {tr("删除配置", "Delete config")}
             </button>
           )}
-          {/* Status feedback */}
-          {status.state === "connected" && (
-            <span className="text-xs text-emerald-500">
-              {tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
-              {detectedModel
-                ? tr(
-                    `，已自动匹配 ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "responses" ? "Responses" : "Chat"} / ${detectedConfig.stream ? "流式" : "非流式"}` : ""}`,
-                    `, auto-matched ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "responses" ? "Responses" : "Chat"} / ${detectedConfig.stream ? "streaming" : "non-streaming"}` : ""}`,
-                  )
-                : ""}
-            </span>
-          )}
-          {status.state === "error" && (
-            <span className="text-xs text-destructive">{status.message}</span>
-          )}
-          {status.state === "saved" && (
-            <span className="text-xs text-emerald-500">{tr("已保存", "Saved")}</span>
-          )}
         </div>
-
-        <div className="grid grid-cols-2 gap-4">
-          <Field label={tr("协议类型", "Protocol")}>
-            <select
-              value={apiFormat}
-              onChange={(e) => setApiFormat(e.target.value as "chat" | "responses")}
-              className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm"
-            >
-              <option value="chat">Chat / Completions</option>
-              <option value="responses">Responses</option>
-            </select>
-          </Field>
-
-          <Field label={tr("流式响应", "Streaming")}>
-            <label className="flex h-10 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 text-sm">
-              <input
-                type="checkbox"
-                checked={stream}
-                onChange={(e) => setStream(e.target.checked)}
-              />
-              <span>{stream ? tr("开启", "On") : tr("关闭", "Off")}</span>
-            </label>
-          </Field>
-        </div>
-
-        {/* Models */}
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground/70 font-medium uppercase tracking-wider">
-            {tr(`模型目录（${models.length}）`, `Model catalog (${models.length})`)}
-          </p>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={modelIdInput}
-              onChange={(event) => setModelIdInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  handleAddModel();
-                }
-              }}
-              placeholder={tr("输入模型 ID，例如 gemini-3.1-pro", "Enter a model ID, e.g. gemini-3.1-pro")}
-              className="min-w-0 flex-1 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono"
-            />
-            <button
-              type="button"
-              onClick={handleAddModel}
-              disabled={!modelIdInput.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-2 text-xs hover:bg-secondary/50 disabled:opacity-40"
-            >
-              <Plus size={13} />
-              {tr("添加", "Add")}
-            </button>
-          </div>
-          <p className="text-xs text-muted-foreground/60">
-            {tr("测试连接发现的模型和手动添加的模型都会在保存后持久化；内置目录只作为兜底。", "Discovered and manually added models are persisted on save; the built-in catalog is only a fallback.")}
-          </p>
-          {hasModelCatalog && (
-          <div className="space-y-2">
-            {models.length > 0 ? (
-              <div className="flex gap-1.5 flex-wrap">
-                {models.map((m) => (
-                  <span key={m.id} className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-md bg-emerald-500/[0.06] text-emerald-600 dark:text-emerald-400 border border-emerald-500/15">
-                    {m.name ?? m.id}
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveModel(m.id)}
-                      aria-label={tr(`移除模型 ${m.id}`, `Remove model ${m.id}`)}
-                      className="rounded-sm opacity-60 hover:opacity-100"
-                    >
-                      <X size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground/60">{tr("点击“测试连接”查看可用模型", "Click “Test connection” to list available models")}</p>
-            )}
-          </div>
-          )}
-        </div>
-
-        {/* Advanced params */}
-        <details className="group pt-2 border-t border-border/20">
-          <summary className="text-xs text-muted-foreground/60 cursor-pointer select-none hover:text-muted-foreground transition-colors py-2">
-            {tr("高级参数", "Advanced")}
-          </summary>
-          <div className="space-y-4 pt-2">
-            <Field label="temperature">
-              <div className="flex items-center gap-3">
-                <input type="range" min="0" max="2" step="0.05" value={temperature}
-                  onChange={(e) => setTemperature(e.target.value)} className="flex-1 accent-primary h-1" />
-                <input type="number" value={temperature} onChange={(e) => setTemperature(e.target.value)}
-                  min="0" max="2" step="0.05" className="w-16 rounded-md border border-border/60 bg-background px-2 py-1 text-xs text-right font-mono" />
-              </div>
-            </Field>
-          </div>
-        </details>
       </div>
     </div>
   );
@@ -493,9 +475,9 @@ function GenericServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1.5">
-      <label className="block text-xs text-muted-foreground/70 font-medium">{label}</label>
-      {children}
-    </div>
+    <label className="block text-xs font-medium text-muted-foreground">
+      <span className="block">{label}</span>
+      <span className="mt-1.5 block text-foreground">{children}</span>
+    </label>
   );
 }

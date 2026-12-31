@@ -12,11 +12,11 @@ interface ChapterMeta {
 }
 
 const STATUS_INDICATOR: Record<string, { symbol: string; color: string }> = {
-  approved: { symbol: "✓", color: "text-emerald-500" },
-  "ready-for-review": { symbol: "◆", color: "text-amber-500" },
+  approved: { symbol: "✓", color: "text-[var(--color-status-success-text)]" },
+  "ready-for-review": { symbol: "◆", color: "text-[var(--color-status-warning-text)]" },
   drafted: { symbol: "○", color: "text-muted-foreground" },
   "needs-revision": { symbol: "✕", color: "text-destructive" },
-  imported: { symbol: "◇", color: "text-blue-500" },
+  imported: { symbol: "◇", color: "text-[var(--color-status-info-text)]" },
 };
 
 interface ChaptersSectionProps {

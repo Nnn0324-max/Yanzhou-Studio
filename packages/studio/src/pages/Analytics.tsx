@@ -21,7 +21,7 @@ export function Analytics({ bookId, nav, theme, t }: { bookId: string; nav: Nav;
   const { data, loading, error } = useApi<AnalyticsData>(`/books/${bookId}/analytics`);
 
   if (loading) return <div className={c.muted}>{t("common.loading")}</div>;
-  if (error) return <div className="text-red-400">{t("common.error")}: {error}</div>;
+  if (error) return <div className="text-danger-text">{t("common.error")}: {error}</div>;
   if (!data) return null;
 
   const statuses = Object.entries(data.statusDistribution);
@@ -55,9 +55,9 @@ export function Analytics({ bookId, nav, theme, t }: { bookId: string; nav: Nav;
                   <span className={c.subtle}>{status}</span>
                   <span className={c.muted}>{count}</span>
                 </div>
-                <div className={`h-2 ${c.btnSecondary} rounded-full overflow-hidden`}>
+                <div className="h-1.5 w-full overflow-hidden rounded-[2px] border border-[var(--color-border-subtle)] bg-well">
                   <div
-                    className="h-full bg-zinc-500 rounded-full transition-all"
+                    className="h-full bg-[var(--color-action-primary)] transition-[width] duration-150"
                     style={{ width: `${totalFromDist > 0 ? (count / totalFromDist) * 100 : 0}%` }}
                   />
                 </div>

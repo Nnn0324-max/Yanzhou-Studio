@@ -1416,24 +1416,24 @@ export function BookCreate({
         : ["pending", "pending", "pending"];
 
   return (
-    <div className="max-w-5xl mx-auto space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+    <div className="mx-auto w-full max-w-5xl space-y-5">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button type="button" onClick={nav.toDashboard} className={c.link}>{t("bread.books")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("bread.newBook")}</span>
       </div>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="space-y-3">
-          <h1 className="font-serif text-3xl lg:text-4xl">{t("create.title")}</h1>
-          <p className="text-sm text-muted-foreground leading-7 max-w-2xl">{copy.idleBody}</p>
+          <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{t("create.title")}</h1>
+          <p className="max-w-2xl text-xs leading-5 text-muted-foreground">{copy.idleBody}</p>
         </div>
         {nav.toBookCreate && (
           <button
             type="button"
             data-testid="book-create-chat-link"
             onClick={nav.toBookCreate}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/60 px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+            className="yz-btn yz-btn-outline text-xs"
           >
             {projectLang === "zh" ? "改用对话创建" : "Switch to chat creation"}
           </button>
@@ -1447,7 +1447,7 @@ export function BookCreate({
       )}
 
       {status && (
-        <div className="border border-primary/20 bg-primary/5 rounded-md px-4 py-3 text-sm text-primary">
+        <div className="yz-notice yz-notice-info">
           {status}
         </div>
       )}
@@ -1455,7 +1455,7 @@ export function BookCreate({
       {showCompletedBar && completedBook && (
         <div
           data-testid="book-create-completed"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-primary"
+          className="yz-notice yz-notice-info flex flex-wrap items-center justify-between gap-3"
         >
           <span>
             {projectLang === "zh"
@@ -1464,7 +1464,7 @@ export function BookCreate({
           </span>
           <a
             href={`#/book/${encodeURIComponent(completedBook.bookId)}`}
-            className="inline-flex items-center gap-1.5 rounded-md border border-primary/30 bg-card/70 px-3 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10"
+            className="yz-btn yz-btn-primary text-xs"
           >
             <ExternalLink size={14} />
             {copy.openBook}
@@ -1473,15 +1473,15 @@ export function BookCreate({
       )}
 
       <div className={usingLocalAgent ? "grid gap-6" : "grid gap-6 lg:grid-cols-[minmax(0,1.25fr)_minmax(300px,0.75fr)]"}>
-        <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-5">
+        <section className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-4">
           <div className="space-y-1">
-            <div className="text-[11px] uppercase text-muted-foreground font-bold">
+            <div className="text-xs font-semibold text-foreground">
               {copy.formHeading}
             </div>
             <p className="text-xs text-muted-foreground leading-6">{copy.formHint}</p>
           </div>
           {usingLocalAgent && (
-            <div data-testid="book-create-local-agent-note" className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-xs leading-6 text-primary">
+            <div data-testid="book-create-local-agent-note" className="yz-notice yz-notice-info leading-5">
               {projectLang === "zh"
                 ? "当前使用本机 Agent：填写信息后点击「创建书籍」，将由本机内核完成规划与基础设定。首次生成可能需要几分钟；期间可以切换到其他页面，完成后会提示你打开作品。"
                 : "Local agent is active: fill in the form and choose Create book. The local kernel will plan the book and generate its foundation; the first run may take a few minutes. You can switch to other pages while waiting, and you will be notified when it is ready."}
@@ -1494,7 +1494,7 @@ export function BookCreate({
               <input
                 value={form.title}
                 onChange={(event) => updateForm({ title: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm`}
+                className={`yz-input`}
                 placeholder={copy.titlePlaceholder}
               />
             </label>
@@ -1503,7 +1503,7 @@ export function BookCreate({
               <input
                 value={form.genre}
                 onChange={(event) => updateForm({ genre: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm`}
+                className={`yz-input`}
                 placeholder={copy.genrePlaceholder}
               />
             </label>
@@ -1515,7 +1515,7 @@ export function BookCreate({
               <select
                 value={form.platform}
                 onChange={(event) => updateForm({ platform: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm bg-background`}
+                className={`yz-input`}
               >
                 {platformChoices.map((option) => (
                   <option key={option.value} value={option.value}>{option.label}</option>
@@ -1531,7 +1531,7 @@ export function BookCreate({
                 value={form.targetChapters}
                 aria-invalid={Boolean(form.targetChapters.trim() && !targetChaptersValid)}
                 onChange={(event) => updateForm({ targetChapters: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm ${
+                className={`yz-input ${
                   form.targetChapters.trim() && !targetChaptersValid ? "border-destructive/60" : ""
                 }`}
               />
@@ -1550,7 +1550,7 @@ export function BookCreate({
                 value={form.chapterWordCount}
                 aria-invalid={Boolean(form.chapterWordCount.trim() && !chapterWordCountValid)}
                 onChange={(event) => updateForm({ chapterWordCount: event.target.value })}
-                className={`w-full ${c.input} rounded-md px-3 py-2.5 focus:outline-none text-sm ${
+                className={`yz-input ${
                   form.chapterWordCount.trim() && !chapterWordCountValid ? "border-destructive/60" : ""
                 }`}
               />
@@ -1568,7 +1568,7 @@ export function BookCreate({
               value={form.brief}
               onChange={(event) => updateForm({ brief: event.target.value })}
               rows={9}
-              className={`w-full ${c.input} rounded-md px-3 py-3 focus:outline-none text-sm leading-7 resize-y`}
+              className={`yz-textarea resize-y leading-6`}
               placeholder={copy.briefPlaceholder}
             />
           </label>
@@ -1582,10 +1582,10 @@ export function BookCreate({
                     key={step}
                     className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${
                       state === "done"
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        ? "border-[var(--color-status-success-text)] bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]"
                         : state === "active"
-                          ? "border-primary/30 bg-primary/10 text-primary font-medium"
-                          : "border-border/50 bg-secondary/30 text-muted-foreground"
+                          ? "border-[var(--color-border-strong)] bg-selected text-accent-foreground font-medium"
+                          : "border-[var(--color-border-subtle)] bg-rail/50 text-muted-foreground"
                     }`}
                   >
                     {state === "done" ? (
@@ -1615,9 +1615,9 @@ export function BookCreate({
 
         {!usingLocalAgent && (
           <aside className="space-y-4">
-            <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
+            <section className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-3">
               <div className="space-y-1">
-                <div className="text-[11px] uppercase text-muted-foreground font-bold">
+                <div className="text-xs font-semibold text-foreground">
                   {copy.assistantHeading}
                 </div>
                 <p className="text-xs text-muted-foreground leading-6">{copy.assistantHint}</p>
@@ -1627,7 +1627,7 @@ export function BookCreate({
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
                 rows={7}
-                className={`w-full ${c.input} rounded-md px-3 py-3 focus:outline-none text-sm leading-7 resize-y`}
+                className={`yz-textarea resize-y leading-6`}
                 placeholder={draft ? copy.promptPlaceholderFollowup : copy.promptPlaceholder}
               />
 
@@ -1653,9 +1653,9 @@ export function BookCreate({
               </div>
             </section>
 
-            <section className="rounded-lg border border-border/60 bg-card/80 p-5 space-y-4">
+            <section className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-3">
               <div className="space-y-1">
-                <div className="text-[11px] uppercase text-muted-foreground font-bold">
+                <div className="text-xs font-semibold text-foreground">
                   {copy.draftHeading}
                 </div>
                 <p className="text-xs text-muted-foreground leading-6">{copy.syncedHint}</p>
@@ -1671,7 +1671,7 @@ export function BookCreate({
                         <div key={stage.key} className="rounded-md border border-border/50 bg-background/70 px-3 py-2.5">
                           <div className="flex items-center justify-between gap-3">
                             <div className="text-[10px] uppercase text-muted-foreground font-semibold">{stage.label}</div>
-                            <span className="rounded-full border border-border/60 px-2 py-0.5 text-[10px] text-muted-foreground">
+                            <span className="rounded-[3px] border border-[var(--color-border-subtle)] px-1.5 py-0.5 text-xs text-muted-foreground">
                               {stage.status === "complete"
                                 ? (projectLang === "zh" ? "已补齐" : "Ready")
                                 : stage.status === "partial"

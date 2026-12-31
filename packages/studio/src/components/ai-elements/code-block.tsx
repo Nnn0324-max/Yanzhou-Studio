@@ -329,7 +329,7 @@ export const CodeBlockHeader = ({
 }: HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex items-center justify-between border-b bg-muted/80 px-3 py-2 text-muted-foreground text-xs",
+      "flex items-center justify-between border-b border-[var(--color-border-subtle)] bg-rail px-3 py-1.5 text-muted-foreground text-xs",
       className
     )}
     {...props}

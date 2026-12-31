@@ -8,21 +8,20 @@ import {
 } from "../hooks/use-api";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
+import { tr } from "../lib/app-language";
 import { ChapterWorkspacePanel } from "../components/ChapterWorkspacePanel";
 import { notify } from "../store/ui-feedback";
+import { SkeletonRows } from "../components/primitives";
+import { cn } from "../lib/utils";
 import {
   AlertTriangle,
-  BookOpen,
-  CheckCircle2,
-  Clock,
+  ChevronLeft,
+  ChevronRight,
+  ChevronDown,
   Eye,
-  Hash,
   List,
   Pencil,
-  RotateCcw,
   Save,
-  Type,
-  XCircle,
 } from "lucide-react";
 
 interface ChapterData {
@@ -41,6 +40,7 @@ interface DraftPayload {
 interface Nav {
   toBook: (id: string) => void;
   toDashboard: () => void;
+  toChapter?: (bookId: string, chapterNumber: number) => void;
 }
 
 const DRAFT_DEBOUNCE_MS = 600;
@@ -79,12 +79,13 @@ function buildCompactDiffLines(baseText: string, draftText: string): ReadonlyArr
   return out;
 }
 
-export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t }: {
+export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, active = true }: {
   bookId: string;
   chapterNumber: number;
   nav: Nav;
   theme: Theme;
   t: TFunction;
+  active?: boolean;
 }) {
   const encodedBookId = encodeURIComponent(bookId);
   const chapterApiPath = `/books/${encodedBookId}/chapters/${chapterNumber}`;
@@ -100,6 +101,22 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t }: 
   const desktop = typeof document !== "undefined" && document.documentElement.dataset.desktop === "true";
   const draftUrl = `/desktop/drafts/${encodedBookId}/${chapterNumber}`;
   const [draftStatus, setDraftStatus] = useState("");
+  const [readingFont, setReadingFont] = useState<"sans" | "serif">(() => {
+    try {
+      return window.localStorage.getItem("yanzhou:ui:reading-font") === "serif" ? "serif" : "sans";
+    } catch {
+      return "sans";
+    }
+  });
+
+  const switchReadingFont = useCallback((next: "sans" | "serif") => {
+    setReadingFont(next);
+    try {
+      window.localStorage.setItem("yanzhou:ui:reading-font", next);
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
 
   // 草稿保存采用“按序队列 + 操作类型去重 + 修订号”：
   // - 编辑态期间冻结 originalContentRef，防止后台 refetch 悄悄覆盖基准导致误删草稿；
@@ -455,271 +472,320 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t }: 
     void refetch({ force: true });
   }, [refetch]);
 
-  if (loading && !data) return (
-    <div className="flex flex-col items-center justify-center py-32 space-y-4">
-      <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-      <span className="text-sm text-muted-foreground">{t("reader.openingManuscript")}</span>
-    </div>
-  );
+  useEffect(() => {
+    if (!active) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!saving) void handleSave(false);
+        return;
+      }
+      if (editing || !nav.toChapter) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (e.key === "[" && chapterNumber > 1) {
+        e.preventDefault();
+        nav.toChapter?.(bookId, chapterNumber - 1);
+      } else if (e.key === "]") {
+        e.preventDefault();
+        nav.toChapter?.(bookId, chapterNumber + 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, editing, saving, bookId, chapterNumber, nav, handleSave]);
 
-  if (error) return <div className="text-destructive p-8 bg-destructive/5 rounded-xl border border-destructive/20">Error: {error}</div>;
+  if (loading && !data) {
+    return (
+      <div role="status" className="pt-2">
+        <span className="sr-only">{t("reader.openingManuscript")}</span>
+        <SkeletonRows count={6} />
+      </div>
+    );
+  }
+
+  if (error) return <div role="alert" className="yz-notice yz-notice-danger">Error: {error}</div>;
   if (!data) return null;
 
   const displayedCharCount = editing ? editContent.length : parsed.body.length;
+  const fontClass = readingFont === "serif" ? "reading-font-serif" : "reading-font-sans";
 
   return (
-    <div className="w-full space-y-10 fade-in">
-      {/* Navigation & Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <nav className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
+    <div className="w-full space-y-3">
+      {/* Compact reader/editor toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={nav.toDashboard}
-            className="hover:text-primary transition-colors flex items-center gap-1"
+            type="button"
+            onClick={() => nav.toChapter?.(bookId, chapterNumber - 1)}
+            disabled={chapterNumber <= 1 || !nav.toChapter}
+            className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+            aria-label={tr("上一章", "Previous chapter")}
+            title={tr("上一章 ([ 快捷键)", "Previous chapter ([ shortcut)")}
           >
-            {t("bread.books")}
+            <ChevronLeft size={13} aria-hidden="true" />
+            <span className="hidden sm:inline">{tr("上一章", "Prev")}</span>
           </button>
-          <span className="text-border">/</span>
-          <button
-            onClick={() => nav.toBook(bookId)}
-            className="hover:text-primary transition-colors truncate max-w-[120px]"
-          >
-            {bookId}
-          </button>
-          <span className="text-border">/</span>
-          <span className="text-foreground flex items-center gap-1">
-            <Hash size={12} />
-            {chapterNumber}
+          <span className="px-1.5 text-xs tabular-nums text-muted-foreground">
+            {tr(`第 ${chapterNumber} 章`, `Chapter ${chapterNumber}`)}
           </span>
-        </nav>
-
-        <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => nav.toBook(bookId)}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground hover:bg-secondary/80 transition-all border border-border/50"
+            type="button"
+            onClick={() => nav.toChapter?.(bookId, chapterNumber + 1)}
+            disabled={!nav.toChapter}
+            className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+            aria-label={tr("下一章", "Next chapter")}
+            title={tr("下一章 (] 快捷键)", "Next chapter (] shortcut)")}
           >
-            <List size={14} />
-            {t("reader.backToList")}
+            <span className="hidden sm:inline">{tr("下一章", "Next")}</span>
+            <ChevronRight size={13} aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            onClick={() => nav.toBook(bookId)}
+            className="yz-btn yz-btn-ghost h-7 px-2 text-xs"
+          >
+            <List size={13} aria-hidden="true" />
+            <span className="hidden md:inline">{t("reader.backToList")}</span>
+          </button>
+        </div>
 
-          {/* Edit / Preview toggle */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="mr-1 inline-flex items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("正文字体", "Reading font")}>
+            <button
+              type="button"
+              onClick={() => switchReadingFont("sans")}
+              aria-pressed={readingFont === "sans"}
+              className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "sans" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+            >
+              {tr("黑体", "Sans")}
+            </button>
+            <button
+              type="button"
+              onClick={() => switchReadingFont("serif")}
+              aria-pressed={readingFont === "serif"}
+              className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "serif" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+            >
+              {tr("宋体", "Serif")}
+            </button>
+          </div>
+
           {editing ? (
             <>
               <button
+                type="button"
                 onClick={() => void handleSave(false)}
                 disabled={saving}
                 data-testid="chapter-save"
-                className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-primary text-primary-foreground rounded-xl hover:scale-105 active:scale-95 transition-all shadow-sm disabled:opacity-50"
+                data-action="chapter-save"
+                className="yz-btn yz-btn-primary h-7"
               >
-                {saving ? <div className="w-3.5 h-3.5 border-2 border-primary-foreground/20 border-t-primary-foreground rounded-full animate-spin" /> : <Save size={14} />}
+                <Save size={13} aria-hidden="true" />
                 {saving ? t("book.saving") : t("book.save")}
               </button>
               <button
+                type="button"
                 onClick={() => void handleCancelEdit()}
                 disabled={saving}
-                className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-foreground transition-all border border-border/50 disabled:opacity-50 disabled:cursor-not-allowed"
+                title={tr("退出编辑并恢复为已保存正文", "Exit editing and restore saved text")}
+                className="yz-btn yz-btn-outline h-7"
               >
-                <Eye size={14} />
+                <Eye size={13} aria-hidden="true" />
                 {t("reader.preview")}
               </button>
             </>
           ) : (
             <button
+              type="button"
               onClick={() => void handleStartEdit()}
-              className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary text-muted-foreground rounded-xl hover:text-primary hover:bg-primary/10 transition-all border border-border/50"
+              data-action="chapter-edit"
+              className="yz-btn yz-btn-secondary h-7"
             >
-              <Pencil size={14} />
+              <Pencil size={13} aria-hidden="true" />
               {t("reader.edit")}
             </button>
           )}
 
           <button
+            type="button"
             onClick={() => void handleApprove()}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-emerald-500/10 text-emerald-600 rounded-xl hover:bg-emerald-500 hover:text-white transition-all border border-emerald-500/20 shadow-sm"
+            className="yz-btn yz-btn-outline h-7 text-[var(--color-status-success-text)]"
           >
-            <CheckCircle2 size={14} />
             {t("reader.approve")}
           </button>
           <button
+            type="button"
             onClick={() => void handleReject()}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-destructive/10 text-destructive rounded-xl hover:bg-destructive hover:text-white transition-all border border-destructive/20 shadow-sm"
+            className="yz-btn yz-btn-outline h-7 text-danger-text"
           >
-            <XCircle size={14} />
             {t("reader.reject")}
           </button>
         </div>
       </div>
 
-      <ChapterWorkspacePanel
-        key={`${chapterNumber}-${workspaceRevision}`}
-        bookId={bookId}
-        chapterNumber={chapterNumber}
-        t={t}
-        onChapterChanged={onChapterChanged}
-        onChapterDeleted={() => nav.toBook(bookId)}
-      />
+      {/* Collapsible chapter workspace (brief, inspiration, versions, delete) */}
+      <details className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground select-none hover:text-foreground">
+          <span>{t("reader.workspace")}</span>
+          <span className="inline-flex items-center gap-1 font-normal">
+            {tr("简报 / 灵感 / 版本 / 删章", "Brief / Inspiration / Versions")}
+            <ChevronDown size={13} aria-hidden="true" />
+          </span>
+        </summary>
+        <div className="border-t border-[var(--color-border-subtle)] p-3">
+          <ChapterWorkspacePanel
+            key={`${chapterNumber}-${workspaceRevision}`}
+            bookId={bookId}
+            chapterNumber={chapterNumber}
+            t={t}
+            onChapterChanged={onChapterChanged}
+            onChapterDeleted={() => nav.toBook(bookId)}
+          />
+        </div>
+      </details>
 
-      {/* Manuscript Sheet */}
-      <div className="paper-sheet rounded-2xl p-8 md:p-16 lg:p-24 shadow-2xl shadow-primary/5 min-h-[80vh] relative overflow-hidden">
-        <div className="absolute top-0 left-8 w-px h-full bg-primary/5 hidden md:block" />
-        <div className="absolute top-0 right-8 w-px h-full bg-primary/5 hidden md:block" />
+      {/* Manuscript sheet — keeps .paper-sheet container contract */}
+      <div className="paper-sheet overflow-hidden">
+        <div className="mx-auto max-w-[48rem] px-5 py-6 sm:px-10 sm:py-8">
+          <header className="mb-5 border-b border-[var(--color-border-subtle)] pb-4">
+            <h1 className="break-words text-[22px] font-semibold leading-[1.35] text-foreground">{parsed.title}</h1>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+              <span>{displayedCharCount.toLocaleString()} {t("reader.characters")}</span>
+              <span>{Math.ceil(displayedCharCount / 500)} {t("reader.minRead")}</span>
+            </div>
+          </header>
 
-        <header className="mb-16 text-center">
-          <div className="flex items-center justify-center gap-2 text-muted-foreground/30 mb-8 select-none">
-            <div className="h-px w-12 bg-border/40" />
-            <BookOpen size={20} />
-            <div className="h-px w-12 bg-border/40" />
-          </div>
-          <h1 className="text-4xl md:text-5xl font-serif font-medium italic text-foreground tracking-tight leading-tight">
-            {parsed.title}
-          </h1>
-          <div className="mt-8 flex items-center justify-center gap-4 text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground/60">
-            <span>{t("reader.manuscriptPage")}</span>
-            <span className="text-border">·</span>
-            <span>{chapterNumber.toString().padStart(2, "0")}</span>
-          </div>
-        </header>
-
-        {/* Draft / save conflict banner */}
-        {editing && (draftConflict || saveConflict) && (
-          <div
-            role="alert"
-            className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-300 space-y-2"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-              <div className="min-w-0 flex-1">
+          {editing && (draftConflict || saveConflict) && (
+            <div
+              role="alert"
+              className="yz-notice yz-notice-warning mb-4 space-y-2"
+            >
+              <div>
                 <div className="font-semibold">
                   {saveConflict ? "保存冲突：章节内容已被外部修改" : "草稿冲突：本地草稿基于较旧的章节版本"}
                 </div>
-                <p className="mt-0.5 leading-5 opacity-90">
+                <p className="mt-0.5 leading-5">
                   {saveConflict ?? "为避免误覆盖最新正文，请选择保留草稿继续编辑、加载最新版本，或查看差异。"}
                 </p>
               </div>
-            </div>
-            <div className="flex flex-wrap gap-2 pl-6">
-              {draftConflict && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setDraftConflict(null)}
-                    className="rounded-lg border border-amber-500/40 bg-background/80 px-2.5 py-1 font-medium hover:bg-background"
-                  >
-                    保留草稿继续编辑
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadLatestOverDraft()}
-                    className="rounded-lg border border-amber-500/40 bg-background/80 px-2.5 py-1 font-medium hover:bg-background"
-                  >
-                    加载最新版本
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowConflictDiff((v) => !v)}
-                    className="rounded-lg border border-amber-500/40 bg-background/80 px-2.5 py-1 font-medium hover:bg-background"
-                  >
-                    {showConflictDiff ? "隐藏差异" : "查看差异"}
-                  </button>
-                </>
+              <div className="flex flex-wrap gap-2">
+                {draftConflict && (
+                  <>
+                    <button type="button" onClick={() => setDraftConflict(null)} className="yz-btn yz-btn-outline h-7 text-xs">
+                      保留草稿继续编辑
+                    </button>
+                    <button type="button" onClick={() => void handleLoadLatestOverDraft()} className="yz-btn yz-btn-outline h-7 text-xs">
+                      加载最新版本
+                    </button>
+                    <button type="button" onClick={() => setShowConflictDiff((v) => !v)} className="yz-btn yz-btn-outline h-7 text-xs" aria-expanded={showConflictDiff}>
+                      {showConflictDiff ? "隐藏差异" : "查看差异"}
+                    </button>
+                  </>
+                )}
+                {saveConflict && (
+                  <>
+                    <button type="button" onClick={() => void handleSave(true)} className="yz-btn yz-btn-danger h-7 text-xs">
+                      仍要覆盖保存
+                    </button>
+                    <button type="button" onClick={() => { setSaveConflict(null); void refetch({ force: true }); }} className="yz-btn yz-btn-outline h-7 text-xs">
+                      刷新最新章节
+                    </button>
+                  </>
+                )}
+              </div>
+              {showConflictDiff && conflictDiffLines.length > 0 && (
+                <pre className="mt-2 max-h-56 overflow-auto rounded-md border border-[var(--color-border-subtle)] bg-well p-2.5 font-mono text-xs leading-5">
+                  {conflictDiffLines.map((line, idx) => (
+                    <div
+                      key={idx}
+                      className={
+                        line.kind === "del"
+                          ? "bg-[var(--color-status-danger-surface)] text-danger-text"
+                          : line.kind === "add"
+                            ? "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]"
+                            : "text-muted-foreground"
+                      }
+                    >
+                      {line.kind === "del" ? "- " : line.kind === "add" ? "+ " : "  "}
+                      {line.text}
+                    </div>
+                  ))}
+                </pre>
               )}
-              {saveConflict && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => void handleSave(true)}
-                    className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1 font-medium text-destructive hover:bg-destructive/20"
-                  >
-                    仍要覆盖保存
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setSaveConflict(null); void refetch({ force: true }); }}
-                    className="rounded-lg border border-amber-500/40 bg-background/80 px-2.5 py-1 font-medium hover:bg-background"
-                  >
-                    刷新最新章节
-                  </button>
-                </>
-              )}
             </div>
-            {showConflictDiff && conflictDiffLines.length > 0 && (
-              <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-border/50 bg-background p-2.5 font-mono text-[11px] leading-5">
-                {conflictDiffLines.map((line, idx) => (
-                  <div
-                    key={idx}
-                    className={
-                      line.kind === "del"
-                        ? "bg-destructive/10 text-destructive"
-                        : line.kind === "add"
-                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                          : "text-muted-foreground"
-                    }
-                  >
-                    {line.kind === "del" ? "- " : line.kind === "add" ? "+ " : "  "}
-                    {line.text}
-                  </div>
-                ))}
-              </pre>
+          )}
+
+          {desktop && editing && (
+            <div
+              role="status"
+              className={`mb-2 min-h-5 text-xs ${draftStatus.includes("失败") || draftStatus.includes("超过") || draftStatus.includes("冲突") ? "text-danger-text" : "text-muted-foreground"}`}
+            >
+              {saving ? "正在保存章节…（仍可继续输入，保存期间的新输入不会丢失）" : draftStatus}
+            </div>
+          )}
+
+          {editing ? (
+            <textarea
+              value={editContent}
+              onChange={(e) => {
+                const value = e.target.value;
+                editContentRef.current = value;
+                revisionRef.current += 1;
+                setEditContent(value);
+                scheduleDraftSave();
+              }}
+              aria-label={tr(`第 ${chapterNumber} 章正文编辑`, `Chapter ${chapterNumber} editor`)}
+              className={cn(
+                "yz-editor-textarea w-full min-h-[62vh] resize-y rounded-md border border-[var(--color-border-subtle)] bg-transparent p-4 text-[17px] leading-[1.85] text-foreground",
+                fontClass,
+              )}
+              autoFocus
+              spellCheck={false}
+            />
+          ) : (
+            <article className={cn("max-w-none", fontClass)}>
+              {parsed.paragraphs.map((para, i) => (
+                <p key={i} className="mb-5 text-[17px] leading-[1.85] text-foreground break-words">
+                  {para}
+                </p>
+              ))}
+            </article>
+          )}
+
+          <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-4 text-xs text-muted-foreground">
+            {chapterNumber > 1 ? (
+              <button
+                type="button"
+                onClick={() => nav.toChapter?.(bookId, chapterNumber - 1)}
+                disabled={!nav.toChapter}
+                className="yz-btn yz-btn-ghost h-7 text-xs"
+              >
+                <ChevronLeft size={13} aria-hidden="true" />
+                {tr("上一章", "Previous chapter")}
+              </button>
+            ) : (
+              <span />
             )}
-          </div>
-        )}
-
-        {desktop && editing && (draftStatus || saving) && (
-          <div role="status" className={`pb-2 text-xs ${draftStatus.includes("失败") || draftStatus.includes("超过") ? "text-destructive" : "text-muted-foreground"}`}>
-            {saving ? "正在保存章节…（仍可继续输入，保存期间的新输入不会丢失）" : draftStatus}
-          </div>
-        )}
-        {editing ? (
-          <textarea
-            value={editContent}
-            onChange={(e) => {
-              const value = e.target.value;
-              editContentRef.current = value;
-              revisionRef.current += 1;
-              setEditContent(value);
-              scheduleDraftSave();
-            }}
-            className="w-full min-h-[60vh] bg-transparent font-serif text-lg leading-[1.8] text-foreground/90 focus:outline-none resize-none border border-border/30 rounded-lg p-6 focus:border-primary/40 focus:ring-2 focus:ring-primary/10 transition-all"
-            autoFocus
-            spellCheck={false}
-          />
-        ) : (
-          <article className="prose prose-zinc dark:prose-invert max-w-none">
-            {parsed.paragraphs.map((para, i) => (
-              <p key={i} className="font-serif text-lg md:text-xl leading-[1.8] text-foreground/90 mb-8 first-letter:text-2xl first-letter:font-bold first-letter:text-primary/40">
-                {para}
-              </p>
-            ))}
-          </article>
-        )}
-
-        <footer className="mt-24 pt-12 border-t border-border/20 flex flex-col items-center gap-6 text-center">
-          <div className="flex items-center gap-4 text-xs font-medium text-muted-foreground">
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary/50">
-              <Type size={14} className="text-primary/60" />
-              <span>{displayedCharCount.toLocaleString()} {t("reader.characters")}</span>
-            </div>
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-secondary/50">
-              <Clock size={14} className="text-primary/60" />
-              <span>{Math.ceil(displayedCharCount / 500)} {t("reader.minRead")}</span>
-            </div>
-          </div>
-          <p className="text-[10px] uppercase tracking-widest text-muted-foreground/40 font-bold">{t("reader.endOfChapter")}</p>
-        </footer>
-      </div>
-
-      {/* Footer Navigation */}
-      <div className="flex justify-between items-center py-8">
-        {chapterNumber > 1 ? (
-          <button
-            onClick={() => nav.toBook(bookId)}
-            className="flex items-center gap-2 text-sm font-bold text-muted-foreground hover:text-primary transition-all group"
-          >
-            <RotateCcw size={16} className="group-hover:-rotate-45 transition-transform" />
-            {t("reader.chapterList")}
-          </button>
-        ) : (
-          <div />
-        )}
+            <button
+              type="button"
+              onClick={() => nav.toBook(bookId)}
+              className="text-xs text-ink-accent hover:underline underline-offset-4"
+            >
+              {t("reader.chapterList")}
+            </button>
+            <button
+              type="button"
+              onClick={() => nav.toChapter?.(bookId, chapterNumber + 1)}
+              disabled={!nav.toChapter}
+              className="yz-btn yz-btn-ghost h-7 text-xs"
+            >
+              {tr("下一章", "Next chapter")}
+              <ChevronRight size={13} aria-hidden="true" />
+            </button>
+          </footer>
+        </div>
       </div>
     </div>
   );

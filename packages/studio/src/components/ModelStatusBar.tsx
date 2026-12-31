@@ -270,16 +270,20 @@ export function ModelStatusBar({
 
   const quotaInfo = formatQuotaSummary(usage?.quota ?? status?.quota);
 
+  const phaseTone = phase === "error"
+    ? "text-danger-text"
+    : active || sseConnected === false
+      ? "text-ink-accent"
+      : "text-[var(--color-status-success-text)]";
+
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-[12px] leading-5 text-muted-foreground ${className}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-sidebar)] px-2.5 py-1 text-xs leading-5 text-muted-foreground ${className}`}
       data-testid="model-status-bar"
       data-phase={phase}
-      role="status"
-      aria-live="polite"
+      aria-label={`模型运行状态：${phaseLabel}`}
     >
-      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-medium text-foreground/85">
-        <span className={`inline-block h-2 w-2 rounded-full ${sseConnected === false ? "bg-amber-500" : active ? "bg-primary animate-pulse" : "bg-emerald-500"}`} />
+      <span aria-live="polite" className={`inline-flex shrink-0 items-center whitespace-nowrap font-medium ${phaseTone}`}>
         {phaseLabel}
       </span>
       <span className="min-w-0 truncate max-w-[260px]" title={`内核：${kernelLabel}`}>
@@ -290,12 +294,12 @@ export function ModelStatusBar({
       </span>
       {showReasoningSelector && !compact && (
         canChooseReasoning ? (
-          <label className="inline-flex min-w-0 flex-wrap items-center gap-1">
+          <label className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
             <span className="shrink-0">思考强度</span>
             <select
               data-testid="reasoning-effort-select"
               aria-label="思考强度"
-              className="max-w-[180px] rounded border border-border/70 bg-background px-1.5 py-0.5 text-[12px] text-foreground"
+              className="max-w-[190px] h-6 rounded border border-input bg-[var(--color-surface-raised)] px-1.5 text-xs text-foreground"
               value={effectiveRawOptions.includes(reasoningValue) ? reasoningValue : "auto"}
               onChange={(event) => setReasoningValue(event.target.value)}
             >
@@ -306,7 +310,7 @@ export function ModelStatusBar({
             {reasoningStateText && (
               <span
                 data-testid="reasoning-effort-state"
-                className={usage?.reasoningError ? "text-amber-600 dark:text-amber-400" : ""}
+                className={usage?.reasoningError ? "text-[var(--color-status-warning-text)]" : ""}
               >
                 {reasoningStateText}
               </span>
@@ -315,14 +319,14 @@ export function ModelStatusBar({
         ) : (
           <span
             data-testid="reasoning-effort-state"
-            className={usage?.reasoningError ? "text-amber-600 dark:text-amber-400" : ""}
+            className={usage?.reasoningError ? "text-[var(--color-status-warning-text)]" : ""}
           >
             思考强度：{reasoningStateText ?? "内核未提供"}
           </span>
         )
       )}
-      {!compact && <span className="shrink-0 whitespace-nowrap">本次输入：{inputTokensLabel}</span>}
-      {!compact && <span data-testid="token-usage" className="min-w-0 truncate">本次 Token：{tokensLabel}</span>}
+      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">本次输入：{inputTokensLabel}</span>}
+      {!compact && <span data-testid="token-usage" className="min-w-0 truncate tabular-nums">本次 Token：{tokensLabel}</span>}
       <span
         data-testid="quota-status"
         className="inline-flex min-w-0 items-center gap-1.5 truncate"
@@ -330,16 +334,16 @@ export function ModelStatusBar({
       >
         <span className="truncate">账户额度：{quotaInfo.text}</span>
         {quotaInfo.plan && (
-          <span className="shrink-0 rounded bg-primary/10 px-1.5 py-px text-[10px] font-medium uppercase text-primary">
+          <span className="shrink-0 rounded-[4px] bg-selected px-1.5 py-px text-xs font-medium text-ink-accent">
             {quotaInfo.plan}
           </span>
         )}
       </span>
       {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">请求耗时：{elapsedMs !== null ? formatElapsed(elapsedMs) : "—"}</span>}
       {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">首段响应：{firstTextMs !== null ? formatElapsed(firstTextMs) : "—"}</span>}
-      {usage?.truncated && <span className="shrink-0 font-medium text-amber-600 dark:text-amber-400">输出达到上限，正文可能不完整</span>}
-      {statusError && <span className="min-w-0 truncate text-destructive" title={statusError}>状态读取失败：{statusError}</span>}
-      {phase === "error" && run?.detail && <span className="min-w-0 max-w-full truncate text-destructive" title={run.detail}>{run.detail}</span>}
+      {usage?.truncated && <span className="shrink-0 font-medium text-[var(--color-status-warning-text)]">输出达到上限，正文可能不完整</span>}
+      {statusError && <span className="min-w-0 max-w-full break-all text-danger-text" title={statusError}>状态读取失败：{statusError}</span>}
+      {phase === "error" && run?.detail && <span className="min-w-0 max-w-full truncate text-danger-text" title={run.detail}>{run.detail}</span>}
     </div>
   );
 }

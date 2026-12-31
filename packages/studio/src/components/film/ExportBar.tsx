@@ -35,7 +35,7 @@ export function ExportBar({ projectId, theme }: ExportBarProps) {
   const htmlUrl = buildApiUrl(`/projects/${encodedProjectId}/export/html`) ?? "#";
 
   return (
-    <div className="border border-border bg-card rounded p-3" data-testid="export-bar">
+    <div className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] p-3" data-testid="export-bar">
       <div className={`text-sm font-medium mb-2 ${c.muted}`}>导出 / 交付</div>
       <div className="flex flex-wrap gap-2">
         <a

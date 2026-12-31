@@ -33,21 +33,21 @@ type StoryNode = Node<{ label: string; nodeType: string }, "story">;
 type StoryEdge = Edge;
 
 const TYPE_COLOR: Record<string, string> = {
-  start: "bg-emerald-500/15 border-emerald-500/50",
-  branch: "bg-amber-500/15 border-amber-500/50",
-  ending: "bg-rose-500/15 border-rose-500/50",
-  merge: "bg-sky-500/15 border-sky-500/50",
-  explore: "bg-violet-500/15 border-violet-500/50",
-  normal: "bg-muted border-border",
+  start: "bg-[var(--color-status-success-surface)] border-[var(--color-status-success-text)]",
+  branch: "bg-[var(--color-status-warning-surface)] border-[var(--color-status-warning-text)]",
+  ending: "bg-[var(--color-status-danger-surface)] border-[var(--color-status-danger-text)]",
+  merge: "bg-[var(--color-status-info-surface)] border-[var(--color-status-info-text)]",
+  explore: "bg-selected border-[var(--color-action-primary)]",
+  normal: "bg-[var(--color-surface-raised)] border-[var(--color-border-strong)]",
 };
 
 const TYPE_MINIMAP_COLOR: Record<string, string> = {
-  start: "#10b981",
-  branch: "#f59e0b",
-  ending: "#f43f5e",
-  merge: "#0ea5e9",
-  explore: "#8b5cf6",
-  normal: "#6b7280",
+  start: "var(--color-status-success-text)",
+  branch: "var(--color-status-warning-text)",
+  ending: "var(--color-status-danger-text)",
+  merge: "var(--color-status-info-text)",
+  explore: "var(--color-action-primary)",
+  normal: "var(--color-text-muted)",
 };
 
 function StoryFlowNode({ id, data }: NodeProps<StoryNode>) {
@@ -147,7 +147,7 @@ export default function FlowView({
         ...node,
         style: {
           opacity: onPath ? 1 : 0.2,
-          ...(onPath ? { boxShadow: "0 0 0 2px #8b5cf6" } : {}),
+          ...(onPath ? { boxShadow: "0 0 0 2px var(--color-action-primary)" } : {}),
         },
       };
     });
@@ -160,8 +160,8 @@ export default function FlowView({
       const onPath = hoveredPath ? hoveredPath.edgeIds.has(edge.id) : false;
       const offPath = hoveredPath !== null && !onPath;
 
-      const baseStroke = isEnding ? "#f59e0b" : "#9ca3af";
-      const stroke = onPath ? "#8b5cf6" : baseStroke;
+      const baseStroke = isEnding ? "var(--color-status-warning-text)" : "var(--color-border-strong)";
+      const stroke = onPath ? "var(--color-action-primary)" : baseStroke;
 
       const rawLabel = typeof edge.label === "string" ? edge.label : "";
       const label = rawLabel.length > 14 ? rawLabel.slice(0, 14) + "…" : rawLabel;
@@ -263,7 +263,7 @@ export default function FlowView({
   if (!graph) return null;
 
   return (
-    <div className="flex flex-col h-full p-5 gap-3" data-testid="flow-view">
+    <div className="flex h-full min-h-0 flex-col gap-2 bg-background p-3" data-testid="flow-view">
       <div className="flex items-center gap-3 text-sm shrink-0">
         {!embedded && (
           <button
@@ -278,7 +278,7 @@ export default function FlowView({
         <button
           data-testid="flow-edit-toggle"
           onClick={() => setEditing((v) => !v)}
-          className={`ml-auto px-3 py-1 rounded text-xs ${c.btnSecondary}`}
+          className="yz-btn yz-btn-outline ml-auto h-7 text-xs"
         >
           {editing ? tr("完成编辑", "Done editing") : tr("编辑", "Edit")}
         </button>
@@ -286,7 +286,7 @@ export default function FlowView({
           <button
             data-testid="flow-add-node"
             onClick={onAddNode}
-            className={`px-3 py-1 rounded text-xs ${c.btnSecondary}`}
+            className="yz-btn yz-btn-outline h-7 text-xs"
           >
             {tr("加节点", "Add node")}
           </button>
@@ -300,7 +300,7 @@ export default function FlowView({
       {stats && (
         <div
           data-testid="flow-stats"
-          className="flex items-center gap-4 text-xs text-muted-foreground border border-border rounded px-3 py-1.5 bg-card shrink-0"
+          className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-1.5 text-xs tabular-nums text-muted-foreground"
         >
           <span>{tr("总节点", "Nodes")} {stats.total}</span>
           <span>{tr("分支", "Branches")} {stats.branch}</span>
@@ -308,21 +308,21 @@ export default function FlowView({
           <span>{tr("死路", "Dead ends")} {stats.deadEnd}</span>
           <span className="ml-auto flex items-center gap-3">
             <span className="flex items-center gap-1">
-              <span style={{ display: "inline-block", width: 20, height: 2, background: "#9ca3af", borderRadius: 1 }} />
+              <span style={{ display: "inline-block", width: 20, height: 2, background: "var(--color-border-strong)", borderRadius: 1 }} />
               {tr("默认", "Default")}
             </span>
             <span className="flex items-center gap-1">
-              <span style={{ display: "inline-block", width: 20, height: 2, background: "#f59e0b", borderRadius: 1 }} />
+              <span style={{ display: "inline-block", width: 20, height: 2, background: "var(--color-status-warning-text)", borderRadius: 1 }} />
               {tr("结局边", "Ending edge")}
             </span>
             <span className="flex items-center gap-1">
-              <span style={{ display: "inline-block", width: 20, height: 2, background: "#8b5cf6", borderRadius: 1 }} />
+              <span style={{ display: "inline-block", width: 20, height: 2, background: "var(--color-action-primary)", borderRadius: 1 }} />
               {tr("悬停路径", "Hover path")}
             </span>
           </span>
         </div>
       )}
-      <div className="flex-1 min-h-0 border rounded">
+      <div className="min-h-0 flex-1 overflow-hidden rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
         <ReactFlow
           nodes={displayNodes}
           edges={displayEdges}

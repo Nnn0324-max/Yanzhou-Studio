@@ -42,7 +42,7 @@ function ExecStatusBadge({ status }: { status: ToolExecution["status"] }) {
       );
     case "completed":
       return (
-        <span className="inline-flex items-center gap-1 text-xs text-green-600 dark:text-green-400">
+        <span className="inline-flex items-center gap-1 text-xs text-[var(--color-status-success-text)]">
           <CheckCircle2 size={12} />
           <span>{tr("已完成", "Completed")}</span>
         </span>
@@ -67,11 +67,11 @@ function ExecStatusBadge({ status }: { status: ToolExecution["status"] }) {
 function StageIcon({ status }: { status: PipelineStage["status"] }) {
   switch (status) {
     case "pending":
-      return <span className="w-4 h-4 rounded-full border border-border/60 flex items-center justify-center shrink-0 text-[8px] text-muted-foreground/40">○</span>;
+      return <span className="flex h-4 w-4 shrink-0 items-center justify-center text-xs text-muted-foreground">·</span>;
     case "active":
       return <Loader2 size={14} className="text-primary animate-spin shrink-0" />;
     case "completed":
-      return <CheckCircle2 size={14} className="text-green-600 dark:text-green-400 shrink-0" />;
+      return <CheckCircle2 size={14} className="text-[var(--color-status-success-text)] shrink-0" />;
   }
 }
 
@@ -220,7 +220,7 @@ function SkillUsagePreview({ exec }: { exec: ToolExecution }) {
     <div className="mx-3 mb-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
       <span className="font-semibold text-foreground/80">{tr("专业 Skill", "Professional skills")}</span>
       {skills.map((skill) => (
-        <span key={skill} className="rounded-full border border-border/50 bg-background/60 px-2 py-0.5 font-mono text-[11px]">
+        <span key={skill} className="rounded-[3px] border border-[var(--color-border-subtle)] bg-rail px-1.5 py-0.5 font-mono text-xs">
           {skill}
         </span>
       ))}
@@ -293,11 +293,11 @@ function ChapterContextTracePreview({ exec }: { exec: ToolExecution }) {
   const traces = getChapterContextTraceDetails(exec);
   if (traces.length === 0) return null;
   return (
-    <div className="mx-3 mb-3 mt-1 rounded-xl border border-border/50 bg-background/55 px-3 py-2.5 text-xs">
+    <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-2.5 py-2 text-xs">
       <div className="font-semibold text-foreground">{tr("本轮参考依据", "Context used this turn")}</div>
       <div className="mt-2 space-y-2">
         {traces.map((trace) => (
-          <details key={`${trace.chapterNumber ?? 0}:${trace.tracePath}`} className="rounded-lg border border-border/40 px-2.5 py-2">
+          <details key={`${trace.chapterNumber ?? 0}:${trace.tracePath}`} className="rounded-[4px] border border-[var(--color-border-subtle)] px-2 py-1.5">
             <summary className="cursor-pointer select-none font-medium text-foreground">
               {trace.chapterNumber ? tr(`第 ${trace.chapterNumber} 章`, `Chapter ${trace.chapterNumber}`) : tr("章节", "Chapter")}
               {trace.retrievalEngine ? ` · ${trace.retrievalEngine}` : ""}
@@ -409,7 +409,7 @@ function ChapterAuditIssues({
     <div className="mt-2 space-y-1.5">
       <div className="text-[13px] font-medium text-foreground">{title}</div>
       {issues.map((issue, index) => (
-        <div key={`${issue.category}:${index}`} className="rounded-lg border border-border/40 bg-background/55 px-2.5 py-2 text-[12px] leading-5 text-muted-foreground">
+        <div key={`${issue.category}:${index}`} className="rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2 py-1.5 text-xs leading-5 text-muted-foreground">
           <div className="font-medium text-foreground">[{issue.severity}] {issue.category}</div>
           <div>{issue.description}</div>
           {issue.suggestion && <div className="mt-0.5">{tr("建议", "Suggestion")}{tr("：", ": ")}{issue.suggestion}</div>}
@@ -426,13 +426,13 @@ function ChapterRevisionPreview({ exec }: { exec: ToolExecution }) {
   return (
     <div
       data-testid="chapter-revision-preview"
-      className={`mx-3 mb-3 mt-1 rounded-xl border px-3 py-2.5 ${passed ? "border-emerald-500/25 bg-emerald-500/5" : "border-amber-500/25 bg-amber-500/5"}`}
+      className={`mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] px-2.5 py-2 ${passed ? "bg-[var(--color-status-success-surface)]/40" : "bg-[var(--color-status-warning-surface)]/45"}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[15px] font-semibold text-foreground">
+        <div className="text-[13px] font-semibold text-foreground">
           {details.chapterNumber ? tr(`第 ${details.chapterNumber} 章修订`, `Chapter ${details.chapterNumber} revision`) : tr("章节修订", "Chapter revision")}
         </div>
-        <div className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${passed ? "bg-emerald-500/15 text-emerald-600" : "bg-amber-500/15 text-amber-600"}`}>
+        <div className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${passed ? "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]" : "bg-[var(--color-status-warning-surface)] text-[var(--color-status-warning-text)]"}`}>
           {!details.applied
             ? tr("保留原稿", "Original kept")
             : details.auditPassed
@@ -441,10 +441,10 @@ function ChapterRevisionPreview({ exec }: { exec: ToolExecution }) {
         </div>
       </div>
       {details.skippedReason && (
-        <div className="mt-2 text-[13px] leading-5 text-muted-foreground">{details.skippedReason}</div>
+        <div className="mt-2 text-xs leading-5 text-muted-foreground">{details.skippedReason}</div>
       )}
       {details.fixedIssues.length > 0 && (
-        <div className="mt-2 text-[13px] leading-5 text-muted-foreground">
+        <div className="mt-2 text-xs leading-5 text-muted-foreground">
           <span className="font-medium text-foreground">{tr("已处理", "Fixed")}{tr("：", ": ")}</span>
           {details.fixedIssues.join("；")}
         </div>
@@ -461,17 +461,17 @@ function ChapterStateResyncPreview({ exec }: { exec: ToolExecution }) {
   return (
     <div
       data-testid="chapter-state-resync-preview"
-      className={`mx-3 mb-3 mt-1 rounded-xl border px-3 py-2.5 ${passed ? "border-emerald-500/25 bg-emerald-500/5" : "border-amber-500/25 bg-amber-500/5"}`}
+      className={`mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] px-2.5 py-2 ${passed ? "bg-[var(--color-status-success-surface)]/40" : "bg-[var(--color-status-warning-surface)]/45"}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[15px] font-semibold text-foreground">
+        <div className="text-[13px] font-semibold text-foreground">
           {details.chapterNumber ? tr(`第 ${details.chapterNumber} 章状态已同步`, `Chapter ${details.chapterNumber} state resynced`) : tr("章节状态已同步", "Chapter state resynced")}
         </div>
-        <div className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${passed ? "bg-emerald-500/15 text-emerald-600" : "bg-amber-500/15 text-amber-600"}`}>
+        <div className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${passed ? "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]" : "bg-[var(--color-status-warning-surface)] text-[var(--color-status-warning-text)]"}`}>
           {passed ? tr("审稿通过", "Audit passed") : tr("仍需修订", "Revision required")}
         </div>
       </div>
-      {details.summary && <div className="mt-2 text-[13px] leading-5 text-muted-foreground">{details.summary}</div>}
+      {details.summary && <div className="mt-2 text-xs leading-5 text-muted-foreground">{details.summary}</div>}
       <ChapterAuditIssues issues={details.auditIssues} title={tr("审稿问题", "Audit issues")} />
     </div>
   );
@@ -532,9 +532,9 @@ function ScriptStoryboardResultPreview({ exec, onOpenFilmStudio }: { exec: ToolE
   const rows = maybeRows.filter((row): row is readonly [string, string] => Boolean(row));
   if (rows.length === 0 && !(details.kind === "interactive_film_created" && details.projectId)) return null;
   return (
-    <div className="mx-3 mb-3 mt-1 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5">
+    <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-rail/50 px-2.5 py-2">
       <div className="flex items-center justify-between gap-3">
-        <div className="text-[16px] leading-6 font-semibold text-primary">
+        <div className="text-[13px] leading-6 font-semibold text-accent-foreground">
           {details.kind === "script_created"
             ? tr("剧本已生成", "Script generated")
             : details.kind === "storyboard_created"
@@ -546,7 +546,7 @@ function ScriptStoryboardResultPreview({ exec, onOpenFilmStudio }: { exec: ToolE
             type="button"
             data-testid="open-film-studio"
             onClick={() => onOpenFilmStudio(details.projectId!)}
-            className="shrink-0 rounded-lg bg-primary px-3 py-1 text-[13px] font-semibold text-primary-foreground hover:opacity-90 transition-opacity"
+            className="yz-btn yz-btn-primary h-7 text-xs"
           >
             {tr("打开创作向导 →", "Open creation wizard →")}
           </button>
@@ -559,12 +559,12 @@ function ScriptStoryboardResultPreview({ exec, onOpenFilmStudio }: { exec: ToolE
               key={label}
               type="button"
               onClick={() => openProjectArtifact(path)}
-              className="group flex w-full items-start justify-between gap-3 rounded-lg border border-transparent px-2 py-1.5 text-left transition hover:border-primary/25 hover:bg-background/65"
+              className="group flex w-full items-start justify-between gap-2 rounded-[4px] border border-transparent px-2 py-1 text-left transition-colors hover:bg-secondary"
             >
-              <span className="min-w-0 text-[13px] leading-5 text-muted-foreground break-all">
+              <span className="min-w-0 text-xs leading-5 text-muted-foreground break-all">
                 <span className="font-medium text-foreground">{label}{tr("：", ": ")}</span>{path}
               </span>
-              <span className="mt-0.5 shrink-0 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary opacity-80 transition group-hover:opacity-100">
+              <span className="shrink-0 rounded-[3px] px-1.5 py-0.5 text-xs font-medium text-accent-foreground">
                 {tr("查看", "View")}
               </span>
             </button>
@@ -583,7 +583,7 @@ function ShortFictionResultPreview({ exec }: { exec: ToolExecution }) {
   if (!coverPath || !/\.(png|jpe?g|webp)$/iu.test(coverPath)) {
     if (!coverError) return null;
     return (
-      <div className="mx-3 mb-3 mt-1 rounded-xl border border-destructive/20 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+      <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-status-danger-surface)] px-2.5 py-2 text-xs text-danger-text">
         {tr("封面未生成：", "Cover not generated: ")}{coverError}
       </div>
     );
@@ -594,7 +594,7 @@ function ShortFictionResultPreview({ exec }: { exec: ToolExecution }) {
   const title = details?.title ?? details?.storyId ?? tr("短篇封面", "Short fiction cover");
 
   return (
-    <div className="mx-3 mb-3 mt-1 overflow-hidden rounded-xl border border-border/40 bg-background/70">
+    <div className="mx-2 mb-2 mt-1 overflow-hidden rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
       <img
         src={coverUrl}
         alt={title}
@@ -719,7 +719,7 @@ function PlaySceneImagePreview({ details }: { details: PlayToolDetails }) {
   if (!readyUrl) return null;
 
   return (
-    <div className="mt-3 overflow-hidden rounded-xl border border-border/40 bg-background/80">
+    <div className="mt-2.5 overflow-hidden rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
       <img
         src={readyUrl}
         alt={tr("本幕配图", "Scene illustration")}
@@ -809,31 +809,31 @@ function ProposedActionPreview({
   const locked = resolution !== undefined;
   const contractRows = getProposedActionContractRows(details);
   return (
-    <div className="mx-3 mb-3 mt-1 rounded-xl border border-primary/25 bg-primary/5 px-4 py-3.5">
-      <div className="text-[17px] leading-6 font-semibold text-foreground">{details.title ?? tr("确认执行", "Confirm action")}</div>
+    <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-3 py-2.5">
+      <div className="text-[14px] leading-6 font-semibold text-foreground">{details.title ?? tr("确认执行", "Confirm action")}</div>
       {details.summary && (
-        <div className="mt-1.5 whitespace-pre-wrap break-words text-[15px] leading-7 text-muted-foreground">{details.summary}</div>
+        <div className="mt-1.5 whitespace-pre-wrap break-words text-[13px] leading-6 text-muted-foreground">{details.summary}</div>
       )}
-      <div className="mt-2.5 whitespace-pre-wrap break-words rounded-lg bg-background/70 px-3 py-2.5 text-[15px] leading-7 text-muted-foreground">
+      <div className="mt-2.5 whitespace-pre-wrap break-words rounded-[4px] bg-rail px-2.5 py-2 font-mono text-xs text-[13px] leading-6 text-muted-foreground">
         {details.instruction}
       </div>
       {contractRows.length > 0 && (
         <div className="mt-2 space-y-1.5">
           {contractRows.map((row) => (
-            <div key={row.label} className="rounded-lg border border-border/50 bg-background/60 px-3 py-2.5">
+            <div key={row.label} className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/50 px-2.5 py-2">
               <div className="text-[13px] leading-5 font-semibold text-foreground">{row.label}</div>
-              <div className="mt-1 whitespace-pre-wrap break-words text-[15px] leading-7 text-muted-foreground">{row.value}</div>
+              <div className="mt-1 whitespace-pre-wrap break-words text-[13px] leading-6 text-muted-foreground">{row.value}</div>
             </div>
           ))}
         </div>
       )}
       {resolution === "confirmed" ? (
-        <div className="mt-3 flex items-center gap-1.5 text-[15px] leading-6 font-medium text-primary">
+        <div className="mt-3 flex items-center gap-1.5 text-[13px] leading-6 font-medium text-primary">
           <Check size={15} className="shrink-0" />
           {tr("已执行", "Executed")}
         </div>
       ) : resolution === "rejected" ? (
-        <div className="mt-3 text-[15px] leading-6 font-medium text-muted-foreground">{tr("已取消", "Cancelled")}</div>
+        <div className="mt-3 text-[13px] leading-6 font-medium text-muted-foreground">{tr("已取消", "Cancelled")}</div>
       ) : (
         <div className="mt-3 flex flex-wrap gap-2">
           <button
@@ -841,7 +841,7 @@ function ProposedActionPreview({
             data-testid="confirm-action"
             onClick={() => onProposedAction?.(details)}
             disabled={!onProposedAction || streaming || locked}
-            className="rounded-lg bg-primary px-3.5 py-2 text-[15px] leading-6 font-medium text-primary-foreground disabled:opacity-50"
+            className="yz-btn yz-btn-primary"
           >
             {streaming ? tr("执行中…", "Running…") : tr("继续执行", "Continue")}
           </button>
@@ -849,7 +849,7 @@ function ProposedActionPreview({
             type="button"
             onClick={() => onRejectProposedAction?.(details)}
             disabled={!onRejectProposedAction || streaming || locked}
-            className="rounded-lg border border-border/60 bg-background/80 px-3.5 py-2 text-[15px] leading-6 font-medium text-muted-foreground disabled:opacity-50"
+            className="yz-btn yz-btn-outline"
           >
             {tr("取消", "Cancel")}
           </button>
@@ -871,11 +871,11 @@ function PlayResultPreview({ exec }: { exec: ToolExecution }) {
         ? tr("已切换互动回合版本", "Switched play turn variant")
         : tr("互动世界已推进", "Interactive world advanced");
   return (
-    <div className="mx-3 mb-3 mt-1 rounded-xl border border-primary/20 bg-primary/5 px-3 py-3">
-      <div className="mb-2 text-[16px] leading-6 font-semibold text-primary">
+    <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-2.5 py-2">
+      <div className="mb-2 text-[13px] leading-6 font-semibold text-accent-foreground">
         {label}
       </div>
-      <div className="whitespace-pre-wrap text-base leading-7 text-foreground">{details.sceneText}</div>
+      <div className="whitespace-pre-wrap text-[14px] leading-6 text-foreground">{details.sceneText}</div>
       <PlaySceneImagePreview details={details} />
     </div>
   );
@@ -894,8 +894,8 @@ function PlayEditPreview({ exec }: { exec: ToolExecution }) {
       : "",
   ].filter(Boolean);
   return (
-    <div className="mx-3 mb-3 mt-1 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2.5">
-      <div className="text-[16px] leading-6 font-semibold text-primary">{tr("互动世界设定已更新", "Interactive world settings updated")}</div>
+    <div className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-rail/50 px-2.5 py-2">
+      <div className="text-[13px] leading-6 font-semibold text-accent-foreground">{tr("互动世界设定已更新", "Interactive world settings updated")}</div>
       <div className="mt-1 text-xs leading-5 text-muted-foreground">
         {changes.length > 0 ? changes.join(" · ") : tr("已写入当前世界。", "Written to the current world.")}
       </div>
@@ -956,7 +956,7 @@ export function PipelineResultDetails({ result, defaultOpen }: { result: string;
     <details
       key={defaultOpen ? "result-default-open" : "result-default-collapsed"}
       open={defaultOpen}
-      className="mx-3 mb-3 mt-1 rounded-lg border border-border/40 bg-background/60 px-2.5 py-2 text-xs"
+      className="mx-2 mb-2 mt-1 rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-2.5 py-1.5 text-xs"
     >
       <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
         {tr("查看操作结果", "View result")}
@@ -1009,11 +1009,11 @@ function PipelineExecution({
         userToggledRef.current = true;
         setOpen(next);
       }}
-      className="rounded-xl border border-border/40 bg-card/60"
+      className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]"
     >
-      <CollapsibleTrigger className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl hover:bg-card/80 transition-colors cursor-pointer">
+      <CollapsibleTrigger className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-2 transition-colors hover:bg-secondary/70">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[16px] leading-6 font-medium text-foreground truncate">
+          <span className="truncate text-[13px] font-medium leading-5 text-foreground">
             {exec.label}
             {bookId && <span className="text-muted-foreground font-normal"> · {bookId}</span>}
           </span>
@@ -1025,7 +1025,7 @@ function PipelineExecution({
               : exec.completedAt ? formatDuration(exec.startedAt, exec.completedAt) : ""}
           </span>
           <ExecStatusBadge status={exec.status} />
-          <ChevronDown size={16} className={`text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
+          <ChevronDown size={14} className={`text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
         </div>
       </CollapsibleTrigger>
       <ProposedActionPreview
@@ -1057,8 +1057,8 @@ function PipelineExecution({
                 <li
                   key={stage.label}
                   className={[
-                    "flex items-start gap-2 rounded-lg px-2 py-1.5 text-xs",
-                    stage.status === "active" ? "bg-primary/5 text-foreground" : "text-muted-foreground",
+                    "flex items-start gap-2 rounded-[4px] px-2 py-1 text-xs",
+                    stage.status === "active" ? "bg-selected text-accent-foreground" : "text-muted-foreground",
                   ].join(" ")}
                 >
                   <StageIcon status={stage.status} />
@@ -1082,7 +1082,7 @@ function PipelineExecution({
                 const isError = log.startsWith("[error]") || (!isBenignZeroError && /\berror\b/i.test(log));
                 const isWarn = log.startsWith("[warning]") || /warning|警告/i.test(log);
                 return (
-                  <li key={i} className={`text-xs font-mono break-words ${isError ? "text-destructive" : isWarn ? "text-yellow-600 dark:text-yellow-400" : "text-muted-foreground"}`}>
+                  <li key={i} className={`text-xs font-mono break-words ${isError ? "text-destructive" : isWarn ? "text-[var(--color-status-warning-text)]" : "text-muted-foreground"}`}>
                     {log}
                   </li>
                 );
@@ -1090,7 +1090,7 @@ function PipelineExecution({
             </ul>
           )}
           {exec.status === "error" && exec.error && (
-            <div className="mt-2 text-xs text-destructive bg-destructive/5 rounded-lg px-2.5 py-2">
+            <div className="mt-2 rounded-[4px] bg-[var(--color-status-danger-surface)] px-2 py-1.5 text-xs text-danger-text">
               {exec.error}
             </div>
           )}
@@ -1105,7 +1105,7 @@ function PipelineExecution({
 function UtilityExecStatusIcon({ status }: { status: ToolExecution["status"] }) {
   switch (status) {
     case "completed":
-      return <CheckCircle2 size={10} className="text-green-600 dark:text-green-400 shrink-0" />;
+      return <CheckCircle2 size={10} className="text-[var(--color-status-success-text)] shrink-0" />;
     case "error":
       return <XCircle size={10} className="text-destructive shrink-0" />;
     case "cancelled":
@@ -1138,7 +1138,7 @@ export function UtilityExecutionRow({ exec }: { exec: ToolExecution }) {
         <UtilityExecStatusIcon status={exec.status} />
         <ChevronDown size={10} className="shrink-0 transition-transform group-open:rotate-180" />
       </summary>
-      <div className="mt-1 mb-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-background/60 px-2 py-1.5 leading-5">
+      <div className="mt-1 mb-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-[4px] border border-[var(--color-border-subtle)] bg-rail px-2 py-1 leading-5">
         {exec.result}
       </div>
     </details>
@@ -1153,10 +1153,10 @@ function UtilityToolsGroup({ execs }: { execs: ToolExecution[] }) {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-muted/50 transition-colors cursor-pointer text-xs text-muted-foreground">
+      <CollapsibleTrigger className="flex cursor-pointer items-center gap-2 rounded-[4px] px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground">
         <Wrench size={12} />
         <span>{tr(`${execs.length} 个文件操作`, `${execs.length} file operation${execs.length === 1 ? "" : "s"}`)}</span>
-        {allDone && !hasError && !hasCancelled && <CheckCircle2 size={10} className="text-green-600 dark:text-green-400" />}
+        {allDone && !hasError && !hasCancelled && <CheckCircle2 size={10} className="text-[var(--color-status-success-text)]" />}
         {allDone && !hasError && hasCancelled && <XCircle size={10} className="text-muted-foreground" />}
         {hasError && <XCircle size={10} className="text-destructive" />}
         {!allDone && <Loader2 size={10} className="animate-spin text-primary" />}

@@ -5,6 +5,7 @@ import { Streamdown } from "streamdown";
 import { fetchJson } from "../../hooks/use-api";
 import { tr } from "../../lib/app-language";
 import { useChatStore } from "../../store/chat";
+import { MARKDOWN_GRID_COMPONENTS } from "../markdown-grid-table";
 
 interface ProjectArtifactPayload {
   readonly path: string;
@@ -102,15 +103,15 @@ export function ProjectArtifactDrawer() {
   };
 
   return (
-    <div className="fixed inset-0 z-[80] flex justify-end bg-background/35 backdrop-blur-[2px]">
+    <div className="fixed inset-0 z-[80] flex justify-end bg-black/40">
       <button
         type="button"
         aria-label={tr("关闭生成物预览", "Close artifact preview")}
         className="absolute inset-0 cursor-default"
         onClick={close}
       />
-      <aside className="relative flex h-full w-[min(760px,calc(100vw-24px))] flex-col border-l border-border/55 bg-background shadow-2xl">
-        <header className="flex items-start justify-between gap-4 border-b border-border/45 px-6 py-5">
+      <aside className="relative flex h-full w-[min(760px,calc(100vw-24px))] flex-col border-l border-[var(--color-border-default)] bg-[var(--color-surface-raised)] shadow-[var(--shadow-dialog)]">
+        <header className="flex items-start justify-between gap-3 border-b border-[var(--color-border-subtle)] bg-rail/40 px-4 py-3">
           <div className="min-w-0">
             <div className="text-[13px] font-medium uppercase tracking-[0.18em] text-muted-foreground/65">
               {tr("生成物", "Artifact")}
@@ -130,7 +131,7 @@ export function ProjectArtifactDrawer() {
                   setDraft(payload.content);
                   setEditing(true);
                 }}
-                className="inline-flex items-center gap-2 rounded-lg border border-border/60 bg-secondary/35 px-3 py-2 text-[14px] font-medium text-foreground transition hover:border-primary/45 hover:bg-primary/10"
+                className="yz-btn yz-btn-primary text-xs"
               >
                 <Pencil size={15} />
                 {tr("编辑", "Edit")}
@@ -145,7 +146,7 @@ export function ProjectArtifactDrawer() {
                     setEditing(false);
                   }}
                   disabled={saving}
-                  className="rounded-lg border border-border/60 px-3 py-2 text-[14px] font-medium text-muted-foreground transition hover:bg-secondary/50 disabled:opacity-60"
+                  className="yz-btn yz-btn-outline text-xs"
                 >
                   {tr("取消", "Cancel")}
                 </button>
@@ -163,7 +164,7 @@ export function ProjectArtifactDrawer() {
             <button
               type="button"
               onClick={close}
-              className="rounded-lg border border-border/50 p-2 text-muted-foreground transition hover:bg-secondary/60 hover:text-foreground"
+              className="flex h-8 w-8 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
               aria-label={tr("关闭", "Close")}
             >
               <X size={18} />
@@ -189,22 +190,22 @@ export function ProjectArtifactDrawer() {
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               spellCheck={false}
-              className="min-h-full w-full resize-none rounded-xl border border-border/55 bg-secondary/20 px-4 py-4 font-mono text-[15px] leading-7 text-foreground outline-none transition focus:border-primary/50 focus:bg-background"
+              className="yz-textarea min-h-full w-full resize-none font-mono text-[13px] leading-6"
             />
           ) : payload ? (
             isJsonArtifact(payload.path, payload.contentType) ? (
-              <pre className="whitespace-pre-wrap break-words rounded-xl border border-border/45 bg-secondary/25 px-4 py-4 font-mono text-[14px] leading-6 text-foreground">
+              <pre className="whitespace-pre-wrap break-words rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-3 py-3 font-mono text-xs leading-6 text-foreground">
                 {previewContent}
               </pre>
             ) : (
               <article className="prose prose-neutral dark:prose-invert max-w-none text-[16px] leading-8 prose-headings:font-semibold prose-h1:text-[26px] prose-h2:text-[22px] prose-h3:text-[19px] prose-p:my-4 prose-li:my-1 prose-pre:whitespace-pre-wrap">
-                <Streamdown plugins={streamdownPlugins} mode="static">
+                <Streamdown components={MARKDOWN_GRID_COMPONENTS} plugins={streamdownPlugins} mode="static">
                   {previewContent}
                 </Streamdown>
               </article>
             )
           ) : (
-            <div className="rounded-xl border border-dashed border-border/55 px-4 py-8 text-center text-[14px] text-muted-foreground">
+            <div className="rounded-md border border-dashed border-[var(--color-border-strong)] px-4 py-8 text-center text-xs text-muted-foreground">
               {tr("没有可预览内容。", "Nothing to preview.")}
             </div>
           )}

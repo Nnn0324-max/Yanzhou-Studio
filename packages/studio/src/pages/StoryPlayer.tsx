@@ -124,7 +124,7 @@ export function StoryPlayer({
               key={choice.id}
               data-testid={`choice-${choice.id}`}
               onClick={() => onChoose(choice.targetNodeId, choice.effects)}
-              className="w-full text-left px-5 py-4 border border-border rounded-xl hover:bg-muted/40 transition-colors"
+              className="w-full rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-4 py-3 text-left text-[14px] leading-6 text-foreground transition-colors hover:border-[var(--color-action-primary)] hover:bg-selected"
             >
               {choice.text}
             </button>
@@ -134,7 +134,7 @@ export function StoryPlayer({
       )}
 
       {graph.variables.length > 0 && (
-        <div className="fixed bottom-6 right-6 border border-border rounded-lg px-4 py-3 bg-card/95 backdrop-blur-sm shadow-lg space-y-1" data-testid="player-hud">
+        <div className="fixed bottom-6 right-6 space-y-1 rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-4 py-3 text-xs shadow-[var(--shadow-popover)]" data-testid="player-hud">
           {graph.variables.map((v) => (
             <div key={v.name} className="flex justify-between gap-4 text-xs">
               <span className={c.muted}>{v.name}</span>

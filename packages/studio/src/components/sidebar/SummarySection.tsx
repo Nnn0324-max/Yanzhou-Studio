@@ -9,6 +9,7 @@ import { fetchJson } from "../../hooks/use-api";
 import { SidebarCard } from "./SidebarCard";
 import { FrontmatterCards } from "./FrontmatterCards";
 import { tr } from "../../lib/app-language";
+import { MARKDOWN_GRID_COMPONENTS } from "../markdown-grid-table";
 import {
   firstParagraph,
   frontmatterToCards,
@@ -105,7 +106,7 @@ export function SummarySection({ bookId }: SummarySectionProps) {
       <>
         {legacy.world && (
           <SidebarCard title={tr("世界观", "World")}>
-            <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+            <Streamdown components={MARKDOWN_GRID_COMPONENTS} className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
               {legacy.world}
             </Streamdown>
           </SidebarCard>
@@ -113,13 +114,13 @@ export function SummarySection({ bookId }: SummarySectionProps) {
         {(legacy.protagonist || legacy.cast) && (
           <SidebarCard title={tr("角色", "Characters")}>
             {legacy.protagonist && (
-              <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+              <Streamdown components={MARKDOWN_GRID_COMPONENTS} className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
                 {legacy.protagonist}
               </Streamdown>
             )}
             {legacy.cast && (
               <div className={legacy.protagonist ? "mt-2" : undefined}>
-                <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+                <Streamdown components={MARKDOWN_GRID_COMPONENTS} className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
                   {legacy.cast}
                 </Streamdown>
               </div>
@@ -151,7 +152,7 @@ export function SummarySection({ bookId }: SummarySectionProps) {
       )}
       {worldOverview && (
         <SidebarCard title={tr("世界观", "World")}>
-          <Streamdown className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
+          <Streamdown components={MARKDOWN_GRID_COMPONENTS} className={SIDEBAR_MD_CLASS} plugins={streamdownPlugins}>
             {worldOverview}
           </Streamdown>
           {openFull}

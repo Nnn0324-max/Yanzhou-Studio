@@ -103,17 +103,17 @@ export function TruthFiles({ bookId, nav, theme, t }: { bookId: string; nav: Nav
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.books")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <button onClick={() => nav.toBook(bookId)} className={c.link}>{bookId}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span className="text-foreground">{t("truth.title")}</span>
       </div>
 
-      <h1 className="font-serif text-3xl">{t("truth.title")}</h1>
+      <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{t("truth.title")}</h1>
 
-      <div className="grid grid-cols-[240px_1fr] gap-6">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
         {/* File list */}
         <div className={`border ${c.cardStatic} rounded-lg overflow-hidden`}>
           {data?.files.map((f) => (
@@ -122,8 +122,8 @@ export function TruthFiles({ bookId, nav, theme, t }: { bookId: string; nav: Nav
               onClick={() => { setSelected(f.name); setEditMode(false); }}
               className={`w-full text-left px-3 py-2.5 text-sm border-b border-border/40 transition-colors ${
                 selected === f.name
-                  ? "bg-primary/10 text-primary"
-                  : "hover:bg-muted/30 text-muted-foreground"
+                  ? "bg-selected text-accent-foreground font-medium"
+                  : "hover:bg-secondary text-muted-foreground"
               }`}
             >
               <div className="font-mono text-sm truncate">{f.name}</div>
@@ -142,7 +142,7 @@ export function TruthFiles({ bookId, nav, theme, t }: { bookId: string; nav: Nav
               {isLegacyShim && (
                 <div
                   data-testid="legacy-shim-warning"
-                  className="mb-3 px-3 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-xs leading-relaxed"
+                  className="yz-notice yz-notice-warning mb-3 leading-5"
                 >
                   <div className="font-medium">兼容层只读 / Read-only compat shim</div>
                   <div className="mt-1">
@@ -156,7 +156,7 @@ export function TruthFiles({ bookId, nav, theme, t }: { bookId: string; nav: Nav
               {isRuntimeDiagnostic && (
                 <div
                   data-testid="runtime-diagnostic-warning"
-                  className="mb-3 px-3 py-2 rounded-md border border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs leading-relaxed"
+                  className="yz-notice yz-notice-info mb-3 leading-5"
                 >
                   <div className="font-medium">运行时诊断文件 / Runtime diagnostic</div>
                   <div className="mt-1">

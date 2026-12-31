@@ -187,25 +187,27 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("nav.import")}</span>
       </div>
 
-      <h1 className="font-serif text-3xl flex items-center gap-3">
-        <FileInput size={28} className="text-primary" />
+      <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+        <FileInput size={18} className="text-ink-accent" />
         {t("import.title")}
       </h1>
 
       {/* Tabs */}
-      <div className="flex gap-1 bg-secondary/30 rounded-lg p-1 w-fit">
+      <div role="tablist" className="flex flex-wrap gap-1 border-b border-[var(--color-border-default)] sm:flex-nowrap sm:overflow-x-auto">
         {tabs.map((tb) => (
           <button
             key={tb.id}
             onClick={() => { setTab(tb.id); setStatus(""); }}
-            className={`px-4 py-2 rounded-md text-sm font-medium flex items-center gap-2 transition-all ${
-              tab === tb.id ? "bg-card shadow-sm text-foreground" : "text-muted-foreground hover:text-foreground"
+            role="tab"
+            aria-selected={tab === tb.id}
+            className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-[13px] font-medium transition-colors ${
+              tab === tb.id ? "border-[var(--color-action-primary)] text-accent-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
             {tb.icon} {tb.label}
@@ -214,25 +216,25 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
       </div>
 
       {/* Tab content */}
-      <div className={`border ${c.cardStatic} rounded-lg p-6 space-y-4`}>
+      <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4 space-y-4">
         {tab === "chapters" && (
           <>
             <select value={chBookId} onChange={(e) => setChBookId(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm">
+              className="yz-input">
               <option value="">{t("import.selectTarget")}</option>
               {booksData?.books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
             </select>
             <input
               type="text" value={chSplitRegex} onChange={(e) => setChSplitRegex(e.target.value)}
               placeholder={t("import.splitRegex")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm font-mono"
+              className="yz-input font-mono"
             />
             <textarea value={chText} onChange={(e) => setChText(e.target.value)} rows={10}
               placeholder={t("import.pasteChapters")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none font-mono"
+              className="yz-textarea resize-y font-mono"
             />
             <button onClick={handleImportChapters} disabled={loading || !chBookId || !chText.trim()}
-              className={`px-4 py-2 text-sm rounded-lg ${c.btnPrimary} disabled:opacity-30`}>
+              className={`yz-btn yz-btn-primary`}>
               {loading ? t("import.importing") : t("import.chapters")}
             </button>
           </>
@@ -243,13 +245,13 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             <p className="text-sm text-muted-foreground">
               {tr("母本可以来自已有砚舟书籍，也可以直接上传外部 TXT、Markdown 或 PDF 小说。", "Use an existing Yanzhou book or upload an external TXT, Markdown, or PDF novel as canon.")}
             </p>
-            <div className="inline-flex rounded-lg border border-border bg-secondary/20 p-1">
+            <div className="inline-flex rounded-md border border-[var(--color-border-subtle)] bg-rail p-0.5">
               {(["book", "file"] as const).map((sourceType) => (
                 <button
                   key={sourceType}
                   type="button"
                   onClick={() => setCanonSourceType(sourceType)}
-                  className={`rounded-md px-3 py-1.5 text-sm ${canonSourceType === sourceType ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}
+                  className={`rounded-[4px] px-3 py-1 text-xs font-medium transition-colors ${canonSourceType === sourceType ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary"}`}
                 >
                   {sourceType === "book" ? tr("已有书籍", "Existing book") : tr("上传外部母本", "Upload external canon")}
                 </button>
@@ -257,7 +259,7 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             </div>
             {canonSourceType === "book" ? (
               <select value={canonFrom} onChange={(e) => setCanonFrom(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm">
+                className="yz-input">
                 <option value="">{t("import.selectSource")}</option>
                 {booksData?.books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
               </select>
@@ -276,12 +278,12 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
               </label>
             )}
             <select value={canonTarget} onChange={(e) => setCanonTarget(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm">
+              className="yz-input">
               <option value="">{t("import.selectDerivative")}</option>
               {booksData?.books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
             </select>
             <button onClick={handleImportCanon} disabled={loading || !canonTarget || (canonSourceType === "book" ? !canonFrom : !canonFile)}
-              className={`px-4 py-2 text-sm rounded-lg ${c.btnPrimary} disabled:opacity-30`}>
+              className={`yz-btn yz-btn-primary`}>
               {loading ? t("import.importing") : t("import.canon")}
             </button>
           </>
@@ -291,7 +293,7 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
           <>
             <input type="text" value={ffTitle} onChange={(e) => setFfTitle(e.target.value)}
               placeholder={t("import.fanficTitle")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm"
+              className="yz-input"
             />
             <div className="grid grid-cols-3 gap-3">
               <select value={ffMode} onChange={(e) => setFfMode(e.target.value)}
@@ -316,10 +318,10 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             </div>
             <textarea value={ffText} onChange={(e) => setFfText(e.target.value)} rows={10}
               placeholder={t("import.pasteMaterial")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none font-mono"
+              className="yz-textarea resize-y font-mono"
             />
             <button onClick={handleFanficInit} disabled={loading || !ffTitle.trim() || !ffText.trim()}
-              className={`px-4 py-2 text-sm rounded-lg ${c.btnPrimary} disabled:opacity-30`}>
+              className={`yz-btn yz-btn-primary`}>
               {loading ? t("import.creating") : t("import.fanfic")}
             </button>
           </>
@@ -330,19 +332,19 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             <p className="text-xs text-muted-foreground">{t("import.spinoffHint")}</p>
             <input type="text" value={spTitle} onChange={(e) => setSpTitle(e.target.value)}
               placeholder={t("import.spinoffTitle")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm"
+              className="yz-input"
             />
             <select value={spParent} onChange={(e) => setSpParent(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm">
+              className="yz-input">
               <option value="">{t("import.selectParent")}</option>
               {booksData?.books.map((b) => <option key={b.id} value={b.id}>{b.title}</option>)}
             </select>
             <textarea value={spDirection} onChange={(e) => setSpDirection(e.target.value)} rows={5}
               placeholder={t("import.spinoffDirection")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none"
+              className="yz-input resize-none"
             />
             <button onClick={handleSpinoffInit} disabled={loading || !spTitle.trim() || !spParent}
-              className={`px-4 py-2 text-sm rounded-lg ${c.btnPrimary} disabled:opacity-30`}>
+              className={`yz-btn yz-btn-primary`}>
               {loading ? t("import.creating") : t("import.spinoff")}
             </button>
           </>
@@ -353,7 +355,7 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             <p className="text-xs text-muted-foreground">{t("import.imitationHint")}</p>
             <input type="text" value={imTitle} onChange={(e) => setImTitle(e.target.value)}
               placeholder={t("import.imitationTitle")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm"
+              className="yz-input"
             />
             <div className="grid grid-cols-2 gap-3">
               <select value={imGenre} onChange={(e) => setImGenre(e.target.value)}
@@ -371,21 +373,21 @@ export function ImportManager({ nav, theme, t, initialTab }: { nav: Nav; theme: 
             </div>
             <textarea value={imIdea} onChange={(e) => setImIdea(e.target.value)} rows={4}
               placeholder={t("import.imitationIdea")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none"
+              className="yz-input resize-none"
             />
             <textarea value={imRef} onChange={(e) => setImRef(e.target.value)} rows={8}
               placeholder={t("import.imitationRef")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm resize-none font-mono"
+              className="yz-textarea resize-y font-mono"
             />
             <button onClick={handleImitationInit} disabled={loading || !imTitle.trim() || !imRef.trim() || !imIdea.trim()}
-              className={`px-4 py-2 text-sm rounded-lg ${c.btnPrimary} disabled:opacity-30`}>
+              className={`yz-btn yz-btn-primary`}>
               {loading ? t("import.creating") : t("import.imitation")}
             </button>
           </>
         )}
 
         {status && (
-          <div className={`text-sm px-3 py-2 rounded-lg ${status.startsWith("Error") ? "bg-destructive/10 text-destructive" : "bg-emerald-500/10 text-emerald-600"}`}>
+          <div className={`yz-notice ${status.startsWith("Error") ? "yz-notice-danger" : "yz-notice-success"}`}>
             {status}
           </div>
         )}

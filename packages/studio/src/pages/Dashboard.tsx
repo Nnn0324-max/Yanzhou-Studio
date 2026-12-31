@@ -38,12 +38,24 @@ import {
   Activity,
 } from "lucide-react";
 
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
+import { PageHeader, StatusBadge, SkeletonRows, type StatusTone } from "../components/primitives";
+import { Loader2 } from "lucide-react";
+
 interface Nav {
   toBook: (id: string) => void;
   toBookSettings: (id: string) => void;
   toAnalytics: (id: string) => void;
   toBookCreate: () => void;
   toServices: () => void;
+  toBookCreateForm?: () => void;
+  toTruth?: (id: string) => void;
 }
 
 function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
@@ -61,23 +73,6 @@ function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const deletingRef = useRef(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const handleClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [open, setOpen]);
 
   const handleDelete = async () => {
     if (deletingRef.current) return;
@@ -86,7 +81,6 @@ function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
     setConfirmDelete(false);
     setOpen(false);
     try {
-      // deleteApi 自动清理缓存并广播 /api/v1/books 失效，避免二次手动 refetch。
       await deleteApi(`/books/${encodeURIComponent(bookId)}`);
       notify({
         kind: "success",
@@ -106,47 +100,41 @@ function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
   };
 
   return (
-    <div ref={menuRef} className="relative">
-      <button
-        type="button"
-        disabled={deleting}
-        aria-label={tr(`更多操作：${bookTitle}`, `More actions for ${bookTitle}`)}
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="p-2.5 sm:p-3 rounded-xl text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer disabled:opacity-50"
-      >
-        <MoreVertical size={18} />
-      </button>
-      {open && (
-        <div className="absolute right-0 top-full mt-1 w-44 bg-card border border-border rounded-xl shadow-lg shadow-primary/5 py-1 z-50 fade-in">
-          <button
-            type="button"
-            onClick={() => { setOpen(false); nav.toBookSettings(bookId); }}
-            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-foreground hover:bg-secondary/50 transition-colors cursor-pointer"
+    <>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger
+          disabled={deleting}
+          aria-label={tr(`更多操作：${bookTitle}`, `More actions for ${bookTitle}`)}
+          title={tr(`更多操作：${bookTitle}`, `More actions for ${bookTitle}`)}
+          data-no-press
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+        >
+          <MoreVertical size={15} aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" side="bottom" className="w-44">
+          <DropdownMenuItem onClick={() => nav.toBookSettings(bookId)}>
+            <Settings size={14} />
+            <span>{t("book.settings")}</span>
+          </DropdownMenuItem>
+          {nav.toTruth && (
+            <DropdownMenuItem onClick={() => nav.toTruth?.(bookId)}>
+              <BookOpen size={14} />
+              <span>{t("book.truthFiles")}</span>
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            render={<a href={`/api/v1/books/${encodeURIComponent(bookId)}/export?format=txt`} download />}
           >
-            <Settings size={14} className="text-muted-foreground" />
-            {t("book.settings")}
-          </button>
-          <a
-            href={`/api/v1/books/${encodeURIComponent(bookId)}/export?format=txt`}
-            download
-            onClick={() => setOpen(false)}
-            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-foreground hover:bg-secondary/50 transition-colors cursor-pointer"
-          >
-            <Download size={14} className="text-muted-foreground" />
-            {t("book.export")}
-          </a>
-          <div className="border-t border-border/50 my-1" />
-          <button
-            type="button"
-            onClick={() => { setOpen(false); setConfirmDelete(true); }}
-            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
-          >
+            <Download size={14} />
+            <span>{t("book.export")} TXT</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onClick={() => setConfirmDelete(true)}>
             <Trash2 size={14} />
-            {t("book.deleteBook")}
-          </button>
-        </div>
-      )}
+            <span>{t("book.deleteBook")}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <ConfirmDialog
         open={confirmDelete}
         title={t("book.deleteBook")}
@@ -157,11 +145,11 @@ function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
         onConfirm={() => void handleDelete()}
         onCancel={() => setConfirmDelete(false)}
       />
-    </div>
+    </>
   );
 }
 
-/** 局部订阅实时日志/进度流，仅在书架激活且有后台写作时挂载，避免整页重渲染。 */
+/** 局部订阅实时日志/进度流，仅在书架激活且有后台写作时挂载。 */
 function FoundryLiveLog({ active }: { readonly active: boolean }) {
   const sse = useSSE("/api/v1/events", { enabled: active });
   const logEvents = useMemo(
@@ -178,48 +166,28 @@ function FoundryLiveLog({ active }: { readonly active: boolean }) {
   const progressData = (progressEvent?.data ?? null) as { elapsedMs?: number; totalChars?: number } | null;
 
   return (
-    <div className="glass-panel rounded-2xl p-6 md:p-8 border-primary/20 bg-primary/[0.02] shadow-2xl shadow-primary/5 fade-in">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-primary text-primary-foreground shadow-lg shadow-primary/20">
-            <Flame size={18} className="animate-pulse" />
-          </div>
-          <div>
-            <h3 className="text-sm font-bold uppercase tracking-widest text-primary">
-              {tr("实时创作工坊", "Manuscript Foundry")}
-            </h3>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {tr("实时追踪后台生成日志", "Real-time LLM generation tracking")}
-            </p>
-          </div>
-        </div>
+    <section className="mt-4 overflow-hidden rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] px-3 py-2 text-xs">
+        <span className="font-medium text-foreground">{tr("实时创作日志", "Live generation log")}</span>
         {progressData && (
-          <div className="flex items-center gap-4 text-xs font-bold text-primary px-4 py-2 rounded-full bg-primary/10 border border-primary/20">
-            <div className="flex items-center gap-2">
-              <Clock size={12} />
-              <span>{Math.round((progressData.elapsedMs ?? 0) / 1000)}s</span>
-            </div>
-            <div className="w-px h-3 bg-primary/20" />
-            <div className="flex items-center gap-2">
-              <Zap size={12} />
-              <span>{(progressData.totalChars ?? 0).toLocaleString()} {tr("字", "Chars")}</span>
-            </div>
+          <div className="flex items-center gap-3 tabular-nums text-muted-foreground">
+            <span>{Math.round((progressData.elapsedMs ?? 0) / 1000)}s</span>
+            <span>{(progressData.totalChars ?? 0).toLocaleString()} {tr("字", "Chars")}</span>
           </div>
         )}
       </div>
-
-      <div className="space-y-2 font-mono text-xs bg-black/5 dark:bg-black/25 p-5 rounded-xl border border-border/50 max-h-[200px] overflow-y-auto">
+      <div className="max-h-44 overflow-y-auto bg-well px-3 py-2 font-mono text-xs leading-5">
         {logEvents.map((msg) => {
           const d = (msg.data ?? {}) as { tag?: string; module?: string; message?: string };
           return (
-            <div key={msg.seq} className="flex gap-3 leading-relaxed">
-              <span className="text-primary/70 font-bold shrink-0">[{d.tag ?? d.module ?? "log"}]</span>
-              <span className="text-muted-foreground break-words min-w-0">{d.message ?? ""}</span>
+            <div key={msg.seq} className="flex gap-2.5">
+              <span className="shrink-0 text-ink-accent">[{d.tag ?? d.module ?? "log"}]</span>
+              <span className="min-w-0 break-anywhere text-muted-foreground">{d.message ?? ""}</span>
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -352,300 +320,264 @@ export function Dashboard({
     }
   };
 
-  if (loading && !data) return (
-    <div className="flex flex-col items-center justify-center py-32 space-y-4">
-      <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-      <span className="text-sm text-muted-foreground animate-pulse">{tr("正在加载作品库…", "Gathering manuscripts…")}</span>
-    </div>
-  );
+  if (loading && !data) {
+    return (
+      <div className="space-y-4 pt-2" role="status">
+        <span className="sr-only">{tr("正在加载作品库…", "Gathering manuscripts…")}</span>
+        <div className="h-8 w-56 rounded-md bg-well" />
+        <SkeletonRows count={5} />
+      </div>
+    );
+  }
 
   if (error && !data) return (
-    <div className="flex flex-col items-center justify-center py-20 bg-destructive/5 border border-destructive/20 rounded-2xl px-6 text-center">
-      <AlertCircle className="text-destructive mb-4" size={32} />
-      <h2 className="text-lg font-semibold text-destructive">{tr("加载作品库失败", "Failed to load library")}</h2>
-      <p className="text-sm text-muted-foreground mt-1 break-words">{error}</p>
+    <div role="alert" className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-status-danger-surface)] px-5 py-5 text-danger-text">
+      <h2 className="text-[15px] font-semibold">{tr("加载作品库失败", "Failed to load library")}</h2>
+      <p className="mt-1 text-xs break-anywhere">{error}</p>
       <button
         type="button"
         onClick={() => void refetch({ force: true })}
-        className="mt-4 rounded-lg border border-border/60 bg-card px-4 py-2 text-xs font-medium hover:bg-secondary/60 transition-colors"
+        className="yz-btn yz-btn-outline mt-3"
       >
         {tr("重试", "Retry")}
       </button>
     </div>
   );
 
+  const bookStatusLabel = (status: string): string =>
+    status === "active" ? t("book.statusActive") :
+    status === "paused" ? t("book.statusPaused") :
+    status === "outlining" ? t("book.statusOutlining") :
+    status === "completed" ? t("book.statusCompleted") :
+    status === "dropped" ? t("book.statusDropped") :
+    status;
+
+  const bookStatusTone = (status: string): StatusTone =>
+    status === "active" ? "success" :
+    status === "paused" ? "warning" :
+    status === "completed" ? "info" :
+    "neutral";
+
+  const libraryErrorBanner = libraryErrors.length > 0 && (
+    <div className="yz-notice yz-notice-warning" role="status" data-testid="library-errors">
+      <div className="font-medium">
+        {tr(
+          `有 ${libraryErrors.length} 个作品目录无法读取，其余作品仍可正常打开：`,
+          `${libraryErrors.length} book directory(ies) could not be read. Other books still open normally:`,
+        )}
+      </div>
+      <ul className="mt-1 space-y-0.5">
+        {libraryErrors.map((item) => (
+          <li key={item.id} className="break-anywhere"><span className="font-mono">{item.id}</span>：{item.error}</li>
+        ))}
+      </ul>
+    </div>
+  );
+
   if (!allBooks.length) {
     return (
-      <div className="flex flex-col fade-in">
-        {libraryErrors.length > 0 && (
-          <div className="mb-6 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
-            {tr(
-              `有 ${libraryErrors.length} 个作品目录无法读取（${libraryErrors.map((item) => item.id).join("、")}），其余作品不受影响。`,
-              `${libraryErrors.length} book directory(ies) could not be read (${libraryErrors.map((item) => item.id).join(", ")}). Other books are unaffected.`,
+      <div className="space-y-4">
+        {libraryErrorBanner}
+        <div className="max-w-xl rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-6 py-8">
+          <h2 className="text-[18px] font-semibold text-foreground">{t("dash.noBooks")}</h2>
+          <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{t("dash.createFirst")}</p>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-primary">
+              <Plus size={15} aria-hidden="true" />
+              {t("nav.newBook")}
+            </button>
+            {nav.toBookCreateForm && (
+              <button type="button" onClick={() => nav.toBookCreateForm?.()} className="yz-btn yz-btn-outline">
+                {tr("表单创建", "Create via form")}
+              </button>
             )}
           </div>
-        )}
-        <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
-          <div className="w-20 h-20 rounded-full bg-primary/5 flex items-center justify-center mb-8">
-            <BookOpen size={40} className="text-primary/25" />
-          </div>
-          <h2 className="font-serif text-3xl italic text-foreground/80 mb-3">{t("dash.noBooks")}</h2>
-          <p className="text-sm text-muted-foreground max-w-xs leading-relaxed mb-10">
-            {t("dash.createFirst")}
-          </p>
-          <button
-            type="button"
-            onClick={nav.toBookCreate}
-            className="group flex items-center gap-2 px-8 py-3.5 rounded-xl text-sm font-bold bg-primary text-primary-foreground hover:scale-105 transition-transform shadow-lg shadow-primary/20"
-          >
-            <Plus size={18} />
-            {t("nav.newBook")}
-          </button>
         </div>
-        <FeedbackFooter />
       </div>
     );
   }
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-3">
+      {libraryErrorBanner}
+
       {!hasServices && (
-        <div className="rounded-lg border border-border/60 bg-card px-5 py-4 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <div className="text-sm font-medium">{tr("还没有配置 AI 模型", "No AI model configured yet")}</div>
-            <div className="text-xs text-muted-foreground mt-0.5">{tr("配好一个服务商才能开始创作", "Configure a provider to start writing")}</div>
-          </div>
-          <button
-            type="button"
-            onClick={nav.toServices}
-            className="px-4 py-2 text-xs rounded-lg bg-primary text-primary-foreground font-medium hover:bg-primary/90 transition-colors shrink-0"
-          >
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2 text-xs">
+          <span className="text-foreground">{tr("还没有配置 AI 模型，配好一个服务商才能开始创作", "No AI model configured yet. Configure a provider to start writing.")}</span>
+          <button type="button" onClick={nav.toServices} className="yz-btn yz-btn-secondary h-7 text-xs">
             {tr("去配置", "Configure")}
           </button>
         </div>
       )}
 
       {activeTaskCount > 0 && (
-        <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-medium text-primary">
-            <Activity size={15} className="animate-pulse shrink-0" />
-            <span>
-              {tr(
-                `当前有 ${activeTaskCount} 个后台任务正在运行`,
-                `${activeTaskCount} background task(s) currently running`,
-              )}
-            </span>
-          </div>
-          <a
-            href="#/creation"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-card px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/10 transition-colors"
-          >
+        <div className="yz-notice yz-notice-info flex flex-wrap items-center justify-between gap-2">
+          <span className="tabular-nums">
+            {tr(`当前有 ${activeTaskCount} 个后台任务正在运行`, `${activeTaskCount} background task(s) currently running`)}
+          </span>
+          <a href="#/creation" className="font-medium text-ink-accent hover:underline underline-offset-4">
             {tr("前往创作现场", "Open Creation Studio")}
           </a>
         </div>
       )}
 
-      {libraryErrors.length > 0 && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200" role="status" data-testid="library-errors">
-          <div className="flex items-start gap-2">
-            <AlertCircle size={14} className="mt-0.5 shrink-0" />
-            <div>
-              <div className="font-medium">
-                {tr(
-                  `有 ${libraryErrors.length} 个作品目录无法读取，其余作品仍可正常打开：`,
-                  `${libraryErrors.length} book directory(ies) could not be read. Other books still open normally:`,
-                )}
-              </div>
-              <ul className="mt-1 space-y-0.5">
-                {libraryErrors.map((item) => (
-                  <li key={item.id}><span className="font-mono">{item.id}</span>：{item.error}</li>
-                ))}
-              </ul>
+      <PageHeader
+        title={t("dash.title")}
+        count={tr(`共 ${filteredBooks.length} 部作品`, `${filteredBooks.length} books`)}
+        actions={
+          <>
+            <div className="relative">
+              <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                placeholder={tr("搜索书名或类型…", "Search title or genre…")}
+                aria-label={tr("搜索作品", "Search books")}
+                className="yz-input h-8 w-44 pl-8 pr-7 sm:w-52"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label={tr("清空搜索", "Clear search")}
+                  title={tr("清空搜索", "Clear search")}
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-1.5 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
-          </div>
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-border/40 pb-6">
-        <div>
-          <h1 className="font-serif text-3xl lg:text-4xl mb-2">{t("dash.title")}</h1>
-          <p className="text-sm text-muted-foreground">{t("dash.subtitle")}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
-              placeholder={tr("搜索书名或类型…", "Search title or genre…")}
-              aria-label={tr("搜索作品", "Search books")}
-              className="w-44 sm:w-48 rounded-lg border border-border/60 bg-card py-2 pl-8 pr-7 text-sm outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/10"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label={tr("清空搜索", "Clear search")}
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
-              >
-                <X size={13} />
+            <button
+              type="button"
+              onClick={nav.toBookCreate}
+              className="yz-btn yz-btn-primary h-8"
+              data-action="create-book"
+            >
+              <Plus size={15} aria-hidden="true" />
+              {t("nav.newBook")}
+            </button>
+            {nav.toBookCreateForm && (
+              <button type="button" onClick={() => nav.toBookCreateForm?.()} className="yz-btn yz-btn-outline h-8">
+                {tr("表单创建", "Form")}
               </button>
             )}
-          </div>
-          <button
-            type="button"
-            onClick={nav.toBookCreate}
-            className="group flex items-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl text-sm font-bold bg-primary text-primary-foreground hover:opacity-95 transition-opacity shadow-lg shadow-primary/20 whitespace-nowrap"
-          >
-            <Plus size={16} />
-            {t("nav.newBook")}
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {filteredBooks.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border p-10 text-center text-sm text-muted-foreground">
-          {tr(`没有匹配“${searchQuery}”的作品。`, `No books match "${searchQuery}".`)}
-          <button type="button" onClick={() => setSearchQuery("")} className="ml-2 text-primary hover:underline">
+        <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-8 text-xs text-muted-foreground">
+          <span>{tr(`没有匹配“${searchQuery}”的作品。`, `No books match "${searchQuery}".`)}</span>
+          <button type="button" onClick={() => setSearchQuery("")} className="ml-3 text-ink-accent hover:underline">
             {tr("清空搜索", "Clear search")}
           </button>
         </div>
       ) : (
-        <div className="grid gap-5" data-testid="library-grid">
-          {visibleBooks.map((book) => {
-            const isWriting = writingBooks.has(book.id) || activeTaskBookIds.has(book.id) || startingBookIds.includes(book.id);
-            const isMenuOpen = menuOpenBookId === book.id;
-            const genreLabel = localizeGenre(book.genre, uiLang);
-            return (
-              <div
-                key={book.id}
-                className={`paper-sheet group relative rounded-2xl fade-in ${isMenuOpen ? "z-50" : ""}`}
-                // 菜单展开时禁用 contentVisibility，防止下拉菜单被 contain:paint 裁切。
-                style={isMenuOpen ? undefined : { contentVisibility: "auto", containIntrinsicSize: "152px" }}
-              >
-                <div className="p-5 md:p-7 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-3 mb-2.5">
-                      <div className="p-2 rounded-lg bg-primary/5 text-primary shrink-0">
-                        <BookOpen size={19} />
-                      </div>
+        <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]" data-testid="library-grid">
+          <div
+            aria-hidden="true"
+            className="grid grid-cols-[minmax(0,1fr)_56px_88px_192px] items-center border-b border-[var(--color-border-default)] bg-rail/60 text-xs font-medium text-muted-foreground lg:grid-cols-[minmax(0,1fr)_112px_64px_96px_192px]"
+          >
+            <span className="px-3 py-2 text-left">{tr("书名", "Title")}</span>
+            <span className="hidden px-3 py-2 text-left lg:block">{tr("题材", "Genre")}</span>
+            <span className="px-2 py-2 text-right">{t("dash.chapters")}</span>
+            <span className="px-2 py-2 text-left">{t("book.status")}</span>
+            <span className="px-2 py-2 text-right">{t("book.curate")}</span>
+          </div>
+          <div role="list" aria-label={t("dash.title")}>
+            {visibleBooks.map((book) => {
+              const isWriting = writingBooks.has(book.id) || activeTaskBookIds.has(book.id) || startingBookIds.includes(book.id);
+              return (
+                <div
+                  key={book.id}
+                  role="listitem"
+                  className="grid grid-cols-[minmax(0,1fr)_56px_88px_192px] items-center border-b border-[var(--color-border-subtle)] last:border-b-0 transition-colors hover:bg-[var(--color-action-secondary)]/40 lg:grid-cols-[minmax(0,1fr)_112px_64px_96px_192px]"
+                >
+                  <div className="min-w-0 px-3 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2">
                       <button
                         type="button"
                         onClick={() => nav.toBook(book.id)}
-                        className="font-serif text-xl md:text-2xl hover:text-primary transition-colors text-left truncate block font-medium hover:underline underline-offset-4 decoration-primary/30 min-w-0"
+                        title={book.title}
+                        className="min-w-0 max-w-full truncate text-left text-[14px] font-medium text-foreground transition-colors hover:text-ink-accent"
                       >
                         {book.title}
                       </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-y-2 gap-x-3.5 text-[13px] text-muted-foreground font-medium">
-                      <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-secondary/60 text-foreground/80">
-                        <span className={uiLang === "en" ? "uppercase tracking-wider" : ""}>{genreLabel}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Clock size={14} />
-                        <span>{book.chaptersWritten} {t("dash.chapters")}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <div className={`w-2 h-2 rounded-full ${
-                          book.status === "active" ? "bg-emerald-500" :
-                          book.status === "paused" ? "bg-amber-500" :
-                          "bg-muted-foreground"
-                        }`} />
-                        <span>{
-                          book.status === "active" ? t("book.statusActive") :
-                          book.status === "paused" ? t("book.statusPaused") :
-                          book.status === "outlining" ? t("book.statusOutlining") :
-                          book.status === "completed" ? t("book.statusCompleted") :
-                          book.status === "dropped" ? t("book.statusDropped") :
-                          book.status
-                        }</span>
-                      </div>
                       {book.language === "en" && (
-                        <span className="px-1.5 py-0.5 rounded border border-primary/25 text-primary text-[10px] font-bold">EN</span>
+                        <span className="shrink-0 rounded-[4px] border border-[var(--color-border-default)] px-1 text-xs text-muted-foreground">EN</span>
                       )}
                       {book.fanficMode && (
-                        <span className="flex items-center gap-1 text-purple-600 dark:text-purple-400">
-                          <Zap size={12} />
-                          <span className="italic">{book.fanficMode}</span>
-                        </span>
+                        <span className="shrink-0 rounded-[4px] bg-selected px-1.5 text-xs text-accent-foreground">{book.fanficMode}</span>
                       )}
                     </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-2.5 shrink-0">
-                    {isWriting && (
-                      <a
-                        href="#/creation"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-xs font-medium text-primary hover:bg-primary/15 transition-colors whitespace-nowrap"
-                      >
-                        <Activity size={14} />
-                        {tr("查看创作现场", "View Studio")}
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleWriteNext(book.id, book.title)}
-                      disabled={isWriting}
-                      className={`flex items-center gap-2 px-4 md:px-5 py-2.5 rounded-xl text-sm font-bold transition-colors shadow-sm whitespace-nowrap ${
-                        isWriting
-                          ? "bg-primary/15 text-primary cursor-wait"
-                          : "bg-secondary text-foreground hover:bg-primary hover:text-primary-foreground hover:shadow-lg hover:shadow-primary/20"
-                      }`}
-                    >
+                  <div className="hidden min-w-0 px-3 py-2.5 text-xs text-muted-foreground lg:block">
+                    <span className="block truncate" title={localizeGenre(book.genre, uiLang)}>{localizeGenre(book.genre, uiLang)}</span>
+                  </div>
+                  <div className="px-2 py-2.5 text-right text-xs tabular-nums text-foreground">{book.chaptersWritten}</div>
+                  <div className="px-2 py-2.5">
+                    <StatusBadge tone={bookStatusTone(book.status)}>{bookStatusLabel(book.status)}</StatusBadge>
+                  </div>
+                  <div className="px-2 py-2">
+                    <div className="flex items-center justify-end gap-1 whitespace-nowrap">
                       {isWriting ? (
                         <>
-                          <div className="w-4 h-4 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-                          {t("dash.writing")}
+                          <a href="#/creation" className="mr-1 text-xs text-ink-accent hover:underline">
+                            {tr("现场", "Studio")}
+                          </a>
+                          <button type="button" disabled className="yz-btn yz-btn-secondary h-7 cursor-wait px-2 text-xs" data-no-press>
+                            <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                            {t("dash.writing")}
+                          </button>
                         </>
                       ) : (
-                        <>
-                          <Zap size={16} />
+                        <button
+                          type="button"
+                          onClick={() => void handleWriteNext(book.id, book.title)}
+                          disabled={isWriting}
+                          className="yz-btn yz-btn-secondary h-7 px-2.5 text-xs"
+                          data-action="book-write-next"
+                        >
+                          <Zap size={12} aria-hidden="true" />
                           {t("dash.writeNext")}
-                        </>
+                        </button>
                       )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => nav.toAnalytics(book.id)}
-                      className="p-2.5 sm:p-3 rounded-xl bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 border border-border/50 shadow-sm transition-colors"
-                      title={t("dash.stats")}
-                      aria-label={t("dash.stats")}
-                    >
-                      <BarChart2 size={18} />
-                    </button>
-                    <BookMenu
-                      bookId={book.id}
-                      bookTitle={book.title}
-                      nav={nav}
-                      t={t}
-                      onOpenChange={(isOpen) => setMenuOpenBookId(isOpen ? book.id : null)}
-                    />
+                      <button
+                        type="button"
+                        onClick={() => nav.toAnalytics(book.id)}
+                        title={t("dash.stats")}
+                        aria-label={t("dash.stats")}
+                        className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                      >
+                        <BarChart2 size={14} aria-hidden="true" />
+                      </button>
+                      <BookMenu
+                        bookId={book.id}
+                        bookTitle={book.title}
+                        nav={nav}
+                        t={t}
+                        onOpenChange={(isOpen) => setMenuOpenBookId(isOpen ? book.id : null)}
+                      />
+                    </div>
                   </div>
                 </div>
-
-                {isWriting && (
-                  <div className="absolute bottom-0 left-0 right-0 h-1 bg-secondary overflow-hidden rounded-b-2xl">
-                    <div className="h-full bg-primary w-1/3 animate-progress-bar" />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
       {remainingBooks > 0 && (
-        <div ref={loadMoreRef} className="flex flex-col items-center gap-2 py-4">
+        <div ref={loadMoreRef} className="flex flex-wrap items-center justify-center gap-3 py-2">
           <button
             type="button"
             onClick={() => setVisibleCount((current) => nextVisibleBookCount(current, filteredBooks.length))}
-            className="rounded-lg border border-border/60 bg-card px-5 py-2 text-sm font-medium hover:bg-secondary/60 transition-colors"
+            className="yz-btn yz-btn-outline"
           >
             {tr(`加载更多（剩余 ${remainingBooks} 本）`, `Load more (${remainingBooks} remaining)`)}
           </button>
-          <span className="text-xs text-muted-foreground/70">
+          <span className="text-xs tabular-nums text-muted-foreground">
             {tr(`已显示 ${visibleBooks.length} / ${filteredBooks.length} 本`, `Showing ${visibleBooks.length} / ${filteredBooks.length}`)}
           </span>
         </div>
@@ -654,8 +586,6 @@ export function Dashboard({
       {active && (writingBooks.size > 0 || activeTaskBookIds.size > 0) && (
         <FoundryLiveLog active={active} />
       )}
-
-      <FeedbackFooter />
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { ChaptersSection } from "../sidebar/ChaptersSection";
 import { CharacterSection } from "../sidebar/CharacterSection";
 import { FrontmatterCards } from "../sidebar/FrontmatterCards";
 import { PendingHooksView } from "../sidebar/PendingHooksView";
+import { MARKDOWN_GRID_COMPONENTS } from "../markdown-grid-table";
 import {
   FOUNDATION_FILE_LABELS,
   frontmatterToCards,
@@ -63,7 +64,7 @@ function renderTruthBody(
         还没有运行状态。开始写作后，每写完一章这里会自动记录最新的故事进展。
       </p>
     ) : (
-      <Streamdown plugins={streamdownPlugins} mode="static">{stateBody}</Streamdown>
+      <Streamdown components={MARKDOWN_GRID_COMPONENTS} plugins={streamdownPlugins} mode="static">{stateBody}</Streamdown>
     );
   }
   if (file === "emotional_arcs.md" && !hasTableRows(content)) {
@@ -76,7 +77,7 @@ function renderTruthBody(
   return (
     <>
       <FrontmatterCards cards={frontmatterToCards(frontmatter)} />
-      <Streamdown plugins={streamdownPlugins} mode="static">
+      <Streamdown components={MARKDOWN_GRID_COMPONENTS} plugins={streamdownPlugins} mode="static">
         {relabelOkrJargon(stripStructuralMarkers(body ?? content))}
       </Streamdown>
     </>
@@ -153,18 +154,22 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-2 px-3 py-2.5 border-b border-border/20 shrink-0">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-[var(--color-border-subtle)] shrink-0 bg-rail/50">
         <button
+          type="button"
+          aria-label="返回列表"
           onClick={closeArtifact}
-          className="w-6 h-6 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+          className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <ArrowLeft size={14} />
         </button>
         <span className="text-[15px] leading-6 font-medium truncate flex-1">{label}</span>
         {!loading && content !== null && !editing && (
           <button
+            type="button"
+            aria-label="修改当前文件内容"
             onClick={handleEdit}
-            className="w-6 h-6 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+            className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
           >
             <Pencil size={12} />
           </button>
@@ -172,15 +177,19 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
         {editing && (
           <div className="flex items-center gap-1">
             <button
+              type="button"
+              aria-label="写入文件更改"
               onClick={handleSave}
               disabled={saving}
-              className="w-6 h-6 rounded-md flex items-center justify-center text-emerald-500 hover:bg-emerald-500/10 transition-colors"
+              className="flex h-7 w-7 items-center justify-center rounded-[4px] text-accent-foreground hover:bg-selected"
             >
               {saving ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
             </button>
             <button
+              type="button"
+              aria-label="取消修改"
               onClick={() => setEditing(false)}
-              className="w-6 h-6 rounded-md flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary/50 transition-colors"
+              className="flex h-7 w-7 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <X size={12} />
             </button>
@@ -198,7 +207,7 @@ function ArtifactView({ bookId }: { readonly bookId: string }) {
           <textarea
             value={editContent}
             onChange={(e) => setEditContent(e.target.value)}
-            className="w-full h-full min-h-[300px] bg-transparent text-[15px] leading-7 px-4 py-3 resize-none outline-none border-0 font-mono"
+            className="h-full min-h-[300px] w-full resize-none border-0 bg-transparent px-3 py-2.5 font-mono text-[13px] leading-6 text-foreground focus-visible:outline-offset-[-2px]"
           />
         ) : (
           <div className="px-4 py-3 text-[15px] leading-7">
@@ -291,15 +300,32 @@ export function BookSidebar({ bookId, theme, t, sse, active = true }: BookSideba
     document.addEventListener("mouseup", onUp);
   }, [width]);
 
+  const onHandleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const delta = e.key === "ArrowLeft" ? 16 : -16;
+    setWidth((prev) => Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, prev + delta)));
+  }, []);
+
   return (
     <aside
-      className="hidden lg:flex shrink-0 flex-col bg-background/30 backdrop-blur-sm overflow-y-auto relative"
+      aria-label="书籍信息侧栏"
+      className="relative hidden shrink-0 flex-col overflow-y-auto border-l border-[var(--color-border-default)] bg-[var(--color-surface-raised)] lg:flex"
       style={{ width }}
     >
       {/* Resize handle */}
       <div
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label="调整侧栏宽度"
+        aria-valuenow={width}
+        aria-valuemin={SIDEBAR_MIN}
+        aria-valuemax={SIDEBAR_MAX}
+        title="拖拽或使用左右方向键调整侧栏宽度"
         onMouseDown={onMouseDown}
-        className="absolute left-0 top-0 h-full w-1 cursor-col-resize hover:bg-primary/20 active:bg-primary/30 transition-colors z-10"
+        onKeyDown={onHandleKeyDown}
+        className="absolute left-0 top-0 z-10 h-full w-1.5 cursor-col-resize transition-colors hover:bg-[var(--color-action-primary)]/30 focus-visible:bg-[var(--color-action-primary)]/40"
       />
       {sidebarView === "artifact" ? (
         <ArtifactView bookId={bookId} />
@@ -318,21 +344,27 @@ export function BookSidebarToggle({ bookId, theme, t, sse, active = true }: Book
     <>
       <button
         onClick={() => setOpen(true)}
-        className="fixed right-3 top-[72px] z-20 lg:hidden w-8 h-8 rounded-lg bg-card border border-border/40 flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+        type="button"
+        aria-label="打开书籍信息面板"
+        aria-expanded={open}
+        className="yz-btn yz-btn-outline fixed right-3 top-[72px] z-20 h-8 w-8 px-0 lg:hidden"
       >
         <PanelRightOpen size={14} />
       </button>
 
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setOpen(false)}>
-          <div className="absolute inset-0 bg-black/20 backdrop-blur-sm" />
+          <div className="absolute inset-0 bg-black/40" />
           <aside
-            className="absolute right-0 top-0 h-full w-[420px] max-w-[85vw] bg-background border-l border-border/20 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+            aria-label="书籍信息"
+            className="absolute right-0 top-0 h-full w-[420px] max-w-[85vw] overflow-y-auto border-l border-[var(--color-border-default)] bg-[var(--color-surface-raised)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-3 py-2 border-b border-border/20">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--color-border-subtle)]">
               <span className="text-[15px] leading-6 font-medium text-muted-foreground">书籍信息</span>
-              <button onClick={() => setOpen(false)} className="text-muted-foreground hover:text-foreground">
+              <button type="button" aria-label="收起书籍信息面板" onClick={() => setOpen(false)} className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground">
                 <PanelRightClose size={14} />
               </button>
             </div>

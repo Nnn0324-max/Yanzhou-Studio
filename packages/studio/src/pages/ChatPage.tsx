@@ -42,6 +42,7 @@ import {
   RotateCcw,
   Square,
   Plus,
+  Loader2,
 } from "lucide-react";
 import { Shimmer } from "../components/ai-elements/shimmer";
 import { ModelStatusBar, formatKernelDisplay, type ModelStatusPayload } from "../components/ModelStatusBar";
@@ -247,97 +248,82 @@ function SkillPickerPanel({
   const folderInputRef = useRef<HTMLInputElement>(null);
 
   return (
-    <div className="absolute bottom-[calc(100%+10px)] left-0 z-40 w-full overflow-hidden rounded-2xl border border-border/60 bg-card/95 shadow-2xl backdrop-blur">
-      <div className="border-b border-border/40 px-4 py-3">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-bold">{isZh ? "选择 Agent Skill" : "Select Agent Skills"}</div>
-            <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
-              {isZh
-                ? "Agent 会按当前意图自主调用；点选 Skill 可强制它随下一条消息启用。"
-                : "The agent can choose a skill from your intent; selecting one forces it for the next message."}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center">
-            <button
-              type="button"
-              onClick={() => folderInputRef.current?.click()}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg border border-border/50 px-3 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-40"
-            >
-              <FolderUp size={13} />
-              {isZh ? "导入" : "Import"}
-            </button>
-            <input
-              ref={folderInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
-              onChange={(event) => {
-                if (event.currentTarget.files?.length) onImport(event.currentTarget.files);
-                event.currentTarget.value = "";
-              }}
-            />
-          </div>
+    <div role="group" aria-label={isZh ? "选择 Agent Skill" : "Select Agent Skills"} className="absolute bottom-[calc(100%+8px)] left-0 z-40 w-full overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-popover shadow-[var(--shadow-popover)]">
+      <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-[13px] font-semibold text-foreground">{isZh ? "选择 Agent Skill" : "Select Agent Skills"}</div>
+          <p className="text-xs leading-5 text-muted-foreground">
+            {isZh ? "Agent 可按意图自主调用；勾选可强制随下一条消息启用。" : "The agent chooses by intent; selecting forces it for the next message."}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center">
+          <button type="button" onClick={() => folderInputRef.current?.click()} disabled={saving} className="yz-btn yz-btn-outline h-7 text-xs">
+            <FolderUp size={13} aria-hidden="true" />
+            {isZh ? "导入" : "Import"}
+          </button>
+          <input
+            ref={folderInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+            onChange={(event) => {
+              if (event.currentTarget.files?.length) onImport(event.currentTarget.files);
+              event.currentTarget.value = "";
+            }}
+          />
         </div>
       </div>
-      <div className="max-h-[380px] overflow-y-auto p-3">
-        {createError ? <div className="mb-3 rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive">{createError}</div> : null}
+      <div className="max-h-[340px] overflow-y-auto p-2">
+        {createError ? <div role="alert" className="yz-notice yz-notice-danger mb-2">{createError}</div> : null}
         {diagnostics?.length ? (
-          <div className="mb-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          <div className="yz-notice yz-notice-warning mb-2">
             <div className="font-semibold">{isZh ? "部分外部 Skill 未加载" : "Some external skills were not loaded"}</div>
             {diagnostics.slice(0, 4).map((item, index) => (
-              <div key={`${item.path ?? "skill"}-${index}`} className="mt-1 break-all">
+              <div key={`${item.path ?? "skill"}-${index}`} className="mt-0.5 break-all">
                 {item.path ? `${item.path}: ` : ""}{item.message ?? (isZh ? "格式无效" : "Invalid format")}
               </div>
             ))}
           </div>
         ) : null}
         {loading ? (
-          <div className="px-2 py-6 text-center text-sm text-muted-foreground">{isZh ? "加载 Skill..." : "Loading skills..."}</div>
+          <div className="px-2 py-4 text-center text-xs text-muted-foreground">{isZh ? "加载 Skill..." : "Loading skills..."}</div>
         ) : error ? (
-          <div className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</div>
+          <div role="alert" className="yz-notice yz-notice-danger">{error}</div>
         ) : skills.length === 0 ? (
-          <div className="px-2 py-6 text-center text-sm text-muted-foreground">{isZh ? "还没有可用 Skill。" : "No skills available yet."}</div>
+          <div className="px-2 py-4 text-center text-xs text-muted-foreground">{isZh ? "还没有可用 Skill。" : "No skills available yet."}</div>
         ) : (
-          <div className="grid gap-2 md:grid-cols-2">
+          <div className="space-y-1">
             {skills.map((skill) => {
               const checked = selected.has(skill.id);
               return (
                 <button
                   key={skill.id}
                   type="button"
+                  aria-pressed={checked}
                   onClick={() => onToggleSkill(skill.id)}
-                  className={`rounded-xl border p-3 text-left transition-all ${checked ? "border-primary/60 bg-primary/10" : "border-border/50 bg-secondary/20 hover:border-primary/30 hover:bg-secondary/35"}`}
+                  className={`flex w-full min-w-0 items-start gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors ${checked ? "border-[var(--color-border-default)] bg-selected" : "border-transparent hover:bg-secondary"}`}
                 >
-                  <div className="flex items-start gap-2">
-                    <div className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${checked ? "border-primary bg-primary text-primary-foreground" : "border-border text-transparent"}`}>
-                      <Check size={13} strokeWidth={3} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <div className="truncate text-sm font-semibold">{skill.name}</div>
-                        <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-                          {skill.source ?? "skill"}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 font-mono text-[11px] text-muted-foreground/70">@{skill.id}</div>
-                      <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">{skill.description}</p>
-                    </div>
-                  </div>
+                  <span className={`mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[3px] border ${checked ? "border-[var(--color-action-primary)] bg-primary text-primary-foreground" : "border-input bg-transparent text-transparent"}`}>
+                    <Check size={11} strokeWidth={3} aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-[13px] font-medium text-foreground">{skill.name}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{skill.source ?? "skill"}</span>
+                    </span>
+                    <span className="block truncate font-mono text-xs text-muted-foreground">@{skill.id}</span>
+                    {skill.description ? <span className="mt-0.5 line-clamp-2 block text-xs leading-5 text-muted-foreground">{skill.description}</span> : null}
+                  </span>
                 </button>
               );
             })}
           </div>
         )}
-
       </div>
     </div>
   );
 }
-
-// -- Component --
 
 export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-create", nav, theme, t, sse, active = true }: ChatPageProps) {
   // -- Store selectors --
@@ -943,25 +929,26 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   })();
 
   return (
-    <div className="flex flex-col h-full flex-1 min-w-0 relative">
+    <div className="flex h-full min-h-0 flex-1 min-w-0 flex-col relative bg-background">
       {mode === "book-create" && (
-        <div data-testid="book-create-modebar" className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 bg-card/30 px-5 py-2.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <div data-testid="book-create-modebar" className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4">
+          <div className="flex min-w-0 items-center gap-2 text-xs">
             <span className="font-medium text-foreground">{isZh ? "对话创建" : "Chat creation"}</span>
-            <span>{isZh ? "先描述创意，确认后再开始创作" : "Describe the idea, confirm, then start writing"}</span>
+            <span className="hidden truncate text-muted-foreground sm:inline">{isZh ? "先描述创意，确认后再开始创作" : "Describe the idea, confirm, then start writing"}</span>
           </div>
           {nav.toBookCreateForm && (
             <button
               type="button"
               data-testid="book-create-form-link"
               onClick={nav.toBookCreateForm}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
+              className="yz-btn yz-btn-outline h-7 shrink-0 text-xs"
             >
               {isZh ? "用表单精确创建" : "Use structured form"}
             </button>
           )}
         </div>
       )}
+
       {/* Message scroll area */}
       <div
         ref={scrollRef}
@@ -973,97 +960,85 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
             scrollHeight: target.scrollHeight,
           });
         }}
-        className={`chat-message-scroll flex-1 overflow-y-auto [scrollbar-gutter:stable] px-4 py-6 transition-[padding] duration-200 ${worldPanelInsetClass}`}
+        className={`chat-message-scroll min-h-0 flex-1 overflow-y-auto px-4 py-4 ${worldPanelInsetClass}`}
       >
         {needsPlayModeChoice ? (
-          <div className="h-full flex flex-col items-center justify-center text-center select-none gap-4">
-            <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center bg-secondary/30 opacity-40">
-              <Gamepad2 size={24} className="text-muted-foreground" />
-            </div>
-            <p className="text-sm text-muted-foreground/70 max-w-md leading-7">
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-4 text-center select-none">
+            <p className="max-w-md text-[13px] leading-6 text-muted-foreground">
               {isZh ? "选个玩法，进去再聊你想玩的世界。" : "Pick a playstyle, then describe the world you want in chat."}
             </p>
-            <div className="flex gap-3">
+            <div className="flex flex-wrap justify-center gap-3">
               <button
                 type="button"
                 onClick={() => { if (activeSessionId) setSessionPlayMode(activeSessionId, "guided"); }}
-                className="w-40 rounded-xl border border-border/50 bg-secondary/30 px-4 py-3 text-left transition-all hover:border-primary/40 hover:bg-primary/5"
+                className="min-w-[148px] rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-4 py-3 text-left transition-colors hover:bg-secondary"
               >
-                <div className="text-sm font-medium text-foreground">{isZh ? "点着玩" : "Choices"}</div>
+                <div className="text-[13px] font-semibold text-foreground">{isZh ? "点着玩" : "Choices"}</div>
                 <div className="mt-1 text-xs leading-5 text-muted-foreground">{isZh ? "GM 给选项，点着推进" : "Pick from offered actions"}</div>
               </button>
               <button
                 type="button"
                 onClick={() => { if (activeSessionId) setSessionPlayMode(activeSessionId, "open"); }}
-                className="w-40 rounded-xl border border-border/50 bg-secondary/30 px-4 py-3 text-left transition-all hover:border-primary/40 hover:bg-primary/5"
+                className="min-w-[148px] rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-4 py-3 text-left transition-colors hover:bg-secondary"
               >
-                <div className="text-sm font-medium text-foreground">{isZh ? "自由玩" : "Free"}</div>
+                <div className="text-[13px] font-semibold text-foreground">{isZh ? "自由玩" : "Free"}</div>
                 <div className="mt-1 text-xs leading-5 text-muted-foreground">{isZh ? "自己打字，想干嘛干嘛" : "Type anything you want"}</div>
               </button>
             </div>
           </div>
         ) : messages.length === 0 && !loading ? (
           mode === "book-create" ? (
-            <div className="h-full flex flex-col items-center justify-center text-center select-none px-4 py-8">
-              <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center mb-4 bg-secondary/30 opacity-60">
-                <BotMessageSquare size={24} className="text-muted-foreground" />
-              </div>
-              <h2 className="font-serif text-3xl text-foreground">{isZh ? "从一个想法开始" : "Start with an idea"}</h2>
-              <p className="mt-2 text-sm text-muted-foreground/80 max-w-xl leading-7">
-                {isZh
-                  ? "告诉我题材、主角和核心冲突。我会先整理成一张确认卡，由你确认后再开始创作。"
-                  : "Tell me the genre, protagonist and core conflict. I will prepare a confirmation card before any writing starts."}
-              </p>
-              <div data-testid="book-create-starters" className="mt-6 grid w-full max-w-2xl gap-2 sm:grid-cols-3">
-                {BOOK_CREATE_STARTERS.map((starter) => (
+            <div className="flex h-full items-center justify-center px-4 py-4">
+              <div className="w-full max-w-2xl text-center">
+                <h2 className="text-[20px] font-semibold leading-[1.3] text-foreground">{isZh ? "从一个想法开始" : "Start with an idea"}</h2>
+                <p className="mx-auto mt-2 max-w-lg text-[13px] leading-6 text-muted-foreground">
+                  {isZh
+                    ? "告诉我题材、主角和核心冲突。我会先整理成一张确认卡，由你确认后再开始创作。"
+                    : "Tell me the genre, protagonist and core conflict. I will prepare a confirmation card before any writing starts."}
+                </p>
+                <div data-testid="book-create-starters" className="mt-5 grid w-full gap-2.5 text-left sm:grid-cols-3">
+                  {BOOK_CREATE_STARTERS.map((starter) => (
+                    <button
+                      key={starter.key}
+                      type="button"
+                      onClick={() => setInput(isZh ? starter.promptZh : starter.promptEn)}
+                      className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-3 text-left transition-colors hover:bg-secondary"
+                    >
+                      <div className="text-[13px] font-medium text-foreground">{isZh ? starter.titleZh : starter.titleEn}</div>
+                      <div className="mt-1 text-xs leading-5 text-muted-foreground">{isZh ? starter.descZh : starter.descEn}</div>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-3 text-xs text-muted-foreground">
+                  <span>{isZh ? "点击灵感只会填入输入框，不会自动发送；可修改后再发送。" : "Clicking a card only fills the input; nothing is sent until you press send."}</span>
+                </p>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  {isZh ? `当前模型：${selectedModelLabel}` : `Current model: ${selectedModelLabel}`}
+                </p>
+                {nav.toBookCreateForm && (
                   <button
-                    key={starter.key}
                     type="button"
-                    onClick={() => setInput(isZh ? starter.promptZh : starter.promptEn)}
-                    className="rounded-xl border border-border/50 bg-card/70 p-3 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5"
+                    data-testid="book-create-form-link-empty"
+                    onClick={nav.toBookCreateForm}
+                    className="mt-2 text-xs text-ink-accent hover:underline underline-offset-4"
                   >
-                    <div className="text-xs font-semibold text-foreground">{isZh ? starter.titleZh : starter.titleEn}</div>
-                    <div className="mt-1 text-[11px] leading-5 text-muted-foreground/80">{isZh ? starter.descZh : starter.descEn}</div>
+                    {isZh ? "想精确控制书名、平台和字数？用表单创建" : "Prefer exact title, platform and length? Use the structured form"}
                   </button>
-                ))}
+                )}
               </div>
-              <p className="mt-3 text-[11px] text-muted-foreground/60">
-                {isZh ? "点击卡片只会把灵感填入输入框，不会自动发送；可修改后再发送。" : "Clicking a card only fills the input; nothing is sent until you press send."}
-              </p>
-              <p className="mt-1 text-xs text-muted-foreground/70">
-                {isZh ? `当前模型：${selectedModelLabel}` : `Current model: ${selectedModelLabel}`}
-              </p>
-              {nav.toBookCreateForm && (
-                <button
-                  type="button"
-                  data-testid="book-create-form-link-empty"
-                  onClick={nav.toBookCreateForm}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3.5 py-2 text-xs text-muted-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 hover:text-primary"
-                >
-                  {isZh ? "想精确控制书名、平台和字数？用表单创建" : "Prefer exact title, platform and length? Use the structured form"}
-                </button>
-              )}
             </div>
           ) : (
-            <div className="h-full flex flex-col items-center justify-center text-center select-none">
-              <div className="w-14 h-14 rounded-2xl border border-dashed border-border flex items-center justify-center mb-4 bg-secondary/30 opacity-40">
-                <BotMessageSquare size={24} className="text-muted-foreground" />
-              </div>
-              <p className="text-sm text-muted-foreground/70 max-w-md leading-7">
-                {emptyGuidance}
-              </p>
+            <div className="flex h-full flex-col items-center justify-center px-4 text-center select-none">
+              <p className="max-w-md text-[13px] leading-6 text-muted-foreground">{emptyGuidance}</p>
             </div>
           )
         ) : (
-          <div className="max-w-3xl mx-auto space-y-4">
+          <div className="mx-auto w-full max-w-[840px] space-y-4">
             {messages.map((msg, i) => (
               <div key={`${msg.timestamp}-${i}`}>
                 {msg.role === "user" ? (
-                  /* User message */
                   <ChatMessage role="user" content={msg.content} timestamp={msg.timestamp} theme={theme} />
                 ) : msg.parts && msg.parts.length > 0 ? (
-                  /* Assistant message — parts-based rendering (chronological) */
-                  /* Merge consecutive utility tool parts into one group */
                   <>
                     {(() => {
                       type RenderItem =
@@ -1079,7 +1054,6 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                         } else if (part.type === "text") {
                           items.push({ kind: "text", pi, part });
                         } else if (part.type === "tool") {
-                          // Merge consecutive tool parts into one group
                           const last = items[items.length - 1];
                           if (last?.kind === "tools") {
                             last.parts.push(part);
@@ -1129,7 +1103,6 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                     })()}
                   </>
                 ) : (
-                  /* Assistant message — fallback (no parts, e.g. error messages) */
                   <ChatMessage
                     role={msg.role}
                     content={msg.content}
@@ -1140,25 +1113,20 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
               </div>
             ))}
 
-            {/* Loading indicator — only when loading and no streaming activity */}
             {loading && !isStreaming && (
-              <Message from="assistant">
-                <MessageContent>
-                  <Shimmer className="text-sm" duration={1.5}>
-                    {isZh ? "思考中..." : "Thinking..."}
-                  </Shimmer>
-                </MessageContent>
-              </Message>
+              <div className="flex items-center gap-2 py-1 text-[13px] text-muted-foreground" role="status">
+                <Loader2 size={14} className="animate-spin text-ink-accent" aria-hidden="true" />
+                <span>{isZh ? "正在思考…" : "Thinking…"}</span>
+              </div>
             )}
-
           </div>
         )}
       </div>
 
       {/* Quick actions (only when a book is active) */}
       {hasBook && !showChoicePanel && (
-        <div className={`shrink-0 transition-[padding] duration-200 ${worldPanelInsetClass}`}>
-          <div className="max-w-3xl mx-auto w-full px-4">
+        <div className={`shrink-0 ${worldPanelInsetClass}`}>
+          <div className="mx-auto w-full max-w-[840px] px-4">
             <QuickActions
               onAction={handleQuickAction}
               disabled={loading || !activeSessionId}
@@ -1168,11 +1136,8 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
         </div>
       )}
 
-      {/* Play choices are shortcuts, not a replacement for free actions. Scene
-          images render inside their corresponding chat result card so the
-          visual history scrolls with the conversation. */}
       {currentSessionKind === "play" && !needsPlayModeChoice && showChoicePanel && (
-        <div className={`shrink-0 transition-[padding] duration-200 ${worldPanelInsetClass}`}>
+        <div className={`shrink-0 ${worldPanelInsetClass}`}>
           <PlayChoicePanel
             choices={playChoices}
             disabled={loading || !activeSessionId}
@@ -1186,37 +1151,37 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
           />
         </div>
       )}
-      {/* 重试上一条失败的聊天消息（issue #335）：只针对聊天轮失败；
-          后台生产任务的失败由任务卡自己展示，不在这里出现。 */}
+
       {lastFailedSend && !chatStreaming && activeSessionId ? (
-        <div className={`shrink-0 transition-[padding] duration-200 ${worldPanelInsetClass}`}>
-          <div className="max-w-3xl mx-auto w-full px-4 pb-2">
+        <div className={`shrink-0 ${worldPanelInsetClass}`}>
+          <div className="mx-auto w-full max-w-[840px] px-4 pb-2">
             <button
               type="button"
               onClick={() => {
                 autoScrollPinnedRef.current = true;
                 void retryLastSend(activeSessionId);
               }}
-              className="flex items-center gap-1.5 rounded-lg border border-border/50 bg-secondary/30 px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              className="yz-btn yz-btn-outline h-7 text-xs"
             >
-              <RotateCcw size={14} />
+              <RotateCcw size={13} aria-hidden="true" />
               {isZh ? "重试上一条消息" : "Retry last message"}
             </button>
           </div>
         </div>
       ) : null}
+
       {needsPlayModeChoice ? null : (
-      <div className={`shrink-0 border-t border-border/40 px-4 py-3 transition-[padding] duration-200 ${worldPanelInsetClass}`}>
-        <div className="max-w-3xl mx-auto">
-          <ModelStatusBar
-            sessionId={activeSessionId}
-            service={selectedService}
-            model={selectedModel}
-            sseConnected={sse.connected}
-            className="mb-2"
-          />
-          <div className="flex items-start gap-2">
-            <div className="relative flex-1 rounded-xl bg-secondary/30 transition-all">
+        <div className={`shrink-0 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-2 ${worldPanelInsetClass}`}>
+          <div className="mx-auto w-full max-w-[840px]">
+            <ModelStatusBar
+              sessionId={activeSessionId}
+              service={selectedService}
+              model={selectedModel}
+              sseConnected={sse.connected}
+              className="mb-1.5"
+            />
+
+            <div className="relative rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-raised)] transition-colors focus-within:border-[var(--color-border-focus)] focus-within:ring-1 focus-within:ring-[var(--color-border-focus)]">
               {skillPanelOpen ? (
                 <SkillPickerPanel
                   isZh={isZh}
@@ -1231,6 +1196,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   onImport={(files) => void importProjectSkill(files)}
                 />
               ) : null}
+
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1242,76 +1208,81 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   event.currentTarget.value = "";
                 }}
               />
-              {selectedSkills.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 border-b border-border/20 px-3 py-2">
+
+              {selectedSkills.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 border-b border-[var(--color-border-subtle)] px-2.5 py-1.5">
                   {selectedSkills.map((skill) => (
                     <span
                       key={skill.id}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary"
+                      className="inline-flex items-center gap-1 rounded-[4px] bg-selected px-1.5 py-0.5 text-xs text-accent-foreground"
                     >
-                      {skill.name}
+                      <span>{skill.name}</span>
                       <button
                         type="button"
                         onClick={() => setSelectedSkillIds((prev) => prev.filter((id) => id !== skill.id))}
-                        className="rounded-full p-0.5 hover:bg-primary/20"
+                        className="rounded p-0.5 hover:bg-background/40"
                         aria-label={isZh ? `移除 ${skill.name}` : `Remove ${skill.name}`}
                       >
-                        <X size={12} />
+                        <X size={12} aria-hidden="true" />
                       </button>
                     </span>
                   ))}
                 </div>
-              ) : null}
-              {attachedFiles.length > 0 || attachmentError ? (
-                <div className="border-b border-border/20 px-3 py-2">
-                  {attachedFiles.length > 0 ? (
+              )}
+
+              {(attachedFiles.length > 0 || attachmentError) && (
+                <div className="border-b border-[var(--color-border-subtle)] px-2.5 py-1.5">
+                  {attachedFiles.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {attachedFiles.map((file) => (
                         <span
                           key={`${file.name}-${file.size}-${file.lastModified}`}
-                          className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full border border-border/50 bg-secondary/60 px-2.5 py-1 text-xs text-muted-foreground"
-                          title={`${file.name} · ${file.type || "application/octet-stream"} · ${formatFileSize(file.size)}`}
+                          className="inline-flex max-w-[220px] items-center gap-1.5 rounded-[4px] border border-[var(--color-border-subtle)] bg-secondary px-2 py-0.5 text-xs text-muted-foreground"
+                          title={`${file.name} ${file.type || "application/octet-stream"} ${formatFileSize(file.size)}`}
                         >
-                          <Paperclip size={12} />
+                          <Paperclip size={12} aria-hidden="true" />
                           <span className="truncate">{file.name}</span>
                           <button
                             type="button"
                             onClick={() => setAttachedFiles((prev) => prev.filter((item) => item !== file))}
-                            className="rounded-full p-0.5 hover:bg-muted"
+                            className="rounded p-0.5 hover:text-foreground"
                             aria-label={isZh ? `移除 ${file.name}` : `Remove ${file.name}`}
                           >
-                            <X size={12} />
+                            <X size={12} aria-hidden="true" />
                           </button>
                         </span>
                       ))}
                     </div>
-                  ) : null}
+                  )}
                   {attachmentError ? (
-                    <div className="mt-1 text-xs leading-5 text-destructive">{attachmentError}</div>
+                    <div role="alert" className="mt-1 text-xs leading-5 text-danger-text">{attachmentError}</div>
                   ) : null}
                 </div>
-              ) : null}
-              <div className="flex items-center gap-2 px-3 py-2">
+              )}
+
+              <div className="flex items-end gap-1.5 px-2.5 py-2">
                 <button
                   type="button"
                   onClick={() => setSkillPanelOpen((value) => !value)}
                   disabled={loading || !activeSessionId}
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/50 transition-colors disabled:opacity-30 ${skillPanelOpen || selectedSkillIds.length > 0 ? "bg-primary/10 text-primary" : "text-muted-foreground hover:border-primary/40 hover:text-primary"}`}
+                  aria-expanded={skillPanelOpen}
+                  className={`flex size-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${skillPanelOpen || selectedSkillIds.length > 0 ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
                   title={isZh ? "添加 Skill" : "Add skill"}
                   aria-label={isZh ? "添加 Skill" : "Add skill"}
                 >
-                  <Plus size={16} strokeWidth={2.4} />
+                  <Plus size={16} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={!activeSessionId}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/50 text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-30"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
                   title={isZh ? "上传图片或资料" : "Attach files"}
                   aria-label={isZh ? "上传图片或资料" : "Attach files"}
                 >
-                  <Paperclip size={16} strokeWidth={2.3} />
+                  <Paperclip size={15} aria-hidden="true" />
                 </button>
+
                 <textarea
                   ref={textareaRef}
                   value={input}
@@ -1324,37 +1295,45 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                     ? (mode === "book-create" ? "描述你想写的故事：题材、主角、核心冲突…" : "输入指令...")
                     : (mode === "book-create" ? "Describe your story: genre, protagonist, core conflict..." : "Enter command...")}
                   disabled={!activeSessionId}
-                  rows={1}
-                  className="flex-1 bg-transparent text-base leading-7 placeholder:text-muted-foreground/50 outline-none! border-none! ring-0! shadow-none focus:outline-none! focus:ring-0! focus:border-none! resize-none disabled:opacity-50 max-h-[200px] overflow-y-auto"
+                  rows={2}
+                  className="chat-composer-input max-h-[200px] min-h-[52px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-[14px] leading-6 text-foreground placeholder:text-muted-foreground disabled:opacity-50"
                 />
+
                 <button
                   type="button"
                   onClick={() => void onSend(input)}
                   disabled={(!input.trim() && attachedFiles.length === 0 && !loading) || !activeSessionId}
-                  className="w-8 h-8 rounded-lg bg-primary text-primary-foreground flex items-center justify-center shrink-0 hover:scale-105 active:scale-95 transition-all disabled:opacity-20 disabled:scale-100 shadow-sm shadow-primary/20"
+                  data-action={loading && !input.trim() && attachedFiles.length === 0 ? "chat-stop" : "chat-send"}
+                  aria-label={
+                    loading && !input.trim() && attachedFiles.length === 0
+                      ? (isZh ? "停止生成" : "Stop generating")
+                      : (isZh ? "发送消息" : "Send message")
+                  }
                   title={
                     loading && !input.trim() && attachedFiles.length === 0
                       ? chatStreaming
                         ? (isZh ? "停止当前回复" : "Stop current reply")
                         : (isZh ? "停止后台任务" : "Stop background task")
-                      : undefined
+                      : (isZh ? "发送消息" : "Send message")
                   }
+                  className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
                 >
                   {loading && !input.trim() && attachedFiles.length === 0
-                    ? <Square size={13} fill="currentColor" />
-                    : <ArrowUp size={14} strokeWidth={2.5} />}
+                    ? <Square size={12} fill="currentColor" aria-hidden="true" />
+                    : <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />}
                 </button>
               </div>
-              <div className="flex items-center gap-2 px-3 pb-2 border-t border-border/20 pt-1.5">
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border-subtle)] px-2.5 py-1">
                 {modelPickerStatus === "loading" ? (
-                  <span className="text-[15px] text-muted-foreground/40 animate-pulse">{isZh ? "加载模型..." : "Loading models..."}</span>
+                  <span className="text-xs text-muted-foreground">{isZh ? "加载模型..." : "Loading models..."}</span>
                 ) : modelPickerStatus === "ready" ? (
                   <DropdownMenu>
-                    <DropdownMenuTrigger className="flex min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-[15px] transition-colors hover:bg-muted cursor-pointer">
-                      <span className="truncate max-w-[280px] font-medium" title={selectedModelLabel}>
+                    <DropdownMenuTrigger className="flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground">
+                      <span className="max-w-[240px] truncate font-medium text-foreground" title={selectedModelLabel}>
                         {selectedModelLabel}
                       </span>
-                      <ChevronDown size={16} className="shrink-0 text-muted-foreground" />
+                      <ChevronDown size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                     </DropdownMenuTrigger>
                     <ModelPickerContent
                       groupedModels={groupedModels}
@@ -1366,79 +1345,83 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   </DropdownMenu>
                 ) : (
                   <button
+                    type="button"
                     onClick={() => nav.toServices()}
-                    className="text-[15px] text-muted-foreground/50 hover:text-primary transition-colors"
+                    className="h-7 rounded-md px-2 text-xs font-medium text-ink-accent transition-colors hover:bg-selected"
                   >
-                    {isZh ? "配置模型 →" : "Set up models →"}
+                    {isZh ? "配置模型" : "Set up models"}
                   </button>
                 )}
+
                 {currentSessionKind === "play" && (
-                  <button
-                    type="button"
-                    onClick={() => setWorldPanelOpen((v) => !v)}
-                    className={`ml-auto flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[16px] font-medium transition-colors ${worldPanelOpen ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-muted hover:text-primary"}`}
-                    title={isZh ? "查看世界：持有 / 状态 / 关系" : "View world: holdings / state / relations"}
-                  >
-                    <Gamepad2 size={18} />
-                    {isZh ? "查看世界" : "View World"}
-                  </button>
+                  <div className="ml-auto flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setWorldPanelOpen((v) => !v)}
+                      aria-pressed={worldPanelOpen}
+                      className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${worldPanelOpen ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                      title={isZh ? "查看世界：持有 / 状态 / 关系" : "View world: holdings / state / relations"}
+                    >
+                      <Gamepad2 size={14} aria-hidden="true" />
+                      <span>{isZh ? "查看世界" : "View World"}</span>
+                    </button>
+
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setPlayImageMenuOpen((value) => !value)}
+                        disabled={loading || !activeSessionId}
+                        title={isZh ? "自动配图" : "Auto illustration"}
+                        aria-label={isZh ? "自动配图" : "Auto illustration"}
+                        aria-expanded={playImageMenuOpen}
+                        className={`flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${playImageMenuOpen || playImageSettings.actors || playImageSettings.moments || playImageSettings.inventory ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                      >
+                        <Palette size={14} aria-hidden="true" />
+                      </button>
+                      {playImageMenuOpen ? (
+                        <div className="absolute bottom-full right-0 z-30 mb-2 w-48 rounded-lg border border-[var(--color-border-default)] bg-popover p-2 shadow-[var(--shadow-popover)]">
+                          <div className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">
+                            {isZh ? "自动配图" : "Auto illustration"}
+                          </div>
+                          {(["actors", "moments", "inventory"] as const).map((key) => (
+                            <label
+                              key={key}
+                              className={`flex items-center gap-2 rounded px-1.5 py-1.5 text-xs ${playImageCoverReady ? "cursor-pointer text-foreground hover:bg-secondary" : "cursor-not-allowed text-muted-foreground/50"}`}
+                              title={playImageCoverReady ? undefined : (isZh ? "先在「模型配置」里配好生图 API 才能开启" : "Configure an image API in Model Settings first")}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={!playImageCoverReady}
+                                checked={playImageCoverReady && playImageSettings[key]}
+                                onChange={() => void togglePlayImageSetting(key)}
+                              />
+                              {key === "actors"
+                                ? (isZh ? "为角色配图" : "Characters")
+                                : key === "moments"
+                                  ? (isZh ? "为时刻配图" : "Moments")
+                                  : (isZh ? "为背包配图" : "Inventory")}
+                            </label>
+                          ))}
+                          {!playImageCoverReady ? (
+                            <p className="mt-1 px-1.5 text-xs text-muted-foreground">
+                              {isZh ? "未检测到生图 API。" : "No image API configured."}
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>
-            {currentSessionKind === "play" ? (
-              <div className="relative mt-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setPlayImageMenuOpen((value) => !value)}
-                  disabled={loading || !activeSessionId}
-                  title={isZh ? "自动配图" : "Auto illustration"}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl border border-border/50 bg-secondary/40 shadow-sm transition-all hover:border-primary/50 hover:bg-primary/10 hover:text-primary active:scale-95 disabled:cursor-not-allowed disabled:opacity-30 ${playImageMenuOpen || playImageSettings.actors || playImageSettings.moments || playImageSettings.inventory ? "text-primary" : "text-muted-foreground"}`}
-                  aria-label={isZh ? "自动配图" : "Auto illustration"}
-                >
-                  <Palette size={17} />
-                </button>
-                {playImageMenuOpen ? (
-                  <div className="absolute bottom-12 right-0 z-30 w-44 rounded-xl border border-border/50 bg-card/95 p-2 shadow-xl backdrop-blur">
-                    <div className="mb-1.5 px-1 text-[12px] leading-5 font-semibold uppercase tracking-wider text-muted-foreground/60">
-                      {isZh ? "自动配图" : "Auto illustration"}
-                    </div>
-                    {(["actors", "moments", "inventory"] as const).map((key) => (
-                      <label
-                        key={key}
-                        className={`flex items-center gap-2 rounded-lg px-2 py-1.5 text-[14px] leading-6 ${playImageCoverReady ? "cursor-pointer text-foreground hover:bg-secondary/50" : "cursor-not-allowed text-muted-foreground/40"}`}
-                        title={playImageCoverReady ? undefined : (isZh ? "先在「模型配置」里配好生图 API 才能开启" : "Configure an image API in Model Settings first")}
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={!playImageCoverReady}
-                          checked={playImageCoverReady && playImageSettings[key]}
-                          onChange={() => void togglePlayImageSetting(key)}
-                          className="h-4 w-4 accent-primary"
-                        />
-                        {key === "actors"
-                          ? (isZh ? "为角色配图" : "Characters")
-                          : key === "moments"
-                            ? (isZh ? "为时刻配图" : "Moments")
-                            : (isZh ? "为背包配图" : "Inventory")}
-                      </label>
-                    ))}
-                    {!playImageCoverReady ? (
-                      <p className="mt-1 px-1 text-[12px] leading-5 text-muted-foreground/50">
-                        {isZh ? "未检测到生图 API。" : "No image API configured."}
-                      </p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
+
+            {playImageError ? (
+              <p role="alert" className="mt-1 text-right text-xs text-danger-text">
+                {isZh ? `配图失败：${playImageError}` : `Image failed: ${playImageError}`}
+              </p>
             ) : null}
           </div>
-          {playImageError ? (
-            <p className="mt-2 text-right text-[13px] leading-5 text-destructive/80">
-              {isZh ? `配图失败：${playImageError}` : `Image failed: ${playImageError}`}
-            </p>
-          ) : null}
         </div>
-      </div>
       )}
 
       {currentSessionKind === "play" && activeSessionId && (
@@ -1474,22 +1457,23 @@ function ModelPickerContent({
   const filtered = useMemo(() => filterModelGroups(groupedModels, search), [groupedModels, search]);
 
   return (
-    <DropdownMenuContent side="top" align="start" className="w-64 max-h-80 flex flex-col">
-      <div className="px-2 py-1.5 border-b border-border/30">
+    <DropdownMenuContent side="top" align="start" className="flex max-h-80 w-64 flex-col p-1">
+      <div className="border-b border-[var(--color-border-subtle)] px-2 py-1.5">
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="搜索模型..."
-          className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground/40"
+          aria-label="搜索模型"
+          className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
           onClick={(e) => e.stopPropagation()}
           onKeyDown={(e) => e.stopPropagation()}
         />
       </div>
-      <div className="overflow-y-auto flex-1">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {filtered.map((group) => (
           <div key={group.service}>
-            <div className="px-2 py-1.5 text-[10px] font-medium text-muted-foreground uppercase tracking-wider">
+            <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
               {group.label}
             </div>
             {group.models.map((m) => {
@@ -1498,25 +1482,24 @@ function ModelPickerContent({
                 <DropdownMenuItem
                   key={`${group.service}:${m.id}`}
                   onClick={() => onSelect(m.id, group.service)}
-                  className={isSelected ? "bg-muted/50" : ""}
                 >
-                  <div className="flex flex-1 items-center justify-between">
-                    <span className="text-sm">{m.name ?? m.id}</span>
-                    {isSelected && <Check size={14} className="text-primary shrink-0" />}
-                  </div>
+                  <span className="flex flex-1 items-center justify-between gap-2">
+                    <span className="truncate text-[13px]">{m.name ?? m.id}</span>
+                    {isSelected && <Check size={13} className="shrink-0 text-ink-accent" aria-hidden="true" />}
+                  </span>
                 </DropdownMenuItem>
               );
             })}
           </div>
         ))}
         {filtered.length === 0 && (
-          <div className="px-3 py-4 text-xs text-muted-foreground/50 text-center italic">
+          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
             无匹配模型
           </div>
         )}
       </div>
-      <div className="border-t border-border/30">
-        <DropdownMenuItem onClick={onManage} className="text-primary">
+      <div className="border-t border-[var(--color-border-subtle)]">
+        <DropdownMenuItem onClick={onManage} className="text-accent-foreground">
           管理服务商
         </DropdownMenuItem>
       </div>

@@ -315,14 +315,14 @@ export function GenreManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("create.genre")}</span>
       </div>
 
       <div className="flex items-center justify-between">
-        <h1 className="font-serif text-3xl">{t("create.genre")}</h1>
+        <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{t("create.genre")}</h1>
         <button
           onClick={openCreateForm}
           className={`flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-md ${c.btnPrimary}`}
@@ -349,7 +349,7 @@ export function GenreManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
         </div>
       )}
 
-      <div className="grid grid-cols-[250px_1fr] gap-6">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
         {/* Genre list */}
         <div className={`border ${c.cardStatic} rounded-lg overflow-hidden`}>
           {filteredGenres.map((g) => (
@@ -357,7 +357,7 @@ export function GenreManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
               key={g.id}
               onClick={() => setSelected(g.id)}
               className={`w-full text-left px-4 py-3 border-b border-border/40 transition-colors ${
-                validSelected === g.id ? "bg-primary/10 text-primary" : "hover:bg-muted/30"
+                validSelected === g.id ? "bg-selected text-accent-foreground font-medium" : "hover:bg-secondary"
               }`}
             >
               <div className="text-sm font-medium">{g.name}</div>
@@ -436,7 +436,7 @@ export function GenreManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
 
               <div>
                 <div className="text-xs text-muted-foreground uppercase tracking-wide mb-2">{t("genre.rules")}</div>
-                <pre className="text-sm leading-relaxed whitespace-pre-wrap font-mono text-foreground/80 bg-muted/30 p-4 rounded-md max-h-[300px] overflow-y-auto">
+                <pre className="max-h-[300px] overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--color-border-subtle)] bg-rail/60 p-3 font-mono text-xs leading-5 text-foreground">
                   {detail.body || "—"}
                 </pre>
               </div>

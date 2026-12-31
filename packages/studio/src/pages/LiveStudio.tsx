@@ -30,7 +30,9 @@ import {
 import { useChatStore } from "../store/chat";
 import { notify } from "../store/ui-feedback";
 import { formatElapsed, formatKernelDisplay, ModelStatusBar } from "../components/ModelStatusBar";
+import { StatusBadge } from "../components/primitives";
 import { REASONING_EFFORT_LABELS } from "../hooks/use-reasoning-effort";
+import { MARKDOWN_GRID_COMPONENTS } from "../components/markdown-grid-table";
 
 const streamdownPlugins = { cjk };
 
@@ -47,7 +49,7 @@ const ACTIVE_STATUSES = new Set(["running", "processing"]);
 const STATUS_META: Record<string, { readonly label: string; readonly icon: React.ReactNode; readonly tone: string }> = {
   running: { label: "执行中", icon: <Loader2 size={14} className="animate-spin" />, tone: "text-primary bg-primary/10 border-primary/25" },
   processing: { label: "执行中", icon: <Loader2 size={14} className="animate-spin" />, tone: "text-primary bg-primary/10 border-primary/25" },
-  completed: { label: "已完成", icon: <CheckCircle2 size={14} />, tone: "text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25" },
+  completed: { label: "已完成", icon: <CheckCircle2 size={14} />, tone: "text-[var(--color-status-success-text)] bg-[var(--color-status-success-surface)] border-[var(--color-border-subtle)]" },
   error: { label: "执行失败", icon: <XCircle size={14} />, tone: "text-destructive bg-destructive/10 border-destructive/25" },
   cancelled: { label: "已取消", icon: <Square size={13} />, tone: "text-muted-foreground bg-muted/60 border-border" },
 };
@@ -261,61 +263,59 @@ function ArtifactDiffView({
 
   if (unchanged) {
     return (
-      <div className="rounded-xl border border-border/60 bg-card p-6 text-center text-sm text-muted-foreground">
+      <div className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-6 text-xs text-muted-foreground">
         修改前后内容完全一致，没有差异。
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {hunks.map((hunk, idx) => {
         const isApplied = appliedHunks[hunk.id] === true;
         return (
-          <div key={hunk.id} className="overflow-hidden rounded-xl border border-border/60 bg-card">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/40 bg-muted/40 px-3 py-2 text-xs">
-              <span className="font-mono text-muted-foreground">
-                差异 #{idx + 1} · 第 {hunk.beforeStart + 1} 行起（-{hunk.beforeLines.length} / +{hunk.afterLines.length}）
+          <section key={hunk.id} className="overflow-hidden rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-rail px-3 py-1.5 text-xs">
+              <span className="tabular-nums text-muted-foreground">
+                差异 #{idx + 1}（第 {hunk.beforeStart + 1} 行起，-{hunk.beforeLines.length} / +{hunk.afterLines.length}）
               </span>
               {canApply && (
                 <button
                   type="button"
                   disabled={isApplied || applyingId !== null}
                   onClick={() => void applyHunk(hunk)}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    isApplied
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                      : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 disabled:opacity-50"
-                  }`}
+                  className={isApplied
+                    ? "yz-btn h-6 rounded px-2 text-xs bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)] cursor-default"
+                    : "yz-btn yz-btn-secondary h-6 rounded px-2 text-xs"}
                 >
                   {applyingId === hunk.id
-                    ? <Loader2 size={12} className="animate-spin" />
-                    : isApplied ? <Check size={12} /> : null}
+                    ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                    : isApplied ? <Check size={12} aria-hidden="true" /> : null}
                   {isApplied ? "已采纳" : "采纳此段修改"}
                 </button>
               )}
             </div>
-            <div className="divide-y divide-border/20 font-serif text-[14px] leading-7">
+            <div className="font-mono text-xs leading-6">
               {hunk.contextBefore.map((line, i) => (
-                <div key={`cb-${i}`} className="px-4 py-0.5 text-muted-foreground/70 whitespace-pre-wrap break-words">{line || " "}</div>
+                <div key={`cb-${i}`} className="whitespace-pre-wrap break-words px-3 text-muted-foreground">{line || " "}</div>
               ))}
               {hunk.beforeLines.map((line, i) => (
-                <div key={`b-${i}`} className="bg-destructive/10 px-4 py-0.5 text-destructive whitespace-pre-wrap break-words">
-                  <span className="mr-2 select-none font-mono text-[11px] opacity-70">-</span>
+                <div key={`b-${i}`} className="whitespace-pre-wrap break-words bg-[var(--color-status-danger-surface)] px-3 text-danger-text">
+                  <span className="mr-2 select-none opacity-70">-</span>
                   {line || " "}
                 </div>
               ))}
               {hunk.afterLines.map((line, i) => (
-                <div key={`a-${i}`} className="bg-emerald-500/10 px-4 py-0.5 text-emerald-700 dark:text-emerald-300 whitespace-pre-wrap break-words">
-                  <span className="mr-2 select-none font-mono text-[11px] opacity-70">+</span>
+                <div key={`a-${i}`} className="whitespace-pre-wrap break-words bg-[var(--color-status-success-surface)] px-3 text-[var(--color-status-success-text)]">
+                  <span className="mr-2 select-none opacity-70">+</span>
                   {line || " "}
                 </div>
               ))}
               {hunk.contextAfter.map((line, i) => (
-                <div key={`ca-${i}`} className="px-4 py-0.5 text-muted-foreground/70 whitespace-pre-wrap break-words">{line || " "}</div>
+                <div key={`ca-${i}`} className="whitespace-pre-wrap break-words px-3 text-muted-foreground">{line || " "}</div>
               ))}
             </div>
-          </div>
+          </section>
         );
       })}
     </div>
@@ -678,6 +678,15 @@ export function LiveStudio({
     }
   };
 
+  const taskStatusTone = (status: string): "accent" | "success" | "danger" | "neutral" =>
+    status === "running" || status === "processing"
+      ? "accent"
+      : status === "completed"
+        ? "success"
+        : status === "error"
+          ? "danger"
+          : "neutral";
+
   const renderTaskButton = (task: TaskSnapshotView) => {
     const meta = STATUS_META[task.execution.status] ?? STATUS_META.running!;
     const isSelected = task.execution.id === selectedTaskId;
@@ -686,22 +695,27 @@ export function LiveStudio({
         key={task.execution.id}
         type="button"
         data-testid={`task-item-${task.execution.id}`}
+        aria-current={isSelected ? "true" : undefined}
         onClick={() => {
           selectTask(task.execution.id);
           setNarrowTab("preview");
         }}
-        className={`w-full text-left rounded-lg border px-3 py-2.5 transition-colors ${
-          isSelected ? "border-primary/50 bg-primary/5 shadow-sm" : "border-transparent hover:bg-secondary/50"
+        className={`w-full min-w-0 rounded-md border px-2.5 py-2 text-left transition-colors ${
+          isSelected
+            ? "border-[var(--color-border-default)] bg-selected"
+            : "border-transparent hover:bg-secondary"
         }`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm font-medium text-foreground">{task.bookTitle ?? (task.execution.args?.title as string) ?? "未命名作品"}</span>
-          <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[11px] ${meta.tone}`}>
-            {meta.icon}{meta.label}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <span className="truncate text-[13px] font-medium text-foreground" title={task.bookTitle ?? (task.execution.args?.title as string) ?? undefined}>
+            {task.bookTitle ?? (task.execution.args?.title as string) ?? "未命名作品"}
           </span>
+          <StatusBadge tone={taskStatusTone(task.execution.status)} className="text-xs">{meta.label}</StatusBadge>
         </div>
-        <div className="mt-1 truncate text-xs text-muted-foreground">{task.execution.label} · {task.phase ?? task.execution.phase ?? task.execution.status}</div>
-        <div className="mt-1 text-[11px] text-muted-foreground/70">{relativeTime(task.execution.lastActivityAt ?? task.updatedAt)}</div>
+        <div className="mt-1 truncate text-xs text-muted-foreground">
+          {task.execution.label} {task.phase ?? task.execution.phase ?? task.execution.status}
+        </div>
+        <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">{relativeTime(task.execution.lastActivityAt ?? task.updatedAt)}</div>
       </button>
     );
   };
@@ -710,28 +724,25 @@ export function LiveStudio({
   const visibleFailed = failedExpanded ? groups.failed : groups.failed.slice(0, 20);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden" data-testid="creation-studio">
-      {/* Header */}
-      <div className="shrink-0 space-y-2 border-b border-border/50 px-4 py-3 sm:px-5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background" data-testid="creation-studio">
+      {/* Compact header */}
+      <div className="shrink-0 space-y-1.5 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="font-serif text-xl leading-tight sm:text-2xl">创作现场</h1>
-            <p className="mt-0.5 text-xs text-muted-foreground">实时查看后台创作任务与已落盘成果；切换页面不会中断任务。</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="text-[16px] font-semibold leading-tight text-foreground">创作现场</h1>
             {sseDisconnected && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-400">
-                <AlertCircle size={12} /> 事件连接中断，正在自动重连
+              <span className="inline-flex items-center gap-1 text-xs text-[var(--color-status-warning-text)]">
+                <AlertCircle size={12} aria-hidden="true" /> 事件连接中断，正在自动重连
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => { void refreshTasks(); if (selectedTaskId) void loadPreview(selectedTaskId); }}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-2.5 py-1.5 text-xs font-medium hover:bg-secondary/60 transition-colors"
-            >
-              <RefreshCw size={13} /> 刷新
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={() => { void refreshTasks(); if (selectedTaskId) void loadPreview(selectedTaskId); }}
+            className="yz-btn yz-btn-outline h-7 text-xs"
+          >
+            <RefreshCw size={12} aria-hidden="true" /> 刷新
+          </button>
         </div>
         <ModelStatusBar
           sessionId={selectedTask?.sessionId}
@@ -743,8 +754,8 @@ export function LiveStudio({
         />
       </div>
 
-      {/* Narrow viewport tab switcher (< 1024px, prevents 960x640 clipping/overlap) */}
-      <div className="flex shrink-0 border-b border-border/50 bg-muted/20 px-3 lg:hidden" role="tablist" aria-label="创作现场视图切换">
+      {/* Narrow viewport tab switcher (< 1024px) */}
+      <div className="flex shrink-0 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 lg:hidden" role="tablist" aria-label="创作现场视图切换">
         {(
           [
             { id: "tasks", label: `任务列表 (${tasks.length})` },
@@ -758,9 +769,9 @@ export function LiveStudio({
             role="tab"
             aria-selected={narrowTab === tab.id}
             onClick={() => setNarrowTab(tab.id)}
-            className={`whitespace-nowrap border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+            className={`yz-tabs-underline whitespace-nowrap border-b-2 px-3 py-1.5 text-xs font-medium transition-colors ${
               narrowTab === tab.id
-                ? "border-primary text-primary"
+                ? "border-[var(--color-action-primary)] text-accent-foreground"
                 : "border-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -770,109 +781,104 @@ export function LiveStudio({
       </div>
 
       {/* 3-pane desktop / tabbed narrow layout */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[250px_minmax(0,1fr)_280px] xl:grid-cols-[280px_minmax(0,1fr)_320px]">
-        {/* 左栏：任务与阶段 */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[240px_minmax(0,1fr)_264px] xl:grid-cols-[264px_minmax(0,1fr)_288px]">
+        {/* Left: tasks & stages */}
         <aside
-          className={`min-h-0 flex-1 overflow-y-auto border-border/50 p-4 lg:flex-none lg:border-r ${
+          className={`min-h-0 flex-1 overflow-y-auto p-2.5 lg:flex-none lg:border-r lg:border-[var(--color-border-subtle)] ${
             narrowTab === "tasks" ? "block" : "hidden lg:block"
           }`}
         >
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">任务列表</h2>
-            <span className="text-[11px] text-muted-foreground/70">共 {tasks.length} 个</span>
+          <div className="mb-2 flex items-center justify-between px-1 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">任务列表</span>
+            <span className="tabular-nums">共 {tasks.length} 个</span>
           </div>
           {loading && tasks.length === 0 && (
-            <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 size={14} className="animate-spin" /> 正在读取任务…</div>
+            <div className="flex items-center gap-2 px-1 py-3 text-xs text-muted-foreground"><Loader2 size={13} className="animate-spin" aria-hidden="true" /> 正在读取任务…</div>
           )}
           {listError && (
-            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">
+            <div className="yz-notice yz-notice-danger mb-2">
               读取任务失败：{listError}
               <button type="button" onClick={() => void refreshTasks()} className="ml-2 underline underline-offset-2">重试</button>
             </div>
           )}
           {!loading && !listError && tasks.length === 0 && (
-            <div className="rounded-lg border border-dashed border-border p-4 text-center text-xs leading-relaxed text-muted-foreground">
-              还没有创作任务。<br />
-              <button type="button" onClick={nav.toBookCreate} className="mt-2 text-primary font-medium hover:underline">去创建第一部作品 →</button>
+            <div className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-3 text-xs text-muted-foreground">
+              <p>还没有创作任务。</p>
+              <button type="button" onClick={nav.toBookCreate} className="mt-1.5 font-medium text-ink-accent hover:underline underline-offset-4">
+                新建作品
+              </button>
             </div>
           )}
-          <div className="space-y-4">
+
+          <div className="space-y-3">
             {groups.running.length > 0 && (
               <section>
-                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-primary"><Activity size={13} /> 正在执行 ({groups.running.length})</div>
+                <div className="mb-1 flex items-center justify-between px-1 text-xs font-medium text-foreground">
+                  <span>正在执行 ({groups.running.length})</span>
+                </div>
                 <div className="space-y-1">{groups.running.map(renderTaskButton)}</div>
               </section>
             )}
             {groups.done.length > 0 && (
               <section>
-                <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-muted-foreground">
+                <div className="mb-1 flex items-center justify-between px-1 text-xs font-medium text-muted-foreground">
                   <span>已完成 ({groups.done.length})</span>
                   {groups.done.length > 20 && (
-                    <button
-                      type="button"
-                      onClick={() => setDoneExpanded((v) => !v)}
-                      className="text-[11px] font-normal text-primary hover:underline"
-                    >
+                    <button type="button" onClick={() => setDoneExpanded((v) => !v)} className="font-normal text-ink-accent hover:underline">
                       {doneExpanded ? "收起" : `展开全部 (${groups.done.length})`}
                     </button>
                   )}
                 </div>
                 <div className="space-y-1">{visibleDone.map(renderTaskButton)}</div>
                 {!doneExpanded && groups.done.length > 20 && (
-                  <p className="mt-1 px-2 text-[11px] text-muted-foreground/70">显示前 20 条（共 {groups.done.length} 条）</p>
+                  <p className="mt-1 px-1 text-xs text-muted-foreground">显示前 20 条（共 {groups.done.length} 条）</p>
                 )}
               </section>
             )}
             {groups.failed.length > 0 && (
               <section>
-                <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-muted-foreground">
+                <div className="mb-1 flex items-center justify-between px-1 text-xs font-medium text-muted-foreground">
                   <span>失败 / 已取消 ({groups.failed.length})</span>
                   {groups.failed.length > 20 && (
-                    <button
-                      type="button"
-                      onClick={() => setFailedExpanded((v) => !v)}
-                      className="text-[11px] font-normal text-primary hover:underline"
-                    >
+                    <button type="button" onClick={() => setFailedExpanded((v) => !v)} className="font-normal text-ink-accent hover:underline">
                       {failedExpanded ? "收起" : `展开全部 (${groups.failed.length})`}
                     </button>
                   )}
                 </div>
                 <div className="space-y-1">{visibleFailed.map(renderTaskButton)}</div>
                 {!failedExpanded && groups.failed.length > 20 && (
-                  <p className="mt-1 px-2 text-[11px] text-muted-foreground/70">显示前 20 条（共 {groups.failed.length} 条）</p>
+                  <p className="mt-1 px-1 text-xs text-muted-foreground">显示前 20 条（共 {groups.failed.length} 条）</p>
                 )}
               </section>
             )}
           </div>
 
           {selectedTask && stageList.length > 0 && (
-            <div className="mt-6 border-t border-border/50 pt-4">
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">创作阶段</h3>
-              <ol className="space-y-1.5">
+            <div className="mt-4 border-t border-[var(--color-border-subtle)] pt-3">
+              <h3 className="mb-2 px-1 text-xs font-medium text-foreground">创作阶段</h3>
+              <ol className="space-y-1.5 px-1">
                 {stageList.map((stage, index) => (
                   <li key={`${stage.label}-${index}`} className="flex items-start gap-2 text-xs">
                     {stage.status === "completed"
-                      ? <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-600" />
+                      ? <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-[var(--color-status-success-text)]" aria-hidden="true" />
                       : stage.status === "active"
-                        ? <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-primary" />
+                        ? <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-ink-accent" aria-hidden="true" />
                         : stage.status === "error"
-                          ? <XCircle size={14} className="mt-0.5 shrink-0 text-destructive" />
+                          ? <XCircle size={13} className="mt-0.5 shrink-0 text-danger-text" aria-hidden="true" />
                           : stage.status === "cancelled"
-                            ? <Square size={12} className="mt-1 ml-0.5 mr-0.5 shrink-0 text-muted-foreground" />
-                            : <span className="mt-1 inline-block h-2 w-2 shrink-0 rounded-full border border-muted-foreground/50 ml-1 mr-0.5" />}
+                            ? <Square size={11} className="mt-1 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            : <Clock size={12} className="mt-0.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />}
                     <span className={
                       stage.status === "active"
-                        ? "text-foreground font-medium"
+                        ? "font-medium text-foreground"
                         : stage.status === "error"
-                          ? "text-destructive font-medium"
-                          : stage.status === "completed"
-                            ? "text-muted-foreground"
-                            : "text-muted-foreground/60"
+                          ? "font-medium text-danger-text"
+                          : "text-muted-foreground"
                     }>
                       {stage.label}
                       {stage.status === "error" ? "（失败）" : stage.status === "cancelled" ? "（已取消）" : ""}
-                      {stage.status === "active" && stage.progress?.totalChars ? ` · ${stage.progress.totalChars.toLocaleString()} 字` : ""}
-                      {stage.status === "active" && stage.progress?.elapsedMs !== undefined ? ` · ${formatElapsed(stage.progress.elapsedMs)}` : ""}
+                      {stage.status === "active" && stage.progress?.totalChars ? `（${stage.progress.totalChars.toLocaleString()} 字）` : ""}
+                      {stage.status === "active" && stage.progress?.elapsedMs !== undefined ? `（${formatElapsed(stage.progress.elapsedMs)}）` : ""}
                     </span>
                   </li>
                 ))}
@@ -881,76 +887,73 @@ export function LiveStudio({
           )}
         </aside>
 
-        {/* 中栏：实时作品预览 */}
+        {/* Middle: live preview */}
         <section
-          className={`min-h-[320px] flex-1 flex-col overflow-hidden border-border/50 lg:min-h-0 lg:flex-none lg:border-r ${
+          className={`min-h-0 flex-1 flex-col overflow-hidden lg:flex-none lg:border-r lg:border-[var(--color-border-subtle)] ${
             narrowTab === "preview" ? "flex" : "hidden lg:flex"
           }`}
         >
-          {!selectedTask && (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-sm text-muted-foreground">
-              <FileText size={30} className="text-muted-foreground/40" />
-              <div>选择一个创作任务查看实时产物</div>
-              <button type="button" onClick={nav.toBookCreate} className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90">新建作品</button>
-            </div>
-          )}
           {selectedTask && (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/40 px-4 py-3 sm:px-5">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate font-serif text-lg sm:text-xl">{preview?.bookTitle ?? selectedTask.bookTitle ?? "作品生成中"}</h2>
+              <div className="shrink-0 space-y-1 border-b border-[var(--color-border-subtle)] px-3 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h2 className="max-w-full truncate text-[14px] font-semibold text-foreground">{preview?.bookTitle ?? selectedTask.bookTitle ?? "作品生成中"}</h2>
                     {statusMeta && (
-                      <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] ${statusMeta.tone}`} data-testid="task-status-badge">
-                        {statusMeta.icon}{statusMeta.label}
-                      </span>
+                      <StatusBadge tone={taskStatusTone(selectedTask.execution.status)} data-testid="task-status-badge">
+                        {statusMeta.label}
+                      </StatusBadge>
                     )}
-                    {selectedTask.execution.truncated && <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-400">输出截断</span>}
+                    {selectedTask.execution.truncated && (
+                      <span className="text-xs font-medium text-[var(--color-status-warning-text)]">输出截断</span>
+                    )}
                   </div>
-                  <div className="mt-1 truncate text-xs text-muted-foreground">
-                    {selectedTask.execution.label} · {phaseText}
-                    {progressChars ? ` · 已生成 ${progressChars.toLocaleString()} 字` : ""}
-                    {chapterCount > 0 ? ` · 已落盘 ${chapterCount} 章` : ""}
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {activeArtifact && activeArtifact.kind !== "diff" && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeArtifact && activeArtifact.kind !== "diff" && (
+                      <button
+                        type="button"
+                        aria-pressed={showRawArtifact}
+                        onClick={() => setShowRawArtifact((value) => !value)}
+                        className={`yz-btn h-6 px-2 text-xs ${showRawArtifact ? "bg-selected text-accent-foreground" : "yz-btn-outline"}`}
+                      >
+                        <FileCode2 size={12} aria-hidden="true" />
+                        {showRawArtifact ? "阅读模式" : "原文"}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setShowRawArtifact((value) => !value)}
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-                        showRawArtifact ? "border-primary/40 bg-primary/10 text-primary" : "border-border/60 bg-card text-muted-foreground hover:text-foreground"
-                      }`}
+                      aria-pressed={followLatest}
+                      onClick={() => setFollowLatest((value) => !value)}
+                      title={followLatest ? "正在跟随最新内容；向上滚动会自动暂停" : "已暂停自动滚动"}
+                      className={`yz-btn h-6 px-2 text-xs ${followLatest ? "bg-selected text-accent-foreground" : "yz-btn-outline"}`}
                     >
-                      <FileCode2 size={13} />
-                      {showRawArtifact ? "阅读模式" : "原文"}
+                      {followLatest ? <ArrowDownToLine size={12} aria-hidden="true" /> : <Pause size={12} aria-hidden="true" />}
+                      {followLatest ? "跟随最新" : "已暂停"}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setFollowLatest((value) => !value)}
-                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${followLatest ? "border-primary/40 bg-primary/10 text-primary" : "border-border/60 bg-card text-muted-foreground hover:text-foreground"}`}
-                    title={followLatest ? "正在跟随最新内容；向上滚动会自动暂停" : "已暂停自动滚动"}
-                  >
-                    {followLatest ? <ArrowDownToLine size={13} /> : <Pause size={13} />}
-                    {followLatest ? "跟随最新" : "已暂停"}
-                  </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
+                  <span className="truncate">{selectedTask.execution.label}</span>
+                  <span className="truncate">{phaseText}</span>
+                  {progressChars !== undefined && progressChars > 0 ? <span>已生成 {progressChars.toLocaleString()} 字</span> : null}
+                  {chapterCount > 0 ? <span>已落盘 {chapterCount} 章</span> : null}
                 </div>
               </div>
 
               {allArtifacts.length > 0 && (
-                <div className="shrink-0 space-y-1.5 border-b border-border/40 px-4 py-2">
+                <div className="shrink-0 space-y-1 border-b border-[var(--color-border-subtle)] px-3 py-1.5">
                   {allArtifacts.length > 1 && availableCategories.length > 2 && (
                     <div className="flex flex-wrap items-center gap-1">
                       {availableCategories.map((cat) => (
                         <button
                           key={cat.key}
                           type="button"
+                          aria-pressed={categoryFilter === cat.key}
                           onClick={() => setCategoryFilter(cat.key)}
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] transition-colors ${
+                          className={`rounded px-1.5 py-0.5 text-xs transition-colors ${
                             categoryFilter === cat.key
-                              ? "bg-primary/15 text-primary font-medium"
-                              : "bg-muted/50 text-muted-foreground hover:text-foreground"
+                              ? "bg-selected font-medium text-accent-foreground"
+                              : "text-muted-foreground hover:bg-secondary hover:text-foreground"
                           }`}
                         >
                           {cat.label}
@@ -958,7 +961,7 @@ export function LiveStudio({
                       ))}
                     </div>
                   )}
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-nowrap items-center gap-1 overflow-x-auto pb-0.5">
                     {artifacts.map((artifact) => {
                       const aid = getTaskArtifactId(artifact);
                       const isActiveTab = aid === activeArtifactId;
@@ -966,17 +969,18 @@ export function LiveStudio({
                         <button
                           key={aid}
                           type="button"
+                          aria-pressed={isActiveTab}
                           onClick={() => setSelectedArtifactId(aid)}
-                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-                            isActiveTab ? "bg-secondary text-foreground font-medium" : "text-muted-foreground hover:bg-secondary/50"
+                          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 py-1 text-xs transition-colors ${
+                            isActiveTab ? "bg-selected font-medium text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"
                           }`}
                         >
-                          {artifact.state === "generating" && <Loader2 size={12} className="animate-spin text-primary" />}
+                          {artifact.state === "generating" && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
                           <span className="max-w-[180px] truncate">{artifact.title}</span>
-                          <span className={`rounded px-1 py-px text-[10px] ${
-                            artifact.state === "saved" ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                              : artifact.state === "candidate" ? "bg-amber-500/10 text-amber-700 dark:text-amber-400"
-                                : "bg-primary/10 text-primary"
+                          <span className={`text-xs ${
+                            artifact.state === "saved" ? "text-[var(--color-status-success-text)]"
+                              : artifact.state === "candidate" ? "text-[var(--color-status-warning-text)]"
+                                : "text-ink-accent"
                           }`}>
                             {artifact.kind === "diff" ? "差异" : artifact.state === "saved" ? "已保存" : artifact.state === "candidate" ? "候选稿" : "生成中"}
                           </span>
@@ -986,38 +990,51 @@ export function LiveStudio({
                   </div>
                 </div>
               )}
+            </>
+          )}
 
-              <div className="relative min-h-0 flex-1 overflow-hidden">
+          {/* Preview body container — always rendered with generous non-zero height */}
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="creation-preview-body">
+            {!selectedTask ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-xs text-muted-foreground">
+                <FileText size={24} className="text-muted-foreground/60" aria-hidden="true" />
+                <p className="text-[13px] font-medium text-foreground">选择一个创作任务查看实时产物</p>
+                <p>也可以前往作品库点击「写下一章」开始创作。</p>
+              </div>
+            ) : (
+              <>
                 <div
                   ref={previewScrollRef}
                   onScroll={onPreviewScroll}
-                  className="h-full overflow-y-auto px-4 py-4 sm:px-5"
+                  className="min-h-0 flex-1 overflow-y-auto px-4 py-3"
                   data-testid="creation-preview-scroll"
                 >
                   {previewLoading && !preview && (
-                    <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 size={15} className="animate-spin" /> 正在读取作品产物…</div>
+                    <div className="flex items-center gap-2 py-6 text-xs text-muted-foreground"><Loader2 size={14} className="animate-spin" aria-hidden="true" /> 正在读取作品产物…</div>
                   )}
                   {previewError && (
-                    <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                    <div className="yz-notice yz-notice-danger">
                       读取实时产物失败：{previewError}
                       <button type="button" onClick={() => void loadPreview(selectedTask.execution.id)} className="ml-2 underline">重试</button>
                     </div>
                   )}
                   {!previewLoading && !previewError && artifacts.length === 0 && (
-                    <div className="flex flex-col items-center justify-center gap-2 py-16 text-center text-sm text-muted-foreground">
-                      <Clock size={24} className="text-muted-foreground/40" />
+                    <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-xs text-muted-foreground">
+                      <Clock size={20} className="text-muted-foreground/50" aria-hidden="true" />
                       {selectedRunning ? "任务已开始，模型返回内容后会在这里实时出现。" : "该任务尚未产生可预览的产物。"}
                     </div>
                   )}
                   {activeArtifact && (
                     <div>
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground/80">{activeArtifact.title}</span>
-                        <span>
-                          {activeArtifact.chars !== undefined ? `${activeArtifact.chars.toLocaleString()} 字` : ""}
-                          {activeArtifact.kind === "diff"
-                            ? " · 修改差异对比"
-                            : activeArtifact.state === "generating" ? " · 生成中" : activeArtifact.state === "candidate" ? " · 候选稿" : " · 已保存版本"}
+                        <span className="font-medium text-foreground">{activeArtifact.title}</span>
+                        <span className="flex flex-wrap items-center gap-x-2 tabular-nums">
+                          {activeArtifact.chars !== undefined ? <span>{activeArtifact.chars.toLocaleString()} 字</span> : null}
+                          <span>
+                            {activeArtifact.kind === "diff"
+                              ? "修改差异对比"
+                              : activeArtifact.state === "generating" ? "生成中" : activeArtifact.state === "candidate" ? "候选稿" : "已保存版本"}
+                          </span>
                         </span>
                       </div>
                       {activeArtifact.kind === "diff" ? (
@@ -1027,20 +1044,20 @@ export function LiveStudio({
                           onApplied={() => void loadPreview(selectedTask.execution.id)}
                         />
                       ) : activeArtifact.state === "generating" && !activeArtifact.content ? (
-                        <div className="rounded-xl border border-primary/20 bg-primary/[0.03] p-6 text-sm leading-relaxed text-muted-foreground">
-                          <div className="flex items-center gap-2 font-medium text-primary"><Loader2 size={15} className="animate-spin" /> {phaseText}</div>
-                          <p className="mt-2">
+                        <div className="rounded-md border border-[var(--color-border-subtle)] bg-well p-4 text-xs leading-6 text-muted-foreground">
+                          <div className="flex items-center gap-2 font-medium text-ink-accent"><Loader2 size={14} className="animate-spin" aria-hidden="true" /> {phaseText}</div>
+                          <p className="mt-1.5 tabular-nums">
                             正文正在生成，当前已生成 {(activeArtifact.chars ?? progressChars ?? 0).toLocaleString()} 字。
                             已写入磁盘的章节会作为“已保存版本”出现在上方标签中，生成过程不会丢失已完成成果。
                           </p>
                         </div>
                       ) : showRawArtifact ? (
-                        <pre className="whitespace-pre-wrap break-words rounded-xl border border-border/60 bg-card p-5 font-mono text-[13px] leading-[1.75] text-foreground/90">
+                        <pre className="whitespace-pre-wrap break-words rounded-md border border-[var(--color-border-subtle)] bg-well p-3 font-mono text-xs leading-6 text-foreground">
                           {activeArtifact.content}
                         </pre>
                       ) : (
-                        <div className="rounded-xl border border-border/60 bg-card p-5 font-serif text-[16px] leading-[1.9] text-foreground/90 prose prose-zinc dark:prose-invert max-w-none">
-                          <Streamdown plugins={streamdownPlugins} mode="static">
+                        <div className="prose prose-zinc dark:prose-invert max-w-[76ch] font-sans text-[15px] leading-[1.85] text-foreground">
+                          <Streamdown components={MARKDOWN_GRID_COMPONENTS} plugins={streamdownPlugins} mode="static">
                             {activeArtifact.content ?? ""}
                           </Streamdown>
                         </div>
@@ -1049,7 +1066,7 @@ export function LiveStudio({
                         <p className="mt-2 text-xs text-muted-foreground">内容较长，预览仅展示尾部最近内容；完整内容保存在作品中。</p>
                       )}
                       {selectedRunning && activeArtifact.state === "saved" && (
-                        <p className="mt-3 rounded-lg border border-primary/20 bg-primary/[0.04] px-3 py-2 text-xs text-muted-foreground">
+                        <p className="mt-3 rounded-md border border-[var(--color-border-subtle)] bg-rail px-3 py-1.5 text-xs text-muted-foreground">
                           这是已经落盘的“已保存版本”；后台仍在继续生成后续内容，完成后会自动更新。
                         </p>
                       )}
@@ -1065,33 +1082,35 @@ export function LiveStudio({
                       const element = previewScrollRef.current;
                       if (element) element.scrollTop = element.scrollHeight;
                     }}
-                    className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-primary/40 bg-card px-3 py-1.5 text-xs font-medium text-primary shadow-md hover:bg-primary/10"
+                    className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-[var(--color-border-default)] bg-popover px-2.5 py-1 text-xs font-medium text-foreground shadow-[var(--shadow-popover)] hover:bg-secondary"
                   >
-                    <ArrowDownToLine size={13} /> 回到最新
+                    <ArrowDownToLine size={12} aria-hidden="true" /> 回到最新
                   </button>
                 )}
-              </div>
+              </>
+            )}
+          </div>
 
-              <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/40 bg-background/80 px-4 py-2 text-[11px] text-muted-foreground sm:px-5">
-                <span>保存状态：<span className={saveStatus === "failed" ? "text-destructive" : saveStatus === "saved" ? "text-emerald-700 dark:text-emerald-400" : ""}>{saveStatusLabel[saveStatus] ?? saveStatus}</span></span>
-                {checkpoint && <span>安全检查点：{checkpoint.label}（{new Date(checkpoint.at).toLocaleTimeString()}）</span>}
-                {chapterCount > 0 && <span>已生成章节：{chapterCount}{preview?.chaptersTotal ? ` / ${preview.chaptersTotal}` : ""}</span>}
-              </div>
-            </>
+          {selectedTask && (
+            <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-t border-[var(--color-border-subtle)] px-3 py-1 text-xs text-muted-foreground">
+              <span>保存状态：<span className={saveStatus === "failed" ? "text-danger-text" : saveStatus === "saved" ? "text-[var(--color-status-success-text)]" : ""}>{saveStatusLabel[saveStatus] ?? saveStatus}</span></span>
+              {checkpoint && <span className="tabular-nums">安全检查点：{checkpoint.label}（{new Date(checkpoint.at).toLocaleTimeString()}）</span>}
+              {chapterCount > 0 && <span className="tabular-nums">已生成章节：{chapterCount}{preview?.chaptersTotal ? ` / ${preview.chaptersTotal}` : ""}</span>}
+            </div>
           )}
         </section>
 
-        {/* 右栏：任务详情与操作 */}
+        {/* Right: task details & actions */}
         <aside
-          className={`min-h-0 flex-1 overflow-y-auto p-4 lg:flex-none ${
+          className={`min-h-0 flex-1 overflow-y-auto p-3 lg:flex-none ${
             narrowTab === "details" ? "block" : "hidden lg:block"
           }`}
         >
-          {selectedTask && (
-            <div className="space-y-4">
+          {selectedTask ? (
+            <div className="space-y-3">
               <div>
-                <h2 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">任务详情</h2>
-                <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
+                <h2 className="mb-1.5 text-xs font-semibold text-foreground">任务详情</h2>
+                <dl className="grid grid-cols-[72px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-xs">
                   <dt className="text-muted-foreground">当前模型</dt>
                   <dd className="truncate text-foreground" title={selectedTask.execution.model}>{selectedTask.execution.model ?? "未记录"}</dd>
                   <dt className="text-muted-foreground">Agent 内核</dt>
@@ -1107,13 +1126,13 @@ export function LiveStudio({
                     </>
                   )}
                   <dt className="text-muted-foreground">最近活动</dt>
-                  <dd className="text-foreground">{lastActivityAt ? `${relativeTime(lastActivityAt)}（${new Date(lastActivityAt).toLocaleTimeString()}）` : "—"}</dd>
+                  <dd className="tabular-nums text-foreground">{lastActivityAt ? `${relativeTime(lastActivityAt)}（${new Date(lastActivityAt).toLocaleTimeString()}）` : "—"}</dd>
                   <dt className="text-muted-foreground">生成字数</dt>
                   <dd className="tabular-nums text-foreground">{progressChars !== undefined ? `${progressChars.toLocaleString()} 字` : "—"}</dd>
                   <dt className="text-muted-foreground">执行阶段</dt>
-                  <dd className="text-foreground">{phaseText}</dd>
+                  <dd className="break-words text-foreground">{phaseText}</dd>
                   <dt className="text-muted-foreground">Token 用量</dt>
-                  <dd className="text-foreground">
+                  <dd className="text-foreground tabular-nums">
                     {selectedTask.execution.usage?.totalTokens !== undefined
                       ? `${selectedTask.execution.usage.totalTokens.toLocaleString()}（${selectedTask.execution.usage.source === "actual" || selectedTask.execution.usage.source === "kernel" ? "内核实际" : "估算"}）`
                       : "内核未提供"}
@@ -1121,28 +1140,28 @@ export function LiveStudio({
                   <dt className="text-muted-foreground">保存状态</dt>
                   <dd className="text-foreground">{saveStatusLabel[saveStatus] ?? saveStatus}</dd>
                   <dt className="text-muted-foreground">任务编号</dt>
-                  <dd className="truncate font-mono text-[11px] text-muted-foreground" title={selectedTask.execution.id}>{selectedTask.execution.id}</dd>
+                  <dd className="truncate font-mono text-xs text-muted-foreground" title={selectedTask.execution.id}>{selectedTask.execution.id}</dd>
                 </dl>
               </div>
 
               {(selectedTask.execution.error || preview?.error) && (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-xs leading-relaxed text-destructive">
-                  <div className="mb-1 flex items-center gap-1.5 font-semibold"><AlertCircle size={13} /> 失败原因</div>
-                  {selectedTask.execution.error ?? preview?.error}
+                <div role="alert" className="yz-notice yz-notice-danger">
+                  <div className="mb-1 flex items-center gap-1.5 font-semibold"><AlertCircle size={13} aria-hidden="true" /> 失败原因</div>
+                  <div className="break-anywhere">{selectedTask.execution.error ?? preview?.error}</div>
                 </div>
               )}
-              {actionError && <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs text-destructive">操作失败：{actionError}</div>}
+              {actionError && <div role="alert" className="yz-notice yz-notice-danger">操作失败：{actionError}</div>}
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 {selectedRunning ? (
                   <button
                     type="button"
                     data-testid="task-stop"
                     disabled={isBusy}
                     onClick={() => void runAction("stop")}
-                    className="col-span-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs font-semibold text-destructive hover:bg-destructive/15 disabled:opacity-50 transition-colors"
+                    className="yz-btn yz-btn-outline col-span-2 border-[var(--color-status-danger-text)] text-danger-text hover:bg-[var(--color-status-danger-surface)]"
                   >
-                    {busyAction === "stop" ? <Loader2 size={13} className="animate-spin" /> : <Square size={12} />} 停止任务
+                    {busyAction === "stop" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Square size={12} aria-hidden="true" />} 停止任务
                   </button>
                 ) : (
                   <>
@@ -1151,9 +1170,9 @@ export function LiveStudio({
                       data-testid="task-retry"
                       disabled={isBusy}
                       onClick={() => void runAction("retry")}
-                      className={`${checkpoint ? "" : "col-span-2"} inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-3 py-2 text-xs font-medium hover:bg-secondary/60 disabled:opacity-50 transition-colors`}
+                      className={`yz-btn yz-btn-secondary h-7 text-xs ${checkpoint ? "" : "col-span-2"}`}
                     >
-                      {busyAction === "retry" ? <Loader2 size={13} className="animate-spin" /> : <RotateCcw size={13} />} 重试
+                      {busyAction === "retry" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <RotateCcw size={12} aria-hidden="true" />} 重试
                     </button>
                     {checkpoint && (
                       <button
@@ -1161,9 +1180,9 @@ export function LiveStudio({
                         data-testid="task-restore"
                         disabled={isBusy}
                         onClick={() => void runAction("resume")}
-                        className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary/40 bg-primary/10 px-3 py-2 text-xs font-medium text-primary hover:bg-primary/15 disabled:opacity-50 transition-colors"
+                        className="yz-btn yz-btn-secondary h-7 text-xs"
                       >
-                        {busyAction === "resume" ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />} 从检查点恢复
+                        {busyAction === "resume" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Play size={12} aria-hidden="true" />} 从检查点恢复
                       </button>
                     )}
                   </>
@@ -1172,47 +1191,48 @@ export function LiveStudio({
                   type="button"
                   disabled
                   title="当前内核不支持暂停/继续"
-                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground/60 cursor-not-allowed"
+                  className="yz-btn h-7 border border-[var(--color-border-subtle)] bg-well text-xs text-muted-foreground"
                 >
-                  <Pause size={13} /> 暂停
+                  <Pause size={12} aria-hidden="true" /> 暂停
                 </button>
                 {selectedBookId && (
                   <button
                     type="button"
                     data-testid="task-open-book"
                     onClick={() => nav.toBook(selectedBookId)}
-                    className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-3 py-2 text-xs font-medium hover:bg-secondary/60 transition-colors"
+                    className="yz-btn yz-btn-secondary h-7 text-xs"
                   >
-                    <FileText size={13} /> 查看作品
+                    <FileText size={12} aria-hidden="true" /> 查看作品
                   </button>
                 )}
                 <button
                   type="button"
                   data-testid="task-back-chat"
                   onClick={handleBackToChat}
-                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-3 py-2 text-xs font-medium hover:bg-secondary/60 transition-colors"
+                  className="yz-btn yz-btn-secondary h-7 text-xs"
                 >
-                  ← 返回对话
+                  返回对话
                 </button>
                 <button
                   type="button"
                   data-testid="task-view-logs"
                   onClick={() => openLogsForTask(selectedTask.execution.id)}
-                  className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-3 py-2 text-xs font-medium hover:bg-secondary/60 transition-colors"
+                  className="yz-btn yz-btn-secondary col-span-2 h-7 text-xs"
                 >
                   查看对应日志
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowRaw((value) => !value)}
-                  className="col-span-2 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-border/60 bg-card px-3 py-2 text-xs font-medium hover:bg-secondary/60 transition-colors"
+                  aria-expanded={showRaw}
+                  className="yz-btn yz-btn-outline col-span-2 h-7 text-xs"
                 >
                   {showRaw ? "收起原始详情" : "查看原始详情"}
                 </button>
               </div>
 
               {showRaw && (
-                <pre className="max-h-60 overflow-auto rounded-lg border border-border/60 bg-muted/40 p-2.5 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                <pre className="max-h-60 overflow-auto rounded-md border border-[var(--color-border-subtle)] bg-well p-2.5 font-mono text-xs leading-5 text-muted-foreground">
                   {redactAndTruncateRaw({
                     taskId: selectedTask.execution.id,
                     sessionId: selectedTask.sessionId,
@@ -1228,7 +1248,7 @@ export function LiveStudio({
 
               {completedArtifacts.length > 0 && (
                 <div>
-                  <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">已完成产物 ({completedArtifacts.length})</h3>
+                  <h3 className="mb-1.5 text-xs font-semibold text-foreground">已完成产物 ({completedArtifacts.length})</h3>
                   <ul className="space-y-1">
                     {completedArtifacts.map((artifact) => {
                       const aid = getTaskArtifactId(artifact);
@@ -1241,9 +1261,9 @@ export function LiveStudio({
                               setSelectedArtifactId(aid);
                               setNarrowTab("preview");
                             }}
-                            className="flex w-full items-center justify-between gap-2 rounded-md bg-muted/40 px-2.5 py-1.5 text-left text-[11px] hover:bg-secondary/60"
+                            className="flex w-full min-w-0 items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-xs transition-colors hover:bg-secondary"
                           >
-                            <span className="truncate text-foreground/90">{artifact.title}</span>
+                            <span className="truncate text-foreground">{artifact.title}</span>
                             {artifact.chars !== undefined && (
                               <span className="shrink-0 tabular-nums text-muted-foreground">{artifact.chars.toLocaleString()} 字</span>
                             )}
@@ -1256,13 +1276,13 @@ export function LiveStudio({
               )}
 
               <div>
-                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">最近活动</h3>
+                <h3 className="mb-1.5 text-xs font-semibold text-foreground">最近活动</h3>
                 {logs.length === 0 ? (
-                  <p className="text-xs text-muted-foreground/70">暂无活动记录。</p>
+                  <p className="text-xs text-muted-foreground">暂无活动记录。</p>
                 ) : (
-                  <ul className="space-y-1.5">
+                  <ul className="space-y-1">
                     {logs.slice(-12).reverse().map((line, index) => (
-                      <li key={`${index}-${line.slice(0, 24)}`} className="rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground break-words">
+                      <li key={`${index}-${line.slice(0, 24)}`} className="rounded bg-well px-2 py-1.5 text-xs leading-5 break-words text-muted-foreground">
                         {line}
                       </li>
                     ))}
@@ -1270,10 +1290,10 @@ export function LiveStudio({
                 )}
               </div>
             </div>
-          )}
-          {!selectedTask && (
-            <div className="text-xs leading-relaxed text-muted-foreground">
-              选择左侧任务查看模型、Token 用量、最近活动和保存状态。
+          ) : (
+            <div>
+              <h2 className="mb-1 text-xs font-semibold text-foreground">任务详情</h2>
+              <p className="text-xs text-muted-foreground">选择任务后显示模型、Token 用量与保存状态。</p>
             </div>
           )}
         </aside>

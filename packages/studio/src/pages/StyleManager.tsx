@@ -82,14 +82,14 @@ export function StyleManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("nav.style")}</span>
       </div>
 
-      <h1 className="font-serif text-3xl flex items-center gap-3">
-        <Wand2 size={28} className="text-primary" />
+      <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+        <Wand2 size={18} className="text-ink-accent" />
         {t("style.title")}
       </h1>
 
@@ -97,23 +97,23 @@ export function StyleManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
         {/* Input */}
         <div className="space-y-4">
           <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-2">{t("style.sourceName")}</label>
+            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{t("style.sourceName")}</label>
             <input
               type="text"
               value={sourceName}
               onChange={(e) => setSourceName(e.target.value)}
               placeholder={t("style.sourceExample")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm focus:outline-none focus:border-primary"
+              className="yz-input"
             />
           </div>
           <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-2">{t("style.textSample")}</label>
+            <label className="mb-1.5 block text-xs font-medium text-muted-foreground">{t("style.textSample")}</label>
             <textarea
               value={text}
               onChange={(e) => setText(e.target.value)}
               rows={12}
               placeholder={t("style.pasteHint")}
-              className="w-full px-3 py-2 rounded-lg bg-secondary/30 border border-border text-sm focus:outline-none focus:border-primary resize-none font-mono"
+              className="yz-textarea resize-y font-mono"
             />
           </div>
           <div className="flex gap-3">
@@ -136,19 +136,19 @@ export function StyleManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
               <div className="grid grid-cols-2 gap-3 text-sm">
                 <div className="bg-secondary/30 rounded-lg p-3">
                   <div className="text-muted-foreground text-xs">{t("style.avgSentence")}</div>
-                  <div className="text-xl font-bold">{profile.avgSentenceLength.toFixed(1)}</div>
+                  <div className="text-[20px] font-semibold tabular-nums text-foreground">{profile.avgSentenceLength.toFixed(1)}</div>
                 </div>
                 <div className="bg-secondary/30 rounded-lg p-3">
                   <div className="text-muted-foreground text-xs">{t("style.vocabDiversity")}</div>
-                  <div className="text-xl font-bold">{(profile.vocabularyDiversity * 100).toFixed(0)}%</div>
+                  <div className="text-[20px] font-semibold tabular-nums text-foreground">{(profile.vocabularyDiversity * 100).toFixed(0)}%</div>
                 </div>
                 <div className="bg-secondary/30 rounded-lg p-3">
                   <div className="text-muted-foreground text-xs">{t("style.avgParagraph")}</div>
-                  <div className="text-xl font-bold">{profile.avgParagraphLength.toFixed(0)}</div>
+                  <div className="text-[20px] font-semibold tabular-nums text-foreground">{profile.avgParagraphLength.toFixed(0)}</div>
                 </div>
                 <div className="bg-secondary/30 rounded-lg p-3">
                   <div className="text-muted-foreground text-xs">{t("style.sentenceStdDev")}</div>
-                  <div className="text-xl font-bold">{profile.sentenceLengthStdDev.toFixed(1)}</div>
+                  <div className="text-[20px] font-semibold tabular-nums text-foreground">{profile.sentenceLengthStdDev.toFixed(1)}</div>
                 </div>
               </div>
               {profile.topPatterns.length > 0 && (
@@ -209,12 +209,12 @@ export function StyleManager({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFu
 
       {statusNotice && (
         <div
-          className={`px-4 py-3 rounded-lg text-sm ${
+          className={`yz-notice ${
             statusNotice.tone === "error"
-              ? "bg-destructive/10 text-destructive"
+              ? "yz-notice-danger"
               : statusNotice.tone === "info"
-                ? "bg-secondary text-muted-foreground"
-                : "bg-emerald-500/10 text-emerald-600"
+                ? "yz-notice-info"
+                : "yz-notice-success"
           }`}
         >
           {statusNotice.message}

@@ -54,41 +54,43 @@ const DEFAULT_RESEARCH_SEARCH: ResearchSearchDraft = {
   apiKeyEnv: "TAVILY_API_KEY",
 };
 
-// Smooth open/close via grid-template-rows (same trick as the sidebar).
+// Collapsible region driven by CSS grid rows; motion disabled under reduced-motion / keyboard nav.
 function Collapse({ open, children }: { open: boolean; children: React.ReactNode }) {
   return (
-    <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${open ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
-      <div className="overflow-hidden">{children}</div>
+    <div data-open={open} className={`yz-collapse ${open ? "" : "pointer-events-none"}`} aria-hidden={!open}>
+      <div className="yz-collapse-inner">{children}</div>
     </div>
   );
 }
 
 function SettingsCard({
+  id,
   title,
   description,
   icon,
   children,
 }: {
+  id?: string;
   title: string;
   description: string;
   icon: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
-    <section className="rounded-2xl border border-border/50 bg-card/70 p-5 shadow-sm space-y-4">
-      <div className="flex items-start gap-3">
-        <div className="mt-0.5 rounded-xl bg-primary/10 p-2 text-primary">{icon}</div>
-        <div>
-          <h2 className="text-base font-bold">{title}</h2>
-          <p className="mt-1 text-sm text-muted-foreground leading-relaxed">{description}</p>
+    <section id={id} className="scroll-mt-16 space-y-3 border-t border-[var(--color-border-default)] pt-4">
+      <div className="flex items-start gap-2.5">
+        <span className="mt-0.5 shrink-0 text-ink-accent" aria-hidden="true">{icon}</span>
+        <div className="min-w-0 space-y-0.5">
+          <h2 className="text-[15px] font-semibold leading-6 text-foreground">{title}</h2>
+          <p className="text-xs leading-5 text-muted-foreground">{description}</p>
         </div>
       </div>
-      {children}
+      <div className="space-y-3 pl-0 sm:pl-6">{children}</div>
     </section>
   );
 }
 
-const fieldClass = "w-full rounded-lg border border-border bg-secondary/30 px-3 py-2 text-sm outline-none focus:border-primary/50";
+const fieldClass = "yz-input";
 
 export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunction }) {
   const c = useColors(theme);
@@ -195,30 +197,57 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
     setNotifyChannels((prev) => prev.map((ch, i) => (i === index ? { ...ch, ...patch } : ch)));
   };
 
-  return (
-    <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
-        <span>{t("settings.title")}</span>
-      </div>
+  const tocItems: ReadonlyArray<{ id: string; label: string }> = [
+    { id: "settings-sec-chat", label: t("settings.chatUi") },
+    { id: "settings-sec-skills", label: "Agent Skills" },
+    { id: "settings-sec-prompts", label: isZh ? "提示词" : "Prompt packs" },
+    { id: "settings-sec-models", label: t("settings.modelOverrides") },
+    { id: "settings-sec-search", label: isZh ? "联网研究" : "Research search" },
+    { id: "settings-sec-notify", label: t("settings.notify") },
+    { id: "settings-sec-detection", label: t("settings.detection") },
+  ];
+  const scrollToSection = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({ block: "start", behavior: "auto" });
+  };
 
-      <div className="space-y-2">
-        <h1 className="font-serif text-3xl flex items-center gap-3">
-          <Settings2 size={28} className="text-primary" />
-          {t("settings.title")}
-        </h1>
-        <p className="text-sm text-muted-foreground">{t("settings.subtitle")}</p>
+  return (
+    <div className="mx-auto w-full max-w-5xl space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <button type="button" onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
+            <span className="text-muted-foreground">/</span>
+            <span className="text-foreground">{t("settings.title")}</span>
+          </div>
+          <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+            <Settings2 size={18} className="text-ink-accent" aria-hidden="true" />
+            {t("settings.title")}
+          </h1>
+          <p className="text-xs text-muted-foreground">{t("settings.subtitle")}</p>
+        </div>
+        <nav aria-label={isZh ? "设置分区导航" : "Settings sections"} className="flex flex-wrap items-center gap-1">
+          {tocItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => scrollToSection(item.id)}
+              className="rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
       </div>
 
       {notice && (
         <div
-          className={`rounded-xl px-4 py-3 text-sm ${
+          role={notice.tone === "error" ? "alert" : "status"}
+          className={`yz-notice ${
             notice.tone === "error"
-              ? "bg-destructive/10 text-destructive"
+              ? "yz-notice-danger"
               : notice.tone === "info"
-                ? "bg-secondary text-muted-foreground"
-                : "bg-emerald-500/10 text-emerald-600"
+                ? "yz-notice-info"
+                : "yz-notice-success"
           }`}
         >
           {notice.message}
@@ -226,8 +255,8 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
       )}
 
       {/* Chat UI preferences — applied immediately, persisted in this browser's localStorage */}
-      <SettingsCard title={t("settings.chatUi")} description={t("settings.chatUiHint")} icon={<MessageSquare size={18} />}>
-        <label className="flex items-center gap-2 text-sm">
+      <SettingsCard id="settings-sec-chat" title={t("settings.chatUi")} description={t("settings.chatUiHint")} icon={<MessageSquare size={18} />}>
+        <label className="flex items-center gap-2 text-[13px] text-foreground">
           <input
             type="checkbox"
             checked={toolDetailsDefaultOpen}
@@ -239,13 +268,14 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
       </SettingsCard>
 
       <SettingsCard
+        id="settings-sec-skills"
         title={isZh ? "Agent Skills" : "Agent Skills"}
         description={isZh ? "导入标准 SKILL.md 专业能力包。Chat 可以按意图自主使用，也可以在输入框用 + 号强制启用。" : "Import standard SKILL.md expertise packages. Chat can choose a skill from intent, or you can force one from the + menu."}
         icon={<Bot size={18} />}
       >
         <div className="space-y-3">
           {skillsData?.diagnostics?.length ? (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+            <div className="yz-notice yz-notice-warning space-y-1">
               <div className="font-semibold">{isZh ? "部分外部 Skill 未加载" : "Some external skills were not loaded"}</div>
               {skillsData.diagnostics.slice(0, 8).map((item, index) => (
                 <div key={`${item.path ?? "skill"}-${index}`} className="mt-1 break-all">
@@ -254,7 +284,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
               ))}
             </div>
           ) : null}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-secondary/20 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3">
             <div>
               <div className="text-sm font-semibold">{isZh ? "导入外部 Skill" : "Import external skill"}</div>
               <p className="mt-1 text-xs text-muted-foreground">
@@ -267,7 +297,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
               type="button"
               onClick={() => skillFolderInputRef.current?.click()}
               disabled={saving === "skill-import"}
-              className="flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-semibold text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary disabled:opacity-40"
+              className="yz-btn yz-btn-outline shrink-0"
             >
               <FolderUp size={16} />
               {saving === "skill-import"
@@ -287,16 +317,16 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
             />
           </div>
           {skills.length === 0 ? (
-            <p className="text-xs text-muted-foreground italic">{isZh ? "还没有 Skill。" : "No skills yet."}</p>
+            <p className="text-xs text-muted-foreground">{isZh ? "还没有 Skill。" : "No skills yet."}</p>
           ) : (
             <div className="grid gap-2 md:grid-cols-2">
               {skills.map((skill) => (
-                <div key={skill.id} className="rounded-xl border border-border/60 bg-secondary/20 p-3">
+                <div key={skill.id} className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3">
                   <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <div className="truncate text-sm font-semibold">{skill.name}</div>
-                        <span className="rounded-full bg-background px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                        <span className="rounded-[3px] border border-[var(--color-border-subtle)] px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                           {skill.source ?? "skill"}
                         </span>
                       </div>
@@ -310,7 +340,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                           await fetchJson(`/skills/${encodeURIComponent(skill.id)}`, { method: "DELETE" });
                           await refetchSkills();
                         }, isZh ? "Skill 已删除" : "Skill deleted")}
-                        className="shrink-0 rounded-lg p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+                        className="yz-btn yz-btn-ghost h-7 w-7 shrink-0 px-0 text-muted-foreground hover:text-danger-text"
                         aria-label={isZh ? `删除 ${skill.name}` : `Delete ${skill.name}`}
                       >
                         <Trash2 size={14} />
@@ -325,14 +355,15 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
       </SettingsCard>
 
       <SettingsCard
+        id="settings-sec-prompts"
         title={isZh ? "提示词" : "Prompt packs"}
         description={isZh ? "集中查看和调整内置提示词。修改会保存为项目级覆盖文件，不会改动内置默认值。" : "Review and tune built-in prompt packs. Edits are saved as project overrides without changing the defaults."}
         icon={<FileText size={18} />}
       >
         <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
-          <div className="rounded-xl border border-border/60 bg-secondary/20 p-3">
+          <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3">
             {promptGroups.length === 0 ? (
-              <p className="text-xs text-muted-foreground italic">
+              <p className="text-xs text-muted-foreground">
                 {isZh ? "没有可编辑提示词。" : "No prompt packs available."}
               </p>
             ) : (
@@ -354,16 +385,16 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                             setSelectedPromptId(prompt.id);
                             setPromptDraft(prompt.content ?? "");
                           }}
-                          className={`w-full rounded-lg border px-3 py-2 text-left transition-colors ${
+                          className={`w-full rounded-[4px] border px-2.5 py-1.5 text-left transition-colors ${
                             selectedPromptId === prompt.id
-                              ? "border-primary/50 bg-primary/10 text-primary"
-                              : "border-border/50 bg-background/40 text-foreground hover:border-primary/30 hover:bg-primary/5"
+                              ? "border-[var(--color-border-strong)] bg-selected text-accent-foreground"
+                              : "border-transparent text-foreground hover:bg-secondary"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="truncate text-sm font-semibold">{prompt.title}</span>
                             {prompt.overridden ? (
-                              <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-bold text-primary">
+                              <span className="shrink-0 rounded-[3px] bg-[var(--color-status-info-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-status-info-text)]">
                                 {isZh ? "已改" : "custom"}
                               </span>
                             ) : null}
@@ -378,7 +409,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
             )}
           </div>
 
-          <div className="rounded-xl border border-border/60 bg-secondary/20 p-3">
+          <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3">
             {selectedPrompt ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -398,7 +429,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                         await refetchPromptPacks();
                       }, isZh ? "提示词已恢复默认" : "Prompt reset to default")}
                       disabled={saving === `reset-prompt:${selectedPrompt.id}` || !selectedPrompt.overridden}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold ${c.btnSecondary} disabled:opacity-40`}
+                      className="yz-btn yz-btn-outline"
                     >
                       <RotateCcw size={14} />
                       {isZh ? "恢复默认" : "Reset"}
@@ -410,7 +441,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                         await refetchPromptPacks();
                       }, isZh ? "提示词已保存" : "Prompt saved")}
                       disabled={saving === `prompt:${selectedPrompt.id}` || !promptDirty}
-                      className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+                      className="yz-btn yz-btn-primary"
                     >
                       {saving === `prompt:${selectedPrompt.id}` ? t("config.saving") : t("config.save")}
                     </button>
@@ -422,10 +453,10 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                   onChange={(e) => setPromptDraft(e.target.value)}
                   rows={12}
                   spellCheck={false}
-                  className={`${fieldClass} min-h-[260px] resize-y font-mono leading-6`}
+                  className="yz-textarea min-h-[260px] resize-y font-mono leading-6"
                 />
 
-                <details className="rounded-xl border border-border/50 bg-background/50 p-3">
+                <details className="rounded-md border border-[var(--color-border-subtle)] bg-rail/40 p-2.5">
                   <summary className="cursor-pointer text-sm font-semibold text-muted-foreground">
                     {isZh ? "查看内置默认" : "View built-in default"}
                   </summary>
@@ -444,8 +475,8 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
       </SettingsCard>
 
       {/* Model routing — per-agent model overrides */}
-      <SettingsCard title={t("settings.modelOverrides")} description={t("settings.modelOverridesHint")} icon={<Bot size={18} />}>
-        <div className="rounded-xl border border-border/60 bg-secondary/20 p-3 space-y-2">
+      <SettingsCard id="settings-sec-models" title={t("settings.modelOverrides")} description={t("settings.modelOverridesHint")} icon={<Bot size={18} />}>
+        <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3 space-y-2">
           <div>
             <div className="text-sm font-semibold">{t("settings.globalDefaultModel")}</div>
             <p className="mt-1 text-xs text-muted-foreground">{t("settings.globalDefaultModelHint")}</p>
@@ -472,7 +503,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                 await refetchDefaultModel();
               }, t("settings.saved"))}
               disabled={saving === "default-model" || !defaultModel.trim()}
-              className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+              className="yz-btn yz-btn-primary"
             >
               {saving === "default-model" ? t("config.saving") : t("config.save")}
             </button>
@@ -480,7 +511,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
         </div>
         <div className="space-y-2">
           {overrideRows.length === 0 && (
-            <p className="text-xs text-muted-foreground italic">{t("settings.noOverrides")}</p>
+            <p className="text-xs text-muted-foreground">{t("settings.noOverrides")}</p>
           )}
           {overrideRows.map((row, i) => (
             <div key={i} className="flex items-center gap-2">
@@ -499,7 +530,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
               />
               <button
                 onClick={() => setOverrideRows((prev) => prev.filter((_, j) => j !== i))}
-                className="shrink-0 rounded-lg p-2 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+                className="yz-btn yz-btn-ghost h-8 w-8 shrink-0 px-0 text-muted-foreground hover:text-danger-text"
                 aria-label="remove"
               >
                 <Trash2 size={15} />
@@ -510,7 +541,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
         <div className="flex flex-wrap gap-2">
           <button
             onClick={() => setOverrideRows((prev) => [...prev, { agent: "", model: "" }])}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${c.btnSecondary}`}
+            className="yz-btn yz-btn-outline"
           >
             <Plus size={14} /> {t("settings.addOverride")}
           </button>
@@ -527,22 +558,23 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
               await refetchOverrides();
             }, t("settings.saved"))}
             disabled={saving === "overrides"}
-            className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+            className="yz-btn yz-btn-primary"
           >
             {saving === "overrides" ? t("config.saving") : t("config.save")}
           </button>
-          <button onClick={nav.toServices} className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnSecondary}`}>
+          <button onClick={nav.toServices} className="yz-btn yz-btn-outline">
             {t("settings.openModelConfig")}
           </button>
         </div>
       </SettingsCard>
 
       <SettingsCard
+        id="settings-sec-search"
         title={isZh ? "联网研究搜索服务" : "Research Search Provider"}
         description={isZh ? "给 research_web 配置外部搜索 API。未配置时仍可用服务器环境变量 TAVILY_API_KEY 作为兜底。" : "Configure the external search API used by research_web. If unset, the server may still use TAVILY_API_KEY as a fallback."}
         icon={<Search size={18} />}
       >
-        <label className="flex items-center gap-2 text-sm">
+        <label className="flex items-center gap-2 text-[13px] text-foreground">
           <input
             type="checkbox"
             checked={researchSearch.enabled}
@@ -606,32 +638,32 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
             await refetchResearchSearch();
           }, t("settings.saved"))}
           disabled={saving === "research-search"}
-          className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+          className="yz-btn yz-btn-primary"
         >
           {saving === "research-search" ? t("config.saving") : t("config.save")}
         </button>
       </SettingsCard>
 
       {/* Notification channels */}
-      <SettingsCard title={t("settings.notify")} description={t("settings.notifyHint")} icon={<Bell size={18} />}>
+      <SettingsCard id="settings-sec-notify" title={t("settings.notify")} description={t("settings.notifyHint")} icon={<Bell size={18} />}>
         <div className="space-y-3">
           {notifyChannels.length === 0 && (
-            <p className="text-xs text-muted-foreground italic">{t("settings.noChannels")}</p>
+            <p className="text-xs text-muted-foreground">{t("settings.noChannels")}</p>
           )}
           {notifyChannels.map((ch, i) => (
-            <div key={i} className="rounded-xl border border-border/60 bg-secondary/20 p-3 space-y-2">
+            <div key={i} className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 p-3 space-y-2">
               <div className="flex items-center gap-2">
                 <select
                   value={ch.type}
                   onChange={(e) => updateChannel(i, { type: e.target.value as NotifyType })}
-                  className="rounded-lg border border-border bg-background px-3 py-1.5 text-sm outline-none"
+                  className="yz-input w-auto min-w-[140px]"
                 >
                   {NOTIFY_TYPES.map((nt) => <option key={nt.value} value={nt.value}>{nt.label}</option>)}
                 </select>
                 <div className="flex-1" />
                 <button
                   onClick={() => setNotifyChannels((prev) => prev.filter((_, j) => j !== i))}
-                  className="rounded-lg p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors"
+                  className="yz-btn yz-btn-ghost h-7 w-7 shrink-0 px-0 text-muted-foreground hover:text-danger-text"
                   aria-label="remove"
                 >
                   <Trash2 size={15} />
@@ -658,7 +690,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
         <div className="flex gap-2">
           <button
             onClick={() => setNotifyChannels((prev) => [...prev, { type: "feishu" }])}
-            className={`flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium ${c.btnSecondary}`}
+            className="yz-btn yz-btn-outline"
           >
             <Plus size={14} /> {t("settings.addChannel")}
           </button>
@@ -668,7 +700,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
               await refetchNotify();
             }, t("settings.saved"))}
             disabled={saving === "notify"}
-            className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+            className="yz-btn yz-btn-primary"
           >
             {saving === "notify" ? t("config.saving") : t("config.save")}
           </button>
@@ -676,8 +708,8 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
       </SettingsCard>
 
       {/* AIGC detection */}
-      <SettingsCard title={t("settings.detection")} description={t("settings.detectionHint")} icon={<Radar size={18} />}>
-        <label className="flex items-center gap-2 text-sm">
+      <SettingsCard id="settings-sec-detection" title={t("settings.detection")} description={t("settings.detectionHint")} icon={<Radar size={18} />}>
+        <label className="flex items-center gap-2 text-[13px] text-foreground">
           <input type="checkbox" checked={det.enabled} onChange={(e) => setDet((d) => ({ ...d, enabled: e.target.checked }))} />
           {t("settings.detectionEnable")}
         </label>
@@ -711,7 +743,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                 <input type="number" min={1} max={10} step={1} value={det.maxRetries} onChange={(e) => setDet((d) => ({ ...d, maxRetries: Number(e.target.value) }))} className={fieldClass} />
               </label>
             </div>
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-center gap-2 text-[13px] text-foreground">
               <input type="checkbox" checked={det.autoRewrite} onChange={(e) => setDet((d) => ({ ...d, autoRewrite: e.target.checked }))} />
               {t("settings.detectionAutoRewrite")}
             </label>
@@ -728,7 +760,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
             await refetchDetection();
           }, t("settings.saved"))}
           disabled={saving === "detection"}
-          className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
+          className="yz-btn yz-btn-primary"
         >
           {saving === "detection" ? t("config.saving") : t("config.save")}
         </button>

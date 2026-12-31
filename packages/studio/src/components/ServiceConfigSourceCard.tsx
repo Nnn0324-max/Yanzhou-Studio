@@ -80,7 +80,7 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
 
   if (!data && !error) {
     return (
-      <div className="rounded-xl border border-border/40 bg-card/70 p-4 text-sm text-muted-foreground/70">
+      <div className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2 text-xs text-muted-foreground" role="status">
         {tr("正在读取配置来源…", "Loading config source…")}
       </div>
     );
@@ -88,7 +88,7 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
 
   if (!data) {
     return (
-      <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.04] p-4 text-sm text-amber-600">
+      <div role="alert" className="yz-notice yz-notice-warning">
         {error ?? tr("读取配置来源失败", "Failed to load config source")}
       </div>
     );
@@ -105,21 +105,21 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
   const envDetected = envConfig.project.detected || envConfig.global.detected;
 
   return (
-    <div className="rounded-xl border border-border/40 bg-card/70 p-4 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <div className="text-sm font-medium">{tr("LLM 配置来源", "LLM config source")}</div>
-          <div className="text-xs text-muted-foreground/70 mt-1">
+    <section aria-label={tr("LLM 配置来源", "LLM config source")} className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3.5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          <span className="text-[13px] font-medium text-foreground">{tr("LLM 配置来源", "LLM config source")}</span>
+          <span className="text-muted-foreground">
             {tr("砚舟运行时：", "Yanzhou runtime:")}
             <span className="text-foreground"> {tr("使用服务页配置和砚舟密钥", "uses service page config and Yanzhou keys")}</span>
-          </div>
+          </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void switchSource("studio")}
             disabled={saving !== null || importing || configSource === "studio"}
-            className="rounded-lg border border-border/50 px-3 py-1.5 text-xs hover:bg-secondary/50 disabled:opacity-50"
+            className="yz-btn yz-btn-outline h-7 text-xs"
           >
             {saving === "studio" ? tr("切换中…", "Switching…") : tr("使用砚舟配置", "Use Yanzhou config")}
           </button>
@@ -128,7 +128,7 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
               type="button"
               onClick={() => void importEnvConfig()}
               disabled={saving !== null || importing}
-              className="rounded-lg border border-border/50 bg-secondary/40 px-3 py-1.5 text-xs hover:bg-secondary/70 disabled:opacity-50"
+              className="yz-btn yz-btn-secondary h-7 text-xs"
             >
               {importing ? tr("导入中…", "Importing…") : tr("导入检测到的配置", "Import detected config")}
             </button>
@@ -137,7 +137,7 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
       </div>
 
       {storedConfigSource === "env" ? (
-        <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] p-3 text-xs text-muted-foreground/80">
+        <div className="yz-notice yz-notice-warning mt-2">
           {tr(
             "检测到旧配置标记为 `.env` 优先。砚舟运行时不会使用它；CLI、daemon 和部署环境仍可按 env 覆盖层使用。",
             "A legacy setting marks `.env` as preferred. The Yanzhou runtime ignores it; CLI, daemon, and deployment environments may still use the env override layer.",
@@ -146,34 +146,29 @@ export function ServiceConfigSourceCard({ onChange }: { onChange?: () => void })
       ) : null}
 
       {envDetected ? (
-        <div className="rounded-lg border border-amber-500/25 bg-amber-500/[0.04] p-3 text-xs text-muted-foreground/80 space-y-1.5">
+        <div className="mt-2 space-y-1 rounded-md bg-well px-3 py-2 text-xs leading-5 text-muted-foreground">
           <div className="text-foreground">
             {tr("检测到 LLM 环境变量覆盖：", "Detected LLM environment variable override:")}
             <span className="font-medium"> {envLabel ?? tr("已检测到但未定位来源", "detected but source not located")}</span>
           </div>
-          {activeEnvSummary.baseUrl ? <div>Base URL: <span className="font-mono text-foreground">{activeEnvSummary.baseUrl}</span></div> : null}
-          {activeEnvSummary.model ? <div>Model: <span className="font-mono text-foreground">{activeEnvSummary.model}</span></div> : null}
-          {activeEnvSummary.provider ? <div>Provider: <span className="font-mono text-foreground">{activeEnvSummary.provider}</span></div> : null}
-          <div>API Key: <span className="text-foreground">{activeEnvSummary.hasApiKey ? tr("已设置", "set") : tr("未设置", "not set")}</span></div>
-          <div className="text-muted-foreground/70 pt-1">
+          <div className="flex flex-wrap gap-x-5 gap-y-0.5 font-mono">
+            {activeEnvSummary.baseUrl ? <span className="break-all">Base URL: {activeEnvSummary.baseUrl}</span> : null}
+            {activeEnvSummary.model ? <span className="break-all">Model: {activeEnvSummary.model}</span> : null}
+            {activeEnvSummary.provider ? <span>Provider: {activeEnvSummary.provider}</span> : null}
+            <span>API Key: {activeEnvSummary.hasApiKey ? tr("已设置", "set") : tr("未设置", "not set")}</span>
+          </div>
+          <div>
             {tr(
               "当前虽然检测到 .env，但砚舟和 Agent 请求不会直接使用这套覆盖；点击“导入检测到的配置”后，会把它保存为砚舟服务配置。",
               "A .env override was detected, but Yanzhou and agent requests do not use it directly. Click “Import detected config” to save it as Yanzhou service config.",
             )}
           </div>
         </div>
-      ) : (
-        <div className="rounded-lg border border-border/30 bg-secondary/20 p-3 text-xs text-muted-foreground/75">
-          {tr(
-            "未检测到目录或全局 `.env` 里的 LLM 覆盖变量。当前会直接使用项目配置和砚舟服务配置。",
-            "No LLM override variables detected in the project or global `.env`. Project config and Yanzhou service config are used directly.",
-          )}
-        </div>
-      )}
+      ) : null}
 
       {error ? (
-        <div className="text-xs text-rose-500">{error}</div>
+        <div role="alert" className="mt-2 text-xs text-danger-text">{error}</div>
       ) : null}
-    </div>
+    </section>
   );
 }

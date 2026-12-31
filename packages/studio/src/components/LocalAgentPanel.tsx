@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Bot,
+  Check,
   CheckCircle2,
   FolderOpen,
   Loader2,
+  Minus,
   PlugZap,
   Power,
   RefreshCw,
@@ -248,30 +250,27 @@ export function LocalAgentPanelView({
   return (
     <section
       data-testid="local-agent-panel"
-      className={`rounded-xl border border-primary/25 bg-primary/[0.02] space-y-4 ${variant === "detailed" ? "p-6" : "p-5"}`}
+      className={`space-y-3 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] ${variant === "detailed" ? "p-5" : "p-4"}`}
     >
-      <header className="flex flex-wrap items-start justify-between gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-foreground">
-            <Bot size={16} className="text-primary shrink-0" />
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-foreground">
+            <Bot size={16} className="shrink-0 text-ink-accent" aria-hidden="true" />
             <span>{tr("本机 Agent 内核", "Local agent kernel")}</span>
-            <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="rounded-[4px] bg-[var(--color-status-success-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--color-status-success-text)]">
               {tr("无需 API Key", "No API key")}
             </span>
             {active && (
               <span
                 data-testid="local-agent-active-badge"
-                className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                className="rounded-[4px] bg-selected px-1.5 py-0.5 text-xs font-medium text-accent-foreground"
               >
                 {tr("当前默认模型", "Current default")}
               </span>
             )}
           </h2>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground/80">
-            {tr(
-              "复用本机已安装并登录的 Agent 内核作为模型服务，一键启用，无需在砚舟中填写 API Key。",
-              "Reuse an installed, signed-in local agent kernel as a model service — enable it in one click without an API key in Yanzhou.",
-            )}
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {tr("复用本机已安装并登录的 Agent 内核作为模型服务，无需在砚舟中填写 API Key。", "Reuse a signed-in local agent kernel as a model service without an API key in Yanzhou.")}
           </p>
         </div>
         <button
@@ -279,26 +278,19 @@ export function LocalAgentPanelView({
           data-testid="local-agent-refresh"
           onClick={onRefresh}
           disabled={busyAny}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary/50 hover:text-foreground disabled:opacity-50"
+          className="yz-btn yz-btn-outline h-7 text-xs"
         >
-          <RefreshCw size={12} className={busy === "refresh" ? "animate-spin" : ""} />
+          <RefreshCw size={13} className={busy === "refresh" ? "animate-spin" : ""} aria-hidden="true" />
           {tr("重新检测", "Rescan")}
         </button>
       </header>
 
-      {/* Current default model + current kernel status */}
-      <div className="rounded-lg border border-border/40 bg-background/60 px-3.5 py-3 space-y-2.5">
+      <div className="space-y-2.5 border-y border-[var(--color-border-subtle)] py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span data-testid="local-agent-default-model" className="text-xs font-medium text-foreground">
             {active
-              ? tr(
-                  "当前默认模型：本机 Agent 内核（无需 API Key）",
-                  "Current default model: local agent kernel (no API key)",
-                )
-              : tr(
-                  "当前默认模型：未使用本机 Agent 内核",
-                  "Current default model: not using the local agent kernel",
-                )}
+              ? tr("当前默认模型：本机 Agent 内核（无需 API Key）", "Current default model: local agent kernel (no API key)")
+              : tr("当前默认模型：未使用本机 Agent 内核", "Current default model: not using the local agent kernel")}
           </span>
           {!active && (
             <button
@@ -306,32 +298,30 @@ export function LocalAgentPanelView({
               data-testid="local-agent-activate"
               onClick={onActivate}
               disabled={busyAny || !configuredAndAvailable}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
-            >
-              {busy === "activate" && <Loader2 size={12} className="animate-spin" />}
-              {tr("设为默认模型", "Set as default")}
-            </button>
+              className="yz-btn yz-btn-primary h-7 text-xs"
+            >{busy === "activate" && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{tr("设为默认模型", "Set as default")}</button>
           )}
         </div>
-        <div className="grid gap-1.5 text-[11px] leading-5 text-muted-foreground sm:grid-cols-2">
-          <div>
+
+        <div className="grid gap-x-6 gap-y-1 text-xs leading-5 text-muted-foreground sm:grid-cols-2">
+          <div className="min-w-0">
             {tr("当前内核", "Kernel")}：
-            <span className="text-foreground">
+            <span className="break-words text-foreground">
               {status.configured
-                ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${currentMode ? ` · ${currentMode}` : ""}${status.version ? ` (${status.version})` : ""}`
+                ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${currentMode ? ` ${currentMode}` : ""}${status.version ? ` (${status.version})` : ""}`
                 : tr("未配置", "Not configured")}
             </span>
           </div>
-          <div>
+          <div className="min-w-0">
             {tr("当前模型", "Model")}：
-            <span className="text-foreground">
+            <span className="break-words text-foreground">
               {status.configured
                 ? (status.model?.trim() && status.model !== "auto" ? status.model : tr("自动（内核默认）", "Auto (kernel default)"))
                 : "—"}
             </span>
           </div>
           {status.configured && activeModes.length > 1 && onSwitchActiveMode && (
-            <div className="flex flex-wrap items-center gap-1.5 sm:col-span-2">
+            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
               <span>{tr("运行模式", "Run mode")}：</span>
               <select
                 data-testid="local-agent-active-mode"
@@ -339,7 +329,7 @@ export function LocalAgentPanelView({
                 value={currentMode || resolveKernelMode(activeKernel!)}
                 onChange={(event) => onSwitchActiveMode(event.target.value as LocalAgentMode)}
                 disabled={busyAny}
-                className="rounded-md border border-border/60 bg-background px-2 py-1 text-[11px] text-foreground disabled:opacity-50"
+                className="h-7 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground"
               >
                 {activeModes.map((m) => (
                   <option key={m} value={m}>{m}</option>
@@ -348,36 +338,28 @@ export function LocalAgentPanelView({
             </div>
           )}
           {status.command && (
-            <div className="break-all font-mono text-muted-foreground/70 sm:col-span-2">{status.command}</div>
+            <div className="break-anywhere font-mono text-xs text-muted-foreground sm:col-span-2">{status.command}</div>
           )}
           {status.configured && status.available === false && (
-            <div className="flex items-center gap-1 text-destructive sm:col-span-2">
-              <AlertCircle size={12} className="shrink-0" />
-              {tr(
-                "已配置的程序不存在或不可用，请重新启用一个内核。",
-                "The configured program is missing or unavailable — enable a kernel again.",
-              )}
+            <div className="flex items-center gap-1.5 text-danger-text sm:col-span-2" role="alert">
+              <AlertCircle size={13} className="shrink-0" aria-hidden="true" />
+              {tr("已配置的程序不存在或不可用，请重新启用一个内核。", "The configured program is missing or unavailable — enable a kernel again.")}
             </div>
           )}
         </div>
 
-        {/* 8 real capability badges */}
         {capBadges.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1" data-testid="local-agent-capabilities">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-0.5" data-testid="local-agent-capabilities">
             {capBadges.map((badge) => (
               <span
                 key={badge.key}
                 title={badge.title ?? (badge.supported === true ? "支持" : badge.supported === false ? "不支持" : "未知")}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                  badge.supported === true
-                    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                    : badge.supported === false
-                      ? "border-border/50 bg-muted/40 text-muted-foreground/60"
-                      : "border-dashed border-border/60 bg-transparent text-muted-foreground/75"
-                }`}
+                className={`inline-flex items-center gap-1 text-xs ${badge.supported === true ? "text-foreground" : "text-muted-foreground"}`}
               >
-                <span className={`inline-block h-1.5 w-1.5 rounded-full ${badge.supported === true ? "bg-emerald-500" : badge.supported === false ? "bg-muted-foreground/30" : "bg-amber-500/60"}`} />
-                {badge.label}
+                {badge.supported === true
+                  ? <Check size={11} className="shrink-0 text-[var(--color-status-success-text)]" aria-hidden="true" />
+                  : <Minus size={11} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />}
+                <span>{badge.label}</span>
               </span>
             ))}
           </div>
@@ -386,20 +368,20 @@ export function LocalAgentPanelView({
         {statusSummarySlot}
       </div>
 
-      {/* Actions */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           data-testid="local-agent-test"
           onClick={onTest}
           disabled={busyAny || !status.configured}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3.5 py-2 text-xs transition-colors hover:bg-secondary/50 disabled:opacity-40"
+          className="yz-btn yz-btn-secondary h-8 text-xs"
         >
-          {busy === "test" ? <Loader2 size={12} className="animate-spin" /> : <PlugZap size={13} />}
+          {busy === "test" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <PlugZap size={13} aria-hidden="true" />}
           {tr("测试连接", "Test connection")}
         </button>
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <span className="shrink-0">{tr("自定义模式：", "Custom mode:")}</span>
             <select
               data-testid="local-agent-custom-mode"
@@ -407,7 +389,7 @@ export function LocalAgentPanelView({
               value={customMode}
               onChange={(event) => onCustomModeChange(event.target.value === "acp" ? "acp" : "cli")}
               disabled={busyAny}
-              className="rounded-lg border border-border/60 bg-background px-2 py-1.5 text-xs text-foreground disabled:opacity-50"
+              className="h-8 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground"
             >
               <option value="cli">{tr("命令行 (cli)", "CLI")}</option>
               <option value="acp">ACP</option>
@@ -418,9 +400,9 @@ export function LocalAgentPanelView({
             data-testid="local-agent-custom"
             onClick={onChooseCustom}
             disabled={busyAny}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3.5 py-2 text-xs transition-colors hover:bg-secondary/50 disabled:opacity-40"
+            className="yz-btn yz-btn-outline h-8 text-xs"
           >
-            {busy === "custom" ? <Loader2 size={12} className="animate-spin" /> : <FolderOpen size={13} />}
+            {busy === "custom" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <FolderOpen size={13} aria-hidden="true" />}
             {tr("选择本机程序...", "Choose local program...")}
           </button>
         </div>
@@ -429,34 +411,34 @@ export function LocalAgentPanelView({
       {message && (
         <div
           data-testid="local-agent-message"
-          className={`flex items-start gap-1.5 rounded-lg border px-3 py-2 text-xs leading-5 ${
+          role={message.kind === "error" ? "alert" : "status"}
+          className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs leading-5 ${
             message.kind === "error"
-              ? "border-destructive/30 bg-destructive/5 text-destructive"
+              ? "border-[var(--color-status-danger-surface)] bg-[var(--color-status-danger-surface)] text-danger-text"
               : message.kind === "ok"
-                ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400"
-                : "border-border/40 bg-secondary/30 text-muted-foreground"
+                ? "border-[var(--color-status-success-surface)] bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]"
+                : "border-[var(--color-border-subtle)] bg-rail text-muted-foreground"
           }`}
         >
-          {message.kind === "ok" && <CheckCircle2 size={13} className="mt-0.5 shrink-0" />}
-          {message.kind === "error" && <AlertCircle size={13} className="mt-0.5 shrink-0" />}
-          <span className="break-words">{message.text}</span>
+          {message.kind === "ok" && <CheckCircle2 size={13} className="mt-0.5 shrink-0" aria-hidden="true" />}
+          {message.kind === "error" && <AlertCircle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />}
+          <span className="min-w-0 break-words">{message.text}</span>
         </div>
       )}
 
-      {/* Detected kernels */}
       <div className="space-y-2">
-        <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">
+        <div className="text-xs font-medium text-muted-foreground">
           {tr("检测到的内核", "Detected kernels")}
         </div>
         {kernelList.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border/40 p-4 text-xs text-muted-foreground">
+          <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail px-3 py-3 text-xs text-muted-foreground">
             {tr(
               "尚未检测到本机 Agent 内核。安装并登录 DSH、OpenCode、Codex、Antigravity、Claude Code 或 Gemini CLI 后点击“重新检测”。",
               "No local agent kernel detected yet. Install and sign in to DSH, OpenCode, Codex, Antigravity, Claude Code, or Gemini CLI, then choose Rescan.",
             )}
           </div>
         ) : (
-          <div className="grid gap-2">
+          <div className="divide-y divide-[var(--color-border-subtle)] border-y border-[var(--color-border-subtle)]">
             {kernelList.map((kernel) => {
               const current = Boolean(
                 status.configured && status.preset === kernel.id && status.available !== false,
@@ -476,33 +458,30 @@ export function LocalAgentPanelView({
                 <div
                   key={kernel.id}
                   data-testid={`local-agent-kernel-${kernel.id}`}
-                  className={`rounded-lg border p-3 ${
-                    kernel.available
-                      ? "border-border/50 bg-card/60"
-                      : "border-dashed border-border/40 bg-transparent opacity-70"
-                  }`}
+                  className={`py-2.5 ${kernel.available ? "" : "opacity-75"}`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-foreground">{kernel.label}</span>
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-medium text-foreground">{kernel.label}</span>
                       {kernel.version && (
-                        <span className="rounded bg-muted px-1.5 py-px font-mono text-[10px] text-muted-foreground">{kernel.version}</span>
+                        <span className="font-mono text-xs text-muted-foreground">{kernel.version}</span>
                       )}
                       {kernel.recommended && kernel.available && (
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                        <span className="rounded-[4px] bg-selected px-1.5 py-0.5 text-xs font-medium text-accent-foreground">
                           {tr("推荐", "Recommended")}
                         </span>
                       )}
                       {kernel.available ? (
-                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                        <span className="text-xs text-[var(--color-status-success-text)]">
                           {tr("已检测到", "Detected")}
                         </span>
                       ) : (
-                        <span className="text-[10px] text-muted-foreground">
+                        <span className="text-xs text-muted-foreground">
                           {tr("未检测到", "Not found")}
                         </span>
                       )}
                     </div>
+
                     {kernel.available && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {modes.length > 1 && onModeChange && (
@@ -512,7 +491,7 @@ export function LocalAgentPanelView({
                             value={selectedMode}
                             onChange={(event) => onModeChange(kernel.id, event.target.value as LocalAgentMode)}
                             disabled={busyAny}
-                            className="rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] disabled:opacity-50"
+                            className="h-8 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
                           >
                             {modes.map((m) => (
                               <option key={m} value={m}>{m}</option>
@@ -531,7 +510,7 @@ export function LocalAgentPanelView({
                                   if (v !== "__custom__") onModelChange(kernel.id, v);
                                 }}
                                 disabled={busyAny}
-                                className="max-w-[180px] rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] disabled:opacity-50"
+                                className="h-8 max-w-[200px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
                               >
                                 <option value="">{tr("自动（内核默认）", "Auto (kernel default)")}</option>
                                 {models.map((model) => (
@@ -548,7 +527,7 @@ export function LocalAgentPanelView({
                               onChange={(event) => onModelChange(kernel.id, event.target.value)}
                               placeholder={models.length > 0 ? tr("或输入模型 ID", "Or type model ID") : tr("自动（可填模型 ID）", "Auto (or model ID)")}
                               disabled={busyAny}
-                              className="w-[140px] rounded-lg border border-border/60 bg-background px-2 py-1.5 text-[11px] placeholder:text-muted-foreground/50 disabled:opacity-50"
+                              className="h-8 w-[150px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:opacity-50"
                             />
                           </>
                         )}
@@ -557,20 +536,17 @@ export function LocalAgentPanelView({
                           data-testid={`local-agent-enable-${kernel.id}`}
                           onClick={() => onEnableKernel(kernel)}
                           disabled={busyAny || (current && !isDirty)}
-                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-40"
-                        >
-                          {enableBusy ? <Loader2 size={12} className="animate-spin" /> : <Power size={12} />}
-                          {current
-                            ? (isDirty ? tr("应用变更", "Apply") : tr("已启用", "Enabled"))
-                            : tr("启用", "Enable")}
-                        </button>
+                          className={`yz-btn h-8 text-xs ${current && !isDirty ? "yz-btn-outline" : "yz-btn-primary"}`}
+                        >{enableBusy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Power size={12} aria-hidden="true" />}{current
+                          ? (isDirty ? tr("应用变更", "Apply") : tr("已启用", "Enabled"))
+                          : tr("启用", "Enable")}</button>
                       </div>
                     )}
                   </div>
                   {kernel.note && (
-                    <p className="mt-1 text-[11px] leading-5 text-muted-foreground/80">{kernel.note}</p>
+                    <p className="mt-1 text-xs leading-5 text-muted-foreground">{kernel.note}</p>
                   )}
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-muted-foreground/60">
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
                     {modes.length > 0 && (
                       <span>
                         {tr("支持模式", "Modes")}：{modes.join(" / ")}
@@ -578,7 +554,7 @@ export function LocalAgentPanelView({
                       </span>
                     )}
                     {kernel.available && kernel.command && (
-                      <span className="break-all font-mono">{kernel.command}</span>
+                      <span className="break-anywhere font-mono">{kernel.command}</span>
                     )}
                   </div>
                 </div>
@@ -587,22 +563,15 @@ export function LocalAgentPanelView({
           </div>
         )}
         {customKernel && (
-          <p className="text-[11px] leading-5 text-muted-foreground/70">
-            {customKernel.note ?? tr(
-              "支持任意命令行或 ACP 本机程序。",
-              "Any CLI or ACP local program is supported.",
-            )}
+          <p className="text-xs leading-5 text-muted-foreground">
+            {customKernel.note ?? tr("支持任意命令行或 ACP 本机程序。", "Any CLI or ACP local program is supported.")}
             {" "}
-            {tr(
-              "点击“选择本机程序...”从本机选择 .exe。",
-              "Choose “Choose local program...” to pick a local .exe.",
-            )}
+            {tr("点击“选择本机程序...”从本机选择 .exe。", "Choose “Choose local program...” to pick a local .exe.")}
           </p>
         )}
       </div>
 
-      {/* Privacy & billing notes */}
-      <ul className="list-disc space-y-1 pl-4 text-[11px] leading-5 text-muted-foreground/75">
+      <ul className="list-disc space-y-1 border-t border-[var(--color-border-subtle)] pt-2.5 pl-4 text-xs leading-5 text-muted-foreground">
         <li>{tr("使用本机已登录的内核账号，无需在砚舟中填写 API Key。", "Uses the kernel account already signed in on this computer — no API key is stored in Yanzhou.")}</li>
         <li>{tr("内核的登录凭据保留在本机，不会离开本机或上传到砚舟。", "The kernel's sign-in credentials stay on this computer and are never uploaded to Yanzhou.")}</li>
         <li>{tr("你的创作文本会发送给该内核所调用的模型提供方处理。", "Your writing is sent to the model provider that the kernel calls.")}</li>
@@ -618,7 +587,7 @@ export function LocalAgentUnavailableNotice() {
   return (
     <section
       data-testid="local-agent-unavailable"
-      className="rounded-xl border border-dashed border-border/50 bg-card/40 p-5 text-sm leading-6 text-muted-foreground"
+      className="rounded-lg border border-[var(--color-border-subtle)] bg-rail p-4 text-xs leading-5 text-muted-foreground"
     >
       {tr(
         "本机 Agent 内核仅在 Windows 桌面版可用。请使用砚舟小说工作台桌面版，在“模型配置”中启用本机内核。",

@@ -66,13 +66,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           ? "min-h-screen bg-background text-foreground flex items-center justify-center p-6"
           : "max-w-xl mx-auto my-16 px-6"}
       >
-        <div className="w-full rounded-2xl border border-destructive/30 bg-card p-6 shadow-sm space-y-4">
+        <div className="w-full max-w-xl rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-6 space-y-4">
           <div className="flex items-start gap-3">
-            <div className="rounded-lg bg-destructive/10 p-2 text-destructive shrink-0">
-              <AlertTriangle size={20} />
-            </div>
-            <div className="min-w-0 space-y-1">
-              <h2 className="font-serif text-xl font-medium text-foreground">{title}</h2>
+            <AlertTriangle size={18} className="mt-0.5 text-danger-text shrink-0" aria-hidden="true" />
+            <div className="min-w-0 space-y-1.5">
+              <h2 className="text-[15px] font-semibold text-foreground">{title}</h2>
               <p className="text-xs text-muted-foreground leading-relaxed break-words">{detail}</p>
             </div>
           </div>
@@ -81,17 +79,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleReset}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:opacity-90"
+              className="yz-btn yz-btn-primary"
             >
-              <RotateCcw size={14} />
+              <RotateCcw size={14} aria-hidden="true" />
               {tr("重试", "Retry")}
             </button>
             <button
               type="button"
               onClick={this.handleGoHome}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary/60 px-4 py-2 text-xs font-medium text-foreground hover:bg-secondary"
+              className="yz-btn yz-btn-outline"
             >
-              <Home size={14} />
+              <Home size={14} aria-hidden="true" />
               {tr("返回书架", "Back to shelf")}
             </button>
           </div>

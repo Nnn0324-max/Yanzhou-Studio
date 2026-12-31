@@ -264,22 +264,30 @@ export function DiagnosticsPage({
   const heapTotal = proc?.heapTotal ?? proc?.heapTotalBytes ?? (typeof memMb?.heapTotalMb === "number" ? memMb.heapTotalMb * 1024 * 1024 : undefined);
 
   return (
-    <div className="max-w-5xl mx-auto px-5 py-8 md:px-10 md:py-12 space-y-6 fade-in">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <nav className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
-          <button
-            type="button"
-            onClick={nav.toDashboard}
-            className="inline-flex items-center gap-1 hover:text-primary transition-colors"
-          >
-            <ChevronLeft size={14} />
-            {tr("首页", "Home")}
-          </button>
-          <span className="text-border">/</span>
-          <span className="text-foreground">{tr("性能诊断", "Diagnostics")}</span>
-        </nav>
+        <div className="min-w-0 space-y-0.5">
+          <nav className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <button type="button" onClick={nav.toDashboard} className="inline-flex items-center gap-1 text-ink-accent hover:underline underline-offset-4">
+              <ChevronLeft size={12} aria-hidden="true" />
+              {tr("首页", "Home")}
+            </button>
+            <span>/</span>
+            <span className="text-foreground">{tr("性能诊断", "Diagnostics")}</span>
+          </nav>
+          <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+            <Gauge size={18} className="shrink-0 text-ink-accent" aria-hidden="true" />
+            {tr("运行与性能诊断", "Runtime Diagnostics")}
+          </h1>
+          <p className="text-xs text-muted-foreground">
+            {tr(
+              "实时展示后端进程、本机 Agent 子进程、请求阶段耗时、队列与 SSE 指标。",
+              "Live view of backend memory, local-agent workers, phase timings, queues, and SSE telemetry.",
+            )}
+          </p>
+        </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
           <span className="text-xs text-muted-foreground tabular-nums">
             {active
               ? tr(`每 3 秒自动刷新 · 上次 ${formatTime(lastUpdatedAt)}`, `Polling every 3s · Last ${formatTime(lastUpdatedAt)}`)
@@ -289,31 +297,16 @@ export function DiagnosticsPage({
             type="button"
             onClick={() => void loadDiagnostics(true)}
             disabled={refreshing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary/60 disabled:opacity-50"
+            className="yz-btn yz-btn-outline text-xs"
           >
-            <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} />
+            <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
             {tr("立即刷新", "Refresh")}
           </button>
         </div>
       </div>
 
-      <div className="space-y-2 border-b border-border/40 pb-5">
-        <div className="flex items-center gap-2.5">
-          <Gauge size={24} className="text-primary shrink-0" />
-          <h1 className="font-serif text-3xl md:text-4xl font-medium">
-            {tr("运行与性能诊断", "Runtime Diagnostics")}
-          </h1>
-        </div>
-        <p className="text-sm text-muted-foreground leading-relaxed">
-          {tr(
-            "实时展示后端进程、本机 Agent 子进程、请求阶段耗时、队列与 SSE 指标。",
-            "Live view of backend memory, local-agent workers, phase timings, queues, and SSE telemetry.",
-          )}
-        </p>
-      </div>
-
-      <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">
-        <ShieldCheck size={15} className="shrink-0 mt-0.5" />
+      <div className="yz-notice yz-notice-success flex items-start gap-2">
+        <ShieldCheck size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
         <span>
           {tr(
             "隐私说明：本页仅采集脱敏后的计数、耗时、进程 PID 与错误摘要，绝不展示 API Key、登录凭据或作品正文。",
@@ -325,7 +318,7 @@ export function DiagnosticsPage({
       {error && (
         <div
           role="alert"
-          className="flex items-start justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-xs text-destructive"
+          className="yz-notice yz-notice-danger flex items-start justify-between gap-3"
         >
           <div className="flex items-start gap-2 min-w-0">
             <AlertCircle size={15} className="shrink-0 mt-0.5" />
@@ -343,18 +336,17 @@ export function DiagnosticsPage({
       )}
 
       {loading && !data ? (
-        <div className="flex flex-col items-center justify-center py-20 space-y-3 text-muted-foreground">
-          <div className="w-7 h-7 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-          <span className="text-xs">{tr("正在采样运行指标…", "Sampling runtime metrics…")}</span>
+        <div className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-12 text-center text-xs text-muted-foreground" role="status">
+          {tr("正在采样运行指标…", "Sampling runtime metrics…")}
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-2">
           {/* Active Tasks */}
           <MetricCard
             icon={<Activity size={16} />}
             title={tr("活跃任务", "Active Tasks")}
             action={nav.toCreation ? (
-              <button type="button" onClick={nav.toCreation} className="text-xs text-primary hover:underline">
+              <button type="button" onClick={nav.toCreation} className="text-xs text-ink-accent hover:underline underline-offset-4">
                 {tr("创作现场", "Studio")}
               </button>
             ) : undefined}
@@ -387,7 +379,7 @@ export function DiagnosticsPage({
             title={tr("最近请求阶段耗时", "Last Request Phase Timings")}
             className="md:col-span-2"
           >
-            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+            <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-border-subtle)] sm:grid-cols-4 lg:grid-cols-7">
               <TimingCell label={tr("启动耗时", "Spawn")} value={formatMs(timings?.spawnMs)} />
               <TimingCell label={tr("初始化", "Init")} value={formatMs(timings?.initMs)} />
               <TimingCell label={tr("建会话", "Session")} value={formatMs(timings?.sessionNewMs)} />
@@ -439,7 +431,7 @@ export function DiagnosticsPage({
             icon={<ScrollText size={16} />}
             title={tr("日志缓冲与落盘", "Log Ring & Persistence")}
             action={nav.toLogs ? (
-              <button type="button" onClick={() => nav.toLogs?.()} className="text-xs text-primary hover:underline">
+              <button type="button" onClick={() => nav.toLogs?.()} className="text-xs text-ink-accent hover:underline underline-offset-4">
                 {tr("打开日志", "Open Logs")}
               </button>
             ) : undefined}
@@ -470,7 +462,7 @@ export function DiagnosticsPage({
                 {tr("暂无记录到的运行错误。", "No recent runtime errors recorded.")}
               </div>
             ) : (
-              <ul className="divide-y divide-border/40 text-xs font-mono">
+              <ul className="divide-y divide-[var(--color-border-subtle)] text-xs font-mono">
                 {recentErrors.slice(0, 20).map((entry, idx) => {
                   const text = typeof entry === "string"
                     ? entry
@@ -479,7 +471,7 @@ export function DiagnosticsPage({
                   return (
                     <li key={`${idx}-${ts ?? ""}-${text.slice(0, 24)}`} className="py-2 flex items-start gap-3">
                       {ts && <span className="shrink-0 text-muted-foreground/70">{ts}</span>}
-                      <span className="text-destructive break-words min-w-0 flex-1">{text}</span>
+                      <span className="text-danger-text break-words min-w-0 flex-1">{text}</span>
                     </li>
                   );
                 })}
@@ -506,15 +498,15 @@ function MetricCard({
   readonly children: React.ReactNode;
 }) {
   return (
-    <section className={`rounded-2xl border border-border/60 bg-card p-5 shadow-sm space-y-3 ${className}`}>
-      <div className="flex items-center justify-between gap-2 border-b border-border/40 pb-2.5">
-        <div className="flex items-center gap-2 text-sm font-semibold text-foreground min-w-0">
-          <span className="text-primary shrink-0">{icon}</span>
+    <section className={`rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-3.5 space-y-2 ${className}`}>
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2">
+        <h2 className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-foreground">
+          <span className="shrink-0 text-ink-accent" aria-hidden="true">{icon}</span>
           <span className="truncate">{title}</span>
-        </div>
+        </h2>
         {action}
       </div>
-      <div className="space-y-1.5">{children}</div>
+      <div>{children}</div>
     </section>
   );
 }
@@ -531,11 +523,11 @@ function MetricRow({
   readonly warn?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4 text-xs">
-      <span className="text-muted-foreground truncate">{label}</span>
+    <div className="flex items-baseline justify-between gap-4 border-b border-[var(--color-border-subtle)] py-1.5 text-xs last:border-b-0">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
       <span
-        className={`text-right tabular-nums break-all ${mono ? "font-mono" : "font-medium"} ${
-          warn ? "text-destructive" : "text-foreground"
+        className={`min-w-0 break-all text-right tabular-nums ${mono ? "font-mono" : "font-medium"} ${
+          warn ? "text-danger-text" : "text-foreground"
         }`}
       >
         {value}
@@ -554,15 +546,9 @@ function TimingCell({
   readonly highlight?: boolean;
 }) {
   return (
-    <div
-      className={`rounded-xl border px-3 py-2.5 ${
-        highlight
-          ? "border-primary/30 bg-primary/5"
-          : "border-border/50 bg-secondary/30"
-      }`}
-    >
-      <div className="text-[11px] font-mono text-muted-foreground truncate">{label}</div>
-      <div className={`mt-1 text-sm font-mono font-semibold tabular-nums ${highlight ? "text-primary" : "text-foreground"}`}>
+    <div className={`min-w-0 px-2.5 py-2 ${highlight ? "bg-selected" : "bg-[var(--color-surface-raised)]"}`}>
+      <div className="truncate text-xs text-muted-foreground">{label}</div>
+      <div className={`mt-0.5 font-mono text-[15px] font-semibold tabular-nums ${highlight ? "text-accent-foreground" : "text-foreground"}`}>
         {value}
       </div>
     </div>

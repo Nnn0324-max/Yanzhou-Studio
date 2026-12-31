@@ -33,16 +33,16 @@ function parseCharacterMatrix(md: string): CharacterInfo[] {
 }
 
 const ROLE_COLORS: Record<string, string> = {
-  "主角": "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  "反派": "bg-red-500/15 text-red-600 dark:text-red-400",
-  "盟友": "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-  "配角": "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-  "提及": "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400",
-  "protagonist": "bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  "antagonist": "bg-red-500/15 text-red-600 dark:text-red-400",
-  "ally": "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-  "minor": "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-  "mentioned": "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400",
+  "主角": "bg-selected text-accent-foreground",
+  "反派": "bg-[var(--color-status-danger-surface)] text-[var(--color-status-danger-text)]",
+  "盟友": "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]",
+  "配角": "bg-[var(--color-status-info-surface)] text-[var(--color-status-info-text)]",
+  "提及": "bg-secondary text-muted-foreground",
+  "protagonist": "bg-selected text-accent-foreground",
+  "antagonist": "bg-[var(--color-status-danger-surface)] text-[var(--color-status-danger-text)]",
+  "ally": "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]",
+  "minor": "bg-[var(--color-status-info-surface)] text-[var(--color-status-info-text)]",
+  "mentioned": "bg-secondary text-muted-foreground",
 };
 
 function getRoleColor(role: string): string {
@@ -50,13 +50,13 @@ function getRoleColor(role: string): string {
   for (const [key, color] of Object.entries(ROLE_COLORS)) {
     if (lower.includes(key)) return color;
   }
-  return "bg-zinc-500/15 text-zinc-600 dark:text-zinc-400";
+  return "bg-secondary text-muted-foreground";
 }
 
 // label 在渲染时经 tr() 取当前语言，不能在模块加载时就固定成一种语言。
 const TIER_BADGE: Record<RoleRef["tier"], { zh: string; en: string; color: string }> = {
-  major: { zh: "主要", en: "Major", color: "bg-amber-500/15 text-amber-600 dark:text-amber-400" },
-  minor: { zh: "次要", en: "Minor", color: "bg-blue-500/15 text-blue-600 dark:text-blue-400" },
+  major: { zh: "主要", en: "Major", color: "bg-selected text-accent-foreground" },
+  minor: { zh: "次要", en: "Minor", color: "bg-[var(--color-status-info-surface)] text-[var(--color-status-info-text)]" },
 };
 
 // Phase 5 layout: one file per character under roles/. Each entry opens the
@@ -73,7 +73,7 @@ function RoleEntry({ role }: { readonly role: RoleRef }) {
       <span className="text-[15px] leading-6 font-medium text-foreground font-['SimSun','Songti_SC','STSong',serif] flex-1 truncate">
         {role.name}
       </span>
-      <span className={cn("text-[12px] px-1.5 py-0.5 rounded-full shrink-0", badge.color)}>
+      <span className={cn("text-[12px] px-1.5 py-0.5 rounded-[3px] shrink-0", badge.color)}>
         {tr(badge.zh, badge.en)}
       </span>
     </button>
@@ -97,7 +97,7 @@ function CharacterCard({ char }: { readonly char: CharacterInfo }) {
           {char.name}
         </span>
         {role && (
-          <span className={cn("text-[12px] px-1.5 py-0.5 rounded-full shrink-0", getRoleColor(role))}>
+          <span className={cn("text-[12px] px-1.5 py-0.5 rounded-[3px] shrink-0", getRoleColor(role))}>
             {role.split("/")[0].trim()}
           </span>
         )}

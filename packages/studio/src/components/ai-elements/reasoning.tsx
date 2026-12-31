@@ -26,6 +26,7 @@ import {
 import { Streamdown } from "streamdown";
 
 import { Shimmer } from "./shimmer";
+import { MARKDOWN_GRID_COMPONENTS } from "../markdown-grid-table";
 
 interface ReasoningContextValue {
   isStreaming: boolean;
@@ -211,12 +212,12 @@ export const ReasoningContent = memo(
     <CollapsibleContent
       className={cn(
         "mt-4 text-sm",
-        "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+        "text-xs leading-5 text-muted-foreground",
         className
       )}
       {...props}
     >
-      <Streamdown plugins={streamdownPlugins}>{children}</Streamdown>
+      <Streamdown components={MARKDOWN_GRID_COMPONENTS} plugins={streamdownPlugins}>{children}</Streamdown>
     </CollapsibleContent>
   )
 );

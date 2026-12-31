@@ -414,9 +414,8 @@ export function PlayHud(props: {
   if (!open) return null;
 
   return (
-    <aside className="absolute bottom-28 right-0 top-0 z-20 flex w-[380px] max-w-[calc(100vw-1rem)] flex-col border-l border-border/40 bg-card/95 backdrop-blur shadow-xl">
+    <aside className="absolute bottom-28 right-0 top-0 z-20 flex w-[380px] max-w-[calc(100vw-1rem)] flex-col border-l border-border/40 bg-[var(--color-surface-raised)] shadow-[var(--shadow-dialog)]">
       <header className="relative flex min-w-0 items-center gap-2.5 overflow-hidden border-b border-border/40 px-4 py-3">
-        <span aria-hidden className="pointer-events-none absolute inset-x-0 -bottom-px h-px bg-gradient-to-r from-transparent via-primary/50 to-transparent" />
         {view?.turn != null ? (
           <div className="flex shrink-0 flex-col items-center leading-none">
             <span className="text-[24px] leading-6 font-extrabold text-primary">{view.turn}</span>
@@ -426,7 +425,7 @@ export function PlayHud(props: {
           <Gamepad2 size={16} className="shrink-0 text-primary" />
         )}
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[16px] leading-6 font-bold text-foreground">{title}</div>
+          <div className="truncate text-[14px] font-semibold leading-6 text-foreground">{title}</div>
           <div className="mt-0.5 text-[14px] leading-5 text-muted-foreground">
             {view?.turn == null
               ? (isZh ? "尚未开始" : "Not started")
@@ -447,8 +446,8 @@ export function PlayHud(props: {
 
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4 text-[15px]">
         {!view ? (
-          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border/50 bg-secondary/10 px-4 py-8 text-center">
-            <span className="text-3xl opacity-80">🎲</span>
+          <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-[var(--color-border-strong)] bg-rail/40 px-4 py-8 text-center">
+            <span className="text-2xl text-muted-foreground">🎲</span>
             <p className="text-[16px] leading-6 font-semibold text-foreground">{isZh ? "这个世界还在沉睡" : "This world is still asleep"}</p>
             <p className="text-[14px] leading-6 text-muted-foreground">
               {isZh
@@ -527,7 +526,7 @@ export function PlayHud(props: {
             </Zone>
 
             {view.premise && (
-              <div className="rounded-lg border border-border/30 bg-secondary/30 px-3 py-2 text-[15px] leading-7 text-muted-foreground">
+              <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail/50 px-3 py-2 text-[13px] leading-6 text-muted-foreground">
                 {view.premise}
               </div>
             )}
@@ -551,7 +550,7 @@ function Zone(props: {
   // bordered block + accent tick give the panel a game-HUD feel without leaving
   // Studio's muted theme tokens.
   return (
-    <section className="relative rounded-xl border border-border/40 bg-secondary/20 px-3 pb-3 pt-2.5">
+    <section className="relative rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-3 pb-3 pt-2.5">
       <span aria-hidden className="absolute left-3 top-0 h-0.5 w-5 -translate-y-px rounded-full bg-primary/70" />
       <h3 className="mb-2 flex items-center gap-1.5 text-[15px] leading-6 font-semibold uppercase tracking-[0.08em] text-muted-foreground/70">
         <span className="text-[16px]">{props.icon}</span>{props.title}
@@ -577,8 +576,8 @@ function HudRowInspect(props: {
         <ChevronLeft size={14} /> {isZh ? "返回" : "Back"}
       </button>
 
-      <div className="min-w-0 overflow-hidden rounded-xl border border-border/40 bg-secondary/30">
-        <div className="flex min-h-[220px] items-center justify-center bg-gradient-to-b from-secondary/60 to-transparent">
+      <div className="min-w-0 overflow-hidden rounded-md border border-[var(--color-border-subtle)] bg-rail/40">
+        <div className="flex min-h-[220px] items-center justify-center bg-rail/60">
           {row.imageUrl ? (
             <img src={row.imageUrl} alt="" aria-hidden="true" className="max-h-[420px] w-full object-contain" />
           ) : (
@@ -587,7 +586,7 @@ function HudRowInspect(props: {
         </div>
         <div className="min-w-0 space-y-3 px-3 py-3">
           <div className="flex min-w-0 items-start gap-2">
-            <span className="min-w-0 flex-1 break-words text-[18px] leading-7 font-bold text-foreground">{row.label}</span>
+            <span className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-6 text-foreground">{row.label}</span>
             {row.value ? (
               <span className="shrink-0 rounded-full bg-secondary/60 px-2.5 py-1 text-[13px] leading-5 font-medium text-primary">
                 {row.value}
@@ -628,7 +627,7 @@ function Row({
   const opensVisual = hasImage && !!onOpenVisual;
   const interactive = expandable || opensVisual;
   return (
-    <div className="min-w-0 rounded-lg border border-border/30 bg-secondary/30">
+    <div className="min-w-0 rounded-md border border-[var(--color-border-subtle)] bg-rail/40">
       <div
         role={interactive ? "button" : undefined}
         aria-label={interactive ? `${row.label} ${opensVisual ? (isZh ? "查看大图" : "view image") : open ? (isZh ? "收起详情" : "collapse details") : (isZh ? "展开详情" : "show details")}` : undefined}

@@ -64,15 +64,15 @@ export function RadarView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunct
 
   return (
     <div className="space-y-8">
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span>{t("nav.radar")}</span>
       </div>
 
       <div className="flex items-center justify-between">
-        <h1 className="font-serif text-3xl flex items-center gap-3">
-          <TrendingUp size={28} className="text-primary" />
+        <h1 className="flex items-center gap-2 text-[20px] font-semibold leading-[1.3] text-foreground">
+          <TrendingUp size={18} className="text-ink-accent" />
           {t("radar.title")}
         </h1>
         <button
@@ -92,7 +92,7 @@ export function RadarView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunct
       {result && (
         <div className="space-y-6">
           <div className={`border ${c.cardStatic} rounded-lg p-5`}>
-            <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground mb-3">{t("radar.summary")}</h3>
+            <h3 className="text-xs font-medium text-muted-foreground mb-3">{t("radar.summary")}</h3>
             <p className="text-sm leading-relaxed whitespace-pre-wrap">{result.marketSummary}</p>
           </div>
 
@@ -100,13 +100,13 @@ export function RadarView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunct
             {result.recommendations.map((rec, i) => (
               <div key={i} className={`border ${c.cardStatic} rounded-lg p-5 space-y-3`}>
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  <span className="text-xs font-medium text-muted-foreground">
                     {rec.platform} · {rec.genre}
                   </span>
-                  <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                    rec.confidence >= 0.7 ? "bg-emerald-500/10 text-emerald-600" :
-                    rec.confidence >= 0.4 ? "bg-amber-500/10 text-amber-600" :
-                    "bg-muted text-muted-foreground"
+                  <span className={`inline-flex items-center rounded-[3px] px-1.5 py-0.5 text-xs font-medium ${
+                    rec.confidence >= 0.7 ? "bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]" :
+                    rec.confidence >= 0.4 ? "bg-[var(--color-status-warning-surface)] text-[var(--color-status-warning-text)]" :
+                    "bg-secondary text-muted-foreground"
                   }`}>
                     {(rec.confidence * 100).toFixed(0)}%
                   </span>
@@ -128,7 +128,7 @@ export function RadarView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunct
 
       {history.length > 0 && (
         <div className={`border ${c.cardStatic} rounded-lg p-5 space-y-3`}>
-          <h3 className="text-xs font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
+          <h3 className="text-xs font-medium text-muted-foreground flex items-center gap-2">
             <Clock size={14} />
             {t("radar.history")}
           </h3>
@@ -137,7 +137,7 @@ export function RadarView({ nav, theme, t }: { nav: Nav; theme: Theme; t: TFunct
               <button
                 key={item.file}
                 onClick={() => setResult(item.result)}
-                className="w-full rounded-md border border-border/40 px-3 py-2 text-left text-xs hover:bg-muted/30"
+                className="w-full rounded-[4px] border border-[var(--color-border-subtle)] px-3 py-2 text-left text-xs hover:bg-secondary"
               >
                 <div className="font-medium text-foreground">{new Date(item.timestamp).toLocaleString()}</div>
                 <div className="mt-1 line-clamp-2 text-muted-foreground">{item.summaryPreview || item.file}</div>

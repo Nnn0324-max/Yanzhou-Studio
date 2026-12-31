@@ -24,27 +24,32 @@ import {
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Zap,
   FileText,
   CheckCheck,
-  BarChart2,
+  Database,
   Download,
   Search,
   Wand2,
-  Eye,
-  Database,
   Check,
   X,
   ShieldCheck,
   RotateCcw,
   RefreshCw,
-  Sparkles,
   Trash2,
   Save,
-  Hand,
   Settings2,
-  AlertTriangle,
+  Loader2,
 } from "lucide-react";
+import { cn } from "../lib/utils";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../components/ui/dropdown-menu";
+import { StatusBadge, SkeletonRows, type StatusTone } from "../components/primitives";
 
 const PENDING_ACTION_TIMEOUT_MS = 15_000;
 
@@ -93,6 +98,7 @@ function translateChapterStatus(status: string, t: TFunction): string {
     "ready-for-review": () => t("chapter.readyForReview"),
     approved: () => t("chapter.approved"),
     drafted: () => t("chapter.drafted"),
+    draft: () => t("chapter.drafted"),
     "needs-revision": () => t("chapter.needsRevision"),
     imported: () => t("chapter.imported"),
     "audit-failed": () => t("chapter.auditFailed"),
@@ -101,15 +107,19 @@ function translateChapterStatus(status: string, t: TFunction): string {
   return map[status]?.() ?? status;
 }
 
-const STATUS_CONFIG: Record<string, { color: string; icon: React.ReactNode }> = {
-  "ready-for-review": { color: "text-amber-700 dark:text-amber-300 bg-amber-500/15", icon: <Eye size={12} /> },
-  approved: { color: "text-emerald-700 dark:text-emerald-300 bg-emerald-500/15", icon: <Check size={12} /> },
-  drafted: { color: "text-muted-foreground bg-muted/40", icon: <FileText size={12} /> },
-  "needs-revision": { color: "text-destructive bg-destructive/15", icon: <RotateCcw size={12} /> },
-  imported: { color: "text-blue-700 dark:text-blue-300 bg-blue-500/15", icon: <Download size={12} /> },
-  "audit-failed": { color: "text-destructive bg-destructive/15", icon: <AlertTriangle size={12} /> },
-  "state-degraded": { color: "text-amber-800 dark:text-amber-200 bg-amber-500/20", icon: <AlertTriangle size={12} /> },
-};
+function chapterStatusTone(status: string): StatusTone {
+  switch (status) {
+    case "approved": return "success";
+    case "ready-for-review": return "warning";
+    case "drafted":
+    case "draft": return "neutral";
+    case "needs-revision":
+    case "audit-failed": return "danger";
+    case "state-degraded": return "warning";
+    case "imported": return "info";
+    default: return "neutral";
+  }
+}
 
 export function BookDetail({
   bookId,
@@ -735,15 +745,12 @@ export function BookDetail({
     }
   };
 
-  if (loading && !data) return (
-    <div className="flex flex-col items-center justify-center py-32 space-y-4">
-      <div className="w-8 h-8 border-2 border-primary/20 border-t-primary rounded-full animate-spin" />
-      <span className="text-sm text-muted-foreground">{t("common.loading")}</span>
-    </div>
-  );
+  if (loading && !data) {
+    return <div className="pt-2"><SkeletonRows count={6} /></div>;
+  }
 
   if (!data) return error
-    ? <div className="text-destructive p-8 bg-destructive/5 rounded-xl border border-destructive/20">Error: {error}</div>
+    ? <div role="alert" className="yz-notice yz-notice-danger">Error: {error}</div>
     : null;
 
   const { book, chapters } = data;
@@ -753,122 +760,122 @@ export function BookDetail({
   const pagedChapters = paginateChapters(filteredChapters, chapterPage, CHAPTERS_PAGE_SIZE);
   const settingsView = describeBookSettings(book, settingsDraft);
 
+  const iconBtnClass = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:pointer-events-none disabled:opacity-40";
+
   return (
-    <div className="space-y-8 fade-in">
+    <div className="space-y-3">
       {error && (
-        <div
-          role="alert"
-          className="text-destructive p-4 text-sm bg-destructive/5 rounded-xl border border-destructive/20"
-        >
+        <div role="alert" className="yz-notice yz-notice-danger">
           Error: {error}
         </div>
       )}
 
-      {/* Breadcrumbs */}
-      <nav className="flex items-center gap-2 text-[13px] font-medium text-muted-foreground">
-        <button
-          type="button"
-          onClick={nav.toDashboard}
-          className="hover:text-primary transition-colors flex items-center gap-1"
-        >
-          <ChevronLeft size={14} />
-          {t("bread.books")}
-        </button>
-        <span className="text-border">/</span>
-        <span className="text-foreground truncate">{book.title}</span>
-      </nav>
-
-      {/* Header Section */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-border/40 pb-8">
-        <div className="space-y-2 min-w-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="text-3xl lg:text-4xl font-serif font-medium truncate">{book.title}</h1>
+      {/* Title + primary action row */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            <h1 className="truncate text-[20px] font-semibold leading-[1.3] text-foreground" title={book.title}>{book.title}</h1>
             {book.language === "en" && (
-              <span className="shrink-0 px-1.5 py-0.5 rounded border border-primary/25 text-primary text-[10px] font-bold">EN</span>
+              <span className="shrink-0 rounded-[4px] border border-[var(--color-border-default)] px-1 text-xs text-muted-foreground">EN</span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted-foreground font-medium">
-            <span className={`px-2 py-0.5 rounded bg-secondary/60 text-foreground/80 text-xs ${uiLang === "en" ? "uppercase tracking-wider" : ""}`}>
-              {localizeGenre(book.genre, uiLang)}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <FileText size={14} />
-              <span>{chapters.length} {t("dash.chapters")}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Zap size={14} />
-              <span>{totalWords.toLocaleString()} {t("book.words")}</span>
-            </div>
-            {book.fanficMode && (
-              <span className="flex items-center gap-1 text-purple-600 dark:text-purple-400">
-                <Sparkles size={12} />
-                <span className="italic">fanfic:{book.fanficMode}</span>
-              </span>
-            )}
+          <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span>{localizeGenre(book.genre, uiLang)}</span>
+            <span className="tabular-nums">{chapters.length} {t("dash.chapters")}</span>
+            <span className="tabular-nums">{totalWords.toLocaleString()} {t("book.words")}</span>
+            {book.fanficMode && <span className="text-accent-foreground">fanfic:{book.fanficMode}</span>}
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-2 shrink-0">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => void handleWriteNext()}
             disabled={writing || drafting}
-            className="flex items-center gap-2 px-5 py-2.5 text-sm font-bold bg-primary text-primary-foreground rounded-xl hover:opacity-95 transition-opacity shadow-lg shadow-primary/20 disabled:opacity-50"
+            className="yz-btn yz-btn-primary"
+            data-action="book-write-next"
           >
-            {writing ? <div className="w-4 h-4 border-2 border-primary-foreground/20 border-t-primary-foreground rounded-full animate-spin" /> : <Zap size={16} />}
+            {writing ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Zap size={14} aria-hidden="true" />}
             {writing ? t("dash.writing") : t("book.writeNext")}
           </button>
           <button
             type="button"
             onClick={() => void handleDraft()}
             disabled={writing || drafting}
-            className="flex items-center gap-2 px-5 py-2.5 text-sm font-bold bg-secondary text-foreground rounded-xl hover:bg-secondary/80 transition-colors border border-border/50 disabled:opacity-50"
+            className="yz-btn yz-btn-secondary"
           >
-            {drafting ? <div className="w-4 h-4 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" /> : <Wand2 size={16} />}
+            {drafting && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
             {drafting ? t("book.drafting") : t("book.draftOnly")}
           </button>
           <button
             type="button"
             onClick={() => void handleToggleReviewMode()}
             disabled={reviewModePending}
+            aria-pressed={reviewMode === "manual"}
+            aria-label={reviewMode === "manual"
+              ? tr("审查模式：当前手动，写完即停。点击切换为自动审查", "Review mode: manual. Click to switch to automatic review")
+              : tr("审查模式：当前自动审查。点击切换为手动", "Review mode: automatic. Click to switch to manual")}
             title={reviewMode === "manual"
               ? tr("手动审查：写完即停，由你点 审稿/修订/通过（更快、更可控）。点此切回自动。", "Manual review: stop after drafting so you can audit/revise/approve. Click to switch to auto.")
               : tr("自动审查：写完自动审校并按需重写（更省心，但更慢）。点此切到手动·写完即停。", "Auto review: audit and revise automatically after drafting. Click to switch to manual.")}
-            className="flex items-center gap-2 px-4 py-2.5 text-sm font-medium bg-secondary/60 text-foreground rounded-xl border border-border/50 hover:bg-secondary transition-colors disabled:opacity-50"
+            className="yz-btn yz-btn-outline"
           >
-            {reviewMode === "manual" ? <Hand size={16} /> : <Settings2 size={16} />}
-            {reviewMode === "manual" ? tr("审查：手动·写完即停", "Review: Manual") : tr("审查：自动", "Review: Auto")}
+            {reviewMode === "manual" ? tr("审查：手动", "Review: Manual") : tr("审查：自动", "Review: Auto")}
           </button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger className="yz-btn yz-btn-outline" aria-label={tr("创作工具", "Writing tools")}>
+              <span>{tr("创作工具", "Writing tools")}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem disabled={isBookActionPending("eval")} onClick={() => void handleEvaluate()}>
+                <Search size={14} />
+                <span>{isBookActionPending("eval") ? t("common.loading") : t("book.evaluate")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={isBookActionPending("consolidate")} onClick={() => void handleConsolidate()}>
+                <Database size={14} />
+                <span>{isBookActionPending("consolidate") ? t("common.loading") : t("book.consolidate")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={isBookActionPending("revise-foundation")} onClick={() => void handleReviseFoundation()}>
+                <FileText size={14} />
+                <span>{isBookActionPending("revise-foundation") ? t("common.loading") : t("book.reviseFoundation")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={isBookActionPending("plan")} onClick={() => void handlePlan()}>
+                <FileText size={14} />
+                <span>{isBookActionPending("plan") ? t("common.loading") : t("book.planNext")}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={isBookActionPending("compose")} onClick={() => void handleCompose()}>
+                <Wand2 size={14} />
+                <span>{isBookActionPending("compose") ? t("common.loading") : t("book.composeNext")}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
           <button
             type="button"
             onClick={() => setConfirmDeleteOpen(true)}
             disabled={deleting}
-            className="flex items-center gap-2 px-5 py-2.5 text-sm font-bold bg-destructive/10 text-destructive rounded-xl hover:bg-destructive hover:text-white transition-colors border border-destructive/20 disabled:opacity-50"
+            className="yz-btn yz-btn-ghost text-danger-text hover:bg-[var(--color-status-danger-surface)]"
           >
-            {deleting ? <div className="w-4 h-4 border-2 border-destructive/20 border-t-destructive rounded-full animate-spin" /> : <Trash2 size={16} />}
             {deleting ? t("common.loading") : t("book.deleteBook")}
           </button>
         </div>
       </div>
 
       {reviewModeError && (
-        <div role="alert" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-200">
+        <div role="alert" className="yz-notice yz-notice-warning">
           {tr(`审查模式同步提示：${reviewModeError}`, `Review mode warning: ${reviewModeError}`)}
         </div>
       )}
 
       {(writing || drafting || activity.lastError) && (
         <div
-          className={`rounded-2xl border px-4 py-3 text-sm ${
-            activity.lastError
-              ? "border-destructive/30 bg-destructive/5 text-destructive"
-              : "border-primary/20 bg-primary/[0.04] text-foreground"
-          }`}
+          role="status"
+          className={activity.lastError ? "yz-notice yz-notice-danger" : "rounded-md border border-[var(--color-border-subtle)] bg-selected px-3 py-1.5 text-xs text-accent-foreground"}
         >
           {activity.lastError ? (
-            <span>
-              {t("book.pipelineFailed")}: {activity.lastError}
-            </span>
+            <span>{t("book.pipelineFailed")}: {activity.lastError}</span>
           ) : writing ? (
             <span>{t("book.pipelineWriting")}</span>
           ) : (
@@ -877,123 +884,13 @@ export function BookDetail({
         </div>
       )}
 
-      {/* Tool Strip */}
-      <div className="flex flex-wrap items-center gap-2 py-1">
-        {reviewCount > 0 && (
-          <button
-            type="button"
-            onClick={() => void handleApproveAll()}
-            disabled={approving}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 rounded-lg hover:bg-emerald-500/20 transition-colors border border-emerald-500/25 disabled:opacity-50"
-          >
-            {approving
-              ? <div className="w-3.5 h-3.5 border-2 border-emerald-600/20 border-t-emerald-600 rounded-full animate-spin" />
-              : <CheckCheck size={14} />}
-            {t("book.approveAll")} ({reviewCount})
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => nav.toTruth(bookId)}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50"
-        >
-          <Database size={14} />
-          {t("book.truthFiles")}
-        </button>
-        <button
-          type="button"
-          onClick={() => nav.toAnalytics(bookId)}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50"
-        >
-          <BarChart2 size={14} />
-          {t("book.analytics")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleEvaluate()}
-          disabled={isBookActionPending("eval")}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-        >
-          <Search size={14} />
-          {isBookActionPending("eval") ? t("common.loading") : t("book.evaluate")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleConsolidate()}
-          disabled={isBookActionPending("consolidate")}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-        >
-          <Database size={14} />
-          {isBookActionPending("consolidate") ? t("common.loading") : t("book.consolidate")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleReviseFoundation()}
-          disabled={isBookActionPending("revise-foundation")}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-        >
-          <Sparkles size={14} />
-          {isBookActionPending("revise-foundation") ? t("common.loading") : t("book.reviseFoundation")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handlePlan()}
-          disabled={isBookActionPending("plan")}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-        >
-          <FileText size={14} />
-          {isBookActionPending("plan") ? t("common.loading") : t("book.planNext")}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleCompose()}
-          disabled={isBookActionPending("compose")}
-          className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-        >
-          <Wand2 size={14} />
-          {isBookActionPending("compose") ? t("common.loading") : t("book.composeNext")}
-        </button>
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={exportFormat}
-            onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
-            className="px-2 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg border border-border/50 outline-none"
-          >
-            <option value="txt">TXT</option>
-            <option value="md">MD</option>
-            <option value="epub">EPUB</option>
-            <option value="docx">Word (.docx)</option>
-          </select>
-          <label className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={exportApprovedOnly}
-              onChange={(e) => setExportApprovedOnly(e.target.checked)}
-              className="rounded border-border/50"
-            />
-            {t("book.approvedOnly")}
-          </label>
-          <button
-            type="button"
-            onClick={() => void handleExportSave()}
-            disabled={exporting}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-bold bg-secondary/50 text-muted-foreground rounded-lg hover:text-foreground hover:bg-secondary transition-colors border border-border/50 disabled:opacity-50"
-          >
-            {exporting
-              ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
-              : <Download size={14} />}
-            {t("book.export")}
-          </button>
-        </div>
-      </div>
-
-      {/* Book Settings */}
-      <div className="paper-sheet rounded-2xl border border-border/40 shadow-sm p-6">
-        <h2 className="text-sm font-bold uppercase tracking-widest text-muted-foreground mb-4">{t("book.settings")}</h2>
-        <div className="flex flex-wrap items-end gap-4">
+      {/* Compact inline book parameters strip (no card-in-card) */}
+      <section aria-label={t("book.settings")} className="rounded-lg border border-[var(--color-border-subtle)] bg-rail px-3 py-2.5">
+        <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.wordsPerChapter")}</label>
+            <label htmlFor="book-setting-wordcount" className="text-xs font-medium text-muted-foreground">{t("create.wordsPerChapter")}</label>
             <input
+              id="book-setting-wordcount"
               type="number"
               min={1}
               step={1}
@@ -1004,14 +901,13 @@ export function BookDetail({
               }}
               disabled={savingSettings}
               aria-invalid={settingsView.wordCountInvalid}
-              className={`px-3 py-2 text-sm rounded-lg border bg-secondary/30 outline-none focus:border-primary/50 w-32 ${
-                settingsView.wordCountInvalid ? "border-destructive/60" : "border-border/50"
-              }`}
+              className="yz-input w-28 tabular-nums"
             />
           </div>
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("create.targetChapters")}</label>
+            <label htmlFor="book-setting-target" className="text-xs font-medium text-muted-foreground">{t("create.targetChapters")}</label>
             <input
+              id="book-setting-target"
               type="number"
               min={1}
               step={1}
@@ -1022,21 +918,20 @@ export function BookDetail({
               }}
               disabled={savingSettings}
               aria-invalid={settingsView.targetChaptersInvalid}
-              className={`px-3 py-2 text-sm rounded-lg border bg-secondary/30 outline-none focus:border-primary/50 w-32 ${
-                settingsView.targetChaptersInvalid ? "border-destructive/60" : "border-border/50"
-              }`}
+              className="yz-input w-24 tabular-nums"
             />
           </div>
           <div className="flex flex-col gap-1">
-            <label className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{t("book.status")}</label>
+            <label htmlFor="book-setting-status" className="text-xs font-medium text-muted-foreground">{t("book.status")}</label>
             <select
+              id="book-setting-status"
               value={settingsView.statusValue}
               onChange={(e) => {
                 setSettingsSaved(false);
                 setSettingsDraft((draft) => ({ ...draft, status: e.target.value as BookStatus }));
               }}
               disabled={savingSettings}
-              className="px-3 py-2 text-sm rounded-lg border border-border/50 bg-secondary/30 outline-none focus:border-primary/50 disabled:opacity-50"
+              className="yz-input h-8 w-28"
             >
               <option value="active">{t("book.statusActive")}</option>
               <option value="paused">{t("book.statusPaused")}</option>
@@ -1050,235 +945,288 @@ export function BookDetail({
             onClick={() => void handleSaveSettings()}
             disabled={savingSettings || !settingsView.canSave}
             title={!settingsView.canSave && settingsView.dirty ? tr("请填写有效的正整数", "Enter a valid positive integer") : undefined}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-bold bg-primary text-primary-foreground rounded-lg hover:opacity-95 transition-opacity disabled:opacity-50"
+            className="yz-btn yz-btn-secondary h-8"
           >
-            {savingSettings ? <div className="w-4 h-4 border-2 border-primary-foreground/20 border-t-primary-foreground rounded-full animate-spin" /> : <Save size={14} />}
             {savingSettings ? t("book.saving") : t("book.save")}
           </button>
-          {(settingsView.wordCountInvalid || settingsView.targetChaptersInvalid) && (
-            <span role="alert" className="text-xs font-medium text-destructive pb-2">
-              {tr("每章字数与目标章节数必须为正整数", "Words per chapter and target chapters must be positive integers")}
-            </span>
-          )}
-          {settingsSaved && !settingsView.dirty && (
-            <span role="status" className="text-xs font-medium text-emerald-700 dark:text-emerald-400 pb-2">
-              {tr("已保存设置", "Settings saved")}
-            </span>
-          )}
-        </div>
-      </div>
-
-      {/* Chapters Table with search & pagination (50/page for 500–1,000+ chapters) */}
-      <div className="paper-sheet rounded-2xl overflow-hidden border border-border/40 shadow-xl shadow-primary/5">
-        {chapters.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 border-b border-border/40 bg-muted/20">
-            <div className="relative flex-1 min-w-[180px] max-w-xs">
-              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground/60" />
-              <input
-                type="search"
-                value={chapterQuery}
-                onChange={(e) => setChapterQuery(e.target.value)}
-                placeholder={tr("按章号或标题筛选…", "Filter by # or title…")}
-                aria-label={tr("筛选章节", "Filter chapters")}
-                className="w-full rounded-lg border border-border/60 bg-background py-1.5 pl-8 pr-7 text-xs outline-none focus:border-primary/50"
-              />
-              {chapterQuery && (
-                <button
-                  type="button"
-                  aria-label={tr("清空筛选", "Clear filter")}
-                  onClick={() => setChapterQuery("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                >
-                  <X size={12} />
-                </button>
-              )}
-            </div>
-            <div className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
-              <span>
-                {filteredChapters.length === 0
-                  ? tr("0 条匹配", "0 matching")
-                  : tr(
-                    `第 ${pagedChapters.startIndex + 1}–${pagedChapters.endIndex} 章 / 共 ${filteredChapters.length} 章`,
-                    `${pagedChapters.startIndex + 1}–${pagedChapters.endIndex} of ${filteredChapters.length}`,
-                  )}
+          <div className="flex min-h-5 items-center text-xs" aria-live="off">
+            {(settingsView.wordCountInvalid || settingsView.targetChaptersInvalid) ? (
+              <span role="alert" className="text-danger-text">
+                {tr("每章字数与目标章节数必须为正整数", "Words per chapter and target chapters must be positive integers")}
               </span>
-              {pagedChapters.totalPages > 1 && (
-                <div className="flex items-center gap-1 ml-2">
+            ) : settingsSaved && !settingsView.dirty ? (
+              <span role="status" className="text-[var(--color-status-success-text)]">
+                {tr("已保存设置", "Settings saved")}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </section>
+
+      {/* Chapters ledger */}
+      <section aria-label={t("book.manuscriptTitle")} className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {chapters.length > 0 && (
+              <div className="relative w-48 sm:w-56">
+                <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                <input
+                  type="search"
+                  value={chapterQuery}
+                  onChange={(e) => setChapterQuery(e.target.value)}
+                  placeholder={tr("按章号或标题筛选…", "Filter by # or title…")}
+                  aria-label={tr("筛选章节", "Filter chapters")}
+                  className="yz-input h-7 pl-8 pr-7 text-xs"
+                />
+                {chapterQuery && (
                   <button
                     type="button"
-                    disabled={pagedChapters.page <= 1}
-                    aria-label={tr("上一页", "Previous page")}
-                    onClick={() => setChapterPage((p) => Math.max(1, p - 1))}
-                    className="p-1 rounded border border-border/60 bg-card hover:bg-secondary disabled:opacity-40"
+                    aria-label={tr("清空筛选", "Clear filter")}
+                    title={tr("清空筛选", "Clear filter")}
+                    onClick={() => setChapterQuery("")}
+                    className="absolute right-1.5 top-1/2 flex size-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                   >
-                    <ChevronLeft size={14} />
+                    <X size={12} aria-hidden="true" />
                   </button>
-                  <span className="px-2 font-mono">{pagedChapters.page} / {pagedChapters.totalPages}</span>
-                  <button
-                    type="button"
-                    disabled={pagedChapters.page >= pagedChapters.totalPages}
-                    aria-label={tr("下一页", "Next page")}
-                    onClick={() => setChapterPage((p) => Math.min(pagedChapters.totalPages, p + 1))}
-                    className="p-1 rounded border border-border/60 bg-card hover:bg-secondary disabled:opacity-40"
-                  >
-                    <ChevronRight size={14} />
-                  </button>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
+            {reviewCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleApproveAll()}
+                disabled={approving}
+                className="yz-btn yz-btn-secondary h-7 text-xs"
+              >
+                {approving ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <CheckCheck size={13} aria-hidden="true" />}
+                {t("book.approveAll")} ({reviewCount})
+              </button>
+            )}
+          </div>
+
+          {/* Export controls (native select kept with txt/md/epub/docx options) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="book-export-format" className="sr-only">{tr("导出格式", "Export format")}</label>
+            <select
+              id="book-export-format"
+              aria-label={tr("导出格式", "Export format")}
+              value={exportFormat}
+              onChange={(e) => setExportFormat(e.target.value as ExportFormat)}
+              className="yz-input h-7 w-auto text-xs"
+            >
+              <option value="txt">TXT</option>
+              <option value="md">MD</option>
+              <option value="epub">EPUB</option>
+              <option value="docx">Word (.docx)</option>
+            </select>
+            <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={exportApprovedOnly}
+                onChange={(e) => setExportApprovedOnly(e.target.checked)}
+              />
+              {t("book.approvedOnly")}
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleExportSave()}
+              disabled={exporting}
+              className="yz-btn yz-btn-secondary h-7 text-xs"
+              data-action="chapter-export"
+            >
+              <Download size={13} aria-hidden="true" />
+              {t("book.export")}
+            </button>
+          </div>
+        </div>
+
+        {chapters.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="yz-table w-full table-fixed">
+              <colgroup>
+                <col className="w-12" />
+                <col />
+                <col className="w-20" />
+                <col className="w-24" />
+                <col className="w-[256px]" />
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col" className="px-2">#</th>
+                  <th scope="col">{t("book.manuscriptTitle")}</th>
+                  <th scope="col" className="num">{t("book.words")}</th>
+                  <th scope="col">{t("book.status")}</th>
+                  <th scope="col" className="px-2 text-right">{t("book.curate")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagedChapters.items.map((ch) => (
+                  <tr key={ch.number} className="transition-colors hover:bg-[var(--color-action-secondary)]/40">
+                    <td className="px-2 font-mono text-xs tabular-nums text-muted-foreground">{ch.number.toString().padStart(2, "0")}</td>
+                    <td className="px-3 py-1.5">
+                      <button
+                        type="button"
+                        onClick={() => nav.toChapter(bookId, ch.number)}
+                        title={ch.title || t("chapter.label").replace("{n}", String(ch.number))}
+                        className="block w-full truncate text-left text-[13px] font-medium text-foreground transition-colors hover:text-ink-accent"
+                      >
+                        {ch.title || t("chapter.label").replace("{n}", String(ch.number))}
+                      </button>
+                    </td>
+                    <td className="num px-2 text-xs text-muted-foreground">{(ch.wordCount ?? 0).toLocaleString()}</td>
+                    <td className="px-2">
+                      <StatusBadge tone={chapterStatusTone(ch.status)}>{translateChapterStatus(ch.status, t)}</StatusBadge>
+                    </td>
+                    <td className="px-2 py-1.5 text-right">
+                      <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
+                        {ch.status === "ready-for-review" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleApproveChapter(ch.number)}
+                              disabled={isChapterActionPending(ch.number, "approve")}
+                              className={cn(iconBtnClass, "text-[var(--color-status-success-text)]")}
+                              title={t("book.approve")}
+                              aria-label={t("book.approve")}
+                            >
+                              <Check size={14} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRejectChapter(ch.number)}
+                              disabled={isChapterActionPending(ch.number, "reject")}
+                              className={cn(iconBtnClass, "text-danger-text")}
+                              title={t("book.reject")}
+                              aria-label={t("book.reject")}
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleAuditChapter(ch.number)}
+                          disabled={isChapterActionPending(ch.number, "audit")}
+                          className={iconBtnClass}
+                          title={t("book.audit")}
+                          aria-label={t("book.audit")}
+                        >
+                          {isChapterActionPending(ch.number, "audit")
+                            ? <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                            : <ShieldCheck size={14} aria-hidden="true" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRewrite(ch.number)}
+                          disabled={isChapterActionPending(ch.number, "rewrite")}
+                          className={iconBtnClass}
+                          title={t("book.rewrite")}
+                          aria-label={t("book.rewrite")}
+                        >
+                          {isChapterActionPending(ch.number, "rewrite")
+                            ? <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                            : <RotateCcw size={14} aria-hidden="true" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSync(ch.number)}
+                          disabled={isChapterActionPending(ch.number, "sync") || ch.number !== latestPersistedChapter}
+                          className={iconBtnClass}
+                          title={data?.book.language === "en" ? "Sync truth/state from edited chapter" : "根据已编辑章节同步 truth/state"}
+                          aria-label={tr("同步状态", "Sync state")}
+                        >
+                          {isChapterActionPending(ch.number, "sync")
+                            ? <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+                            : <RefreshCw size={14} aria-hidden="true" />}
+                        </button>
+                        {ch.status === "state-degraded" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRepairState(ch.number)}
+                            disabled={isBookActionPending(`repair-state-${ch.number}`)}
+                            className={cn(iconBtnClass, "text-[var(--color-status-warning-text)]")}
+                            title={t("book.repairState")}
+                            aria-label={t("book.repairState")}
+                          >
+                            <Settings2 size={14} aria-hidden="true" />
+                          </button>
+                        )}
+                        <label className="sr-only" htmlFor={`revise-select-${ch.number}`}>{tr("AI 修订", "Revise with AI")} {ch.number}</label>
+                        <select
+                          id={`revise-select-${ch.number}`}
+                          disabled={isChapterActionPending(ch.number, "revise")}
+                          value=""
+                          onChange={(e) => {
+                            const mode = e.target.value as ReviseMode;
+                            if (mode) void handleRevise(ch.number, mode);
+                          }}
+                          className="ml-0.5 h-7 w-[74px] shrink-0 rounded-md border border-input bg-[var(--color-surface-raised)] px-1 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                          title={tr("AI 修订", "Revise with AI")}
+                          aria-label={tr("AI 修订", "Revise with AI") + ` ${ch.number}`}
+                        >
+                          <option value="" disabled>{isChapterActionPending(ch.number, "revise") ? t("common.loading") : t("book.curate")}</option>
+                          <option value="spot-fix">{t("book.spotFix")}</option>
+                          <option value="polish">{t("book.polish")}</option>
+                          <option value="rewrite">{t("book.rewrite")}</option>
+                          <option value="rework">{t("book.rework")}</option>
+                          <option value="anti-detect">{t("book.antiDetect")}</option>
+                        </select>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm border-collapse">
-            <thead>
-              <tr className="bg-muted/30 border-b border-border/50">
-                <th className="text-left px-5 py-3.5 font-bold text-[11px] uppercase tracking-widest text-muted-foreground w-16">#</th>
-                <th className="text-left px-5 py-3.5 font-bold text-[11px] uppercase tracking-widest text-muted-foreground">{t("book.manuscriptTitle")}</th>
-                <th className="text-left px-5 py-3.5 font-bold text-[11px] uppercase tracking-widest text-muted-foreground w-24">{t("book.words")}</th>
-                <th className="text-left px-5 py-3.5 font-bold text-[11px] uppercase tracking-widest text-muted-foreground w-32">{t("book.status")}</th>
-                <th className="text-right px-5 py-3.5 font-bold text-[11px] uppercase tracking-widest text-muted-foreground">{t("book.curate")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/30">
-              {pagedChapters.items.map((ch) => (
-                <tr key={ch.number} className="group hover:bg-primary/[0.02] transition-colors">
-                  <td className="px-5 py-3.5 text-muted-foreground/70 font-mono text-xs">{ch.number.toString().padStart(2, "0")}</td>
-                  <td className="px-5 py-3.5">
-                    <button
-                      type="button"
-                      onClick={() => nav.toChapter(bookId, ch.number)}
-                      className="font-serif text-lg font-medium hover:text-primary transition-colors text-left"
-                    >
-                      {ch.title || t("chapter.label").replace("{n}", String(ch.number))}
-                    </button>
-                  </td>
-                  <td className="px-5 py-3.5 text-muted-foreground font-medium tabular-nums text-xs">{(ch.wordCount ?? 0).toLocaleString()}</td>
-                  <td className="px-5 py-3.5">
-                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap ${STATUS_CONFIG[ch.status]?.color ?? "bg-muted text-muted-foreground"}`}>
-                      {STATUS_CONFIG[ch.status]?.icon}
-                      {translateChapterStatus(ch.status, t)}
-                    </div>
-                  </td>
-                  <td className="px-5 py-3.5 text-right">
-                    <div className="flex gap-1.5 justify-end opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
-                      {ch.status === "ready-for-review" && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => void handleApproveChapter(ch.number)}
-                            disabled={isChapterActionPending(ch.number, "approve")}
-                            className="p-2 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white transition-colors shadow-sm disabled:opacity-50"
-                            title={t("book.approve")}
-                            aria-label={t("book.approve")}
-                          >
-                            <Check size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRejectChapter(ch.number)}
-                            disabled={isChapterActionPending(ch.number, "reject")}
-                            className="p-2 rounded-lg bg-destructive/15 text-destructive hover:bg-destructive hover:text-white transition-colors shadow-sm disabled:opacity-50"
-                            title={t("book.reject")}
-                            aria-label={t("book.reject")}
-                          >
-                            <X size={14} />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void handleAuditChapter(ch.number)}
-                        disabled={isChapterActionPending(ch.number, "audit")}
-                        className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors shadow-sm disabled:opacity-50"
-                        title={t("book.audit")}
-                        aria-label={t("book.audit")}
-                      >
-                        {isChapterActionPending(ch.number, "audit")
-                          ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
-                          : <ShieldCheck size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleRewrite(ch.number)}
-                        disabled={isChapterActionPending(ch.number, "rewrite")}
-                        className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors shadow-sm disabled:opacity-50"
-                        title={t("book.rewrite")}
-                        aria-label={t("book.rewrite")}
-                      >
-                        {isChapterActionPending(ch.number, "rewrite")
-                          ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
-                          : <RotateCcw size={14} />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleSync(ch.number)}
-                        disabled={isChapterActionPending(ch.number, "sync") || ch.number !== latestPersistedChapter}
-                        className="p-2 rounded-lg bg-secondary text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors shadow-sm disabled:opacity-50"
-                        title={data?.book.language === "en" ? "Sync truth/state from edited chapter" : "根据已编辑章节同步 truth/state"}
-                        aria-label={tr("同步状态", "Sync state")}
-                      >
-                        {isChapterActionPending(ch.number, "sync")
-                          ? <div className="w-3.5 h-3.5 border-2 border-muted-foreground/20 border-t-muted-foreground rounded-full animate-spin" />
-                          : <RefreshCw size={14} />}
-                      </button>
-                      {ch.status === "state-degraded" && (
-                        <button
-                          type="button"
-                          onClick={() => void handleRepairState(ch.number)}
-                          disabled={isBookActionPending(`repair-state-${ch.number}`)}
-                          className="p-2 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-600 hover:text-white transition-colors shadow-sm disabled:opacity-50"
-                          title={t("book.repairState")}
-                          aria-label={t("book.repairState")}
-                        >
-                          {isBookActionPending(`repair-state-${ch.number}`)
-                            ? <div className="w-3.5 h-3.5 border-2 border-amber-600/20 border-t-amber-600 rounded-full animate-spin" />
-                            : <Settings2 size={14} />}
-                        </button>
-                      )}
-                      <select
-                        disabled={isChapterActionPending(ch.number, "revise")}
-                        value=""
-                        onChange={(e) => {
-                          const mode = e.target.value as ReviseMode;
-                          if (mode) void handleRevise(ch.number, mode);
-                        }}
-                        className="px-2 py-1.5 text-[11px] font-bold rounded-lg bg-secondary text-muted-foreground border border-border/50 outline-none hover:text-primary hover:bg-primary/10 transition-colors disabled:opacity-50 cursor-pointer"
-                        title={tr("AI 修订", "Revise with AI")}
-                      >
-                        <option value="" disabled>{isChapterActionPending(ch.number, "revise") ? t("common.loading") : t("book.curate")}</option>
-                        <option value="spot-fix">{t("book.spotFix")}</option>
-                        <option value="polish">{t("book.polish")}</option>
-                        <option value="rewrite">{t("book.rewrite")}</option>
-                        <option value="rework">{t("book.rework")}</option>
-                        <option value="anti-detect">{t("book.antiDetect")}</option>
-                      </select>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] px-3 py-2 text-xs text-muted-foreground">
+          <span className="tabular-nums">
+            {chapters.length === 0
+              ? t("book.noChapters")
+              : filteredChapters.length === 0
+                ? tr("0 条匹配", "0 matching")
+                : tr(
+                  `第 ${pagedChapters.startIndex + 1}–${pagedChapters.endIndex} 章 / 共 ${filteredChapters.length} 章`,
+                  `${pagedChapters.startIndex + 1}–${pagedChapters.endIndex} of ${filteredChapters.length}`,
+                )}
+          </span>
+          {pagedChapters.totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={pagedChapters.page <= 1}
+                aria-label={tr("上一页", "Previous page")}
+                title={tr("上一页", "Previous page")}
+                onClick={() => setChapterPage((p) => Math.max(1, p - 1))}
+                className="inline-flex size-7 items-center justify-center rounded-md border border-input bg-[var(--color-surface-raised)] text-foreground hover:bg-secondary disabled:opacity-40"
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+              </button>
+              <span className="min-w-16 text-center font-mono tabular-nums">{pagedChapters.page} / {pagedChapters.totalPages}</span>
+              <button
+                type="button"
+                disabled={pagedChapters.page >= pagedChapters.totalPages}
+                aria-label={tr("下一页", "Next page")}
+                title={tr("下一页", "Next page")}
+                onClick={() => setChapterPage((p) => Math.min(pagedChapters.totalPages, p + 1))}
+                className="inline-flex size-7 items-center justify-center rounded-md border border-input bg-[var(--color-surface-raised)] text-foreground hover:bg-secondary disabled:opacity-40"
+              >
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
 
-        {chapters.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-20 text-center">
-            <div className="w-12 h-12 rounded-full bg-muted/20 flex items-center justify-center mb-4">
-              <FileText size={20} className="text-muted-foreground/40" />
-            </div>
-            <p className="text-sm italic font-serif text-muted-foreground">
-              {t("book.noChapters")}
-            </p>
-          </div>
-        ) : filteredChapters.length === 0 ? (
-          <div className="py-12 text-center text-xs text-muted-foreground">
+        {chapters.length > 0 && filteredChapters.length === 0 && (
+          <div className="border-t border-[var(--color-border-subtle)] px-3 py-4 text-xs text-muted-foreground">
             {tr(`没有匹配“${chapterQuery}”的章节。`, `No chapters match "${chapterQuery}".`)}
-            <button type="button" onClick={() => setChapterQuery("")} className="ml-2 text-primary hover:underline">
+            <button type="button" onClick={() => setChapterQuery("")} className="ml-2 text-ink-accent hover:underline">
               {tr("清空筛选", "Clear filter")}
             </button>
           </div>
-        ) : null}
-      </div>
+        )}
+      </section>
 
       <ConfirmDialog
         open={confirmDeleteOpen}

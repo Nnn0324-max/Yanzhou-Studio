@@ -68,37 +68,30 @@ type NoticeKind = "success" | "error" | "info";
 type LiveState = "connected" | "disconnected" | "unknown" | "unavailable";
 
 const LEVEL_BADGE_CLASS: Record<LogLevel, string> = {
-  error: "border-destructive/40 bg-destructive/15 text-destructive",
-  warn: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400",
-  info: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400",
-  debug: "border-border bg-muted text-muted-foreground",
+  error: "text-[var(--color-status-danger-text)] font-semibold",
+  warn: "text-[var(--color-status-warning-text)] font-medium",
+  info: "text-[var(--color-status-info-text)]",
+  debug: "text-muted-foreground",
 };
 
 const LEVEL_ROW_CLASS: Record<LogLevel, string> = {
-  error: "border-l-destructive/70 bg-destructive/[0.04] hover:bg-destructive/[0.07]",
-  warn: "border-l-amber-500/70 hover:bg-amber-500/[0.05]",
-  info: "border-l-sky-500/40 hover:bg-muted/40",
-  debug: "border-l-transparent hover:bg-muted/30",
-};
-
-const LEVEL_DOT_CLASS: Record<LogLevel, string> = {
-  error: "bg-destructive",
-  warn: "bg-amber-500",
-  info: "bg-sky-500",
-  debug: "bg-muted-foreground/50",
+  error: "bg-[var(--color-status-danger-surface)]/35 hover:bg-[var(--color-status-danger-surface)]/60",
+  warn: "hover:bg-rail",
+  info: "hover:bg-rail",
+  debug: "hover:bg-rail",
 };
 
 const LEVEL_CHIP_ACTIVE_CLASS: Record<LogLevel, string> = {
-  error: "border-destructive/50 bg-destructive/15 text-destructive",
-  warn: "border-amber-500/50 bg-amber-500/15 text-amber-700 dark:text-amber-400",
-  info: "border-sky-500/50 bg-sky-500/15 text-sky-700 dark:text-sky-400",
-  debug: "border-border bg-muted text-foreground/80",
+  error: "border-[var(--color-status-danger-text)] bg-[var(--color-status-danger-surface)] text-[var(--color-status-danger-text)]",
+  warn: "border-[var(--color-status-warning-text)] bg-[var(--color-status-warning-surface)] text-[var(--color-status-warning-text)]",
+  info: "border-[var(--color-status-info-text)] bg-[var(--color-status-info-surface)] text-[var(--color-status-info-text)]",
+  debug: "border-[var(--color-border-strong)] bg-selected text-foreground",
 };
 
 const NOTICE_CLASS: Record<NoticeKind, string> = {
-  success: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-  error: "border-destructive/50 bg-destructive/10 text-destructive",
-  info: "border-primary/30 bg-primary/8 text-primary",
+  success: "yz-notice-success",
+  error: "yz-notice-danger",
+  info: "yz-notice-info",
 };
 
 /** 简易防抖：初始值立即生效，之后输入变化延迟 delayMs 才更新。 */
@@ -122,27 +115,27 @@ const LogRow = memo(function LogRow({
   const fullTime = formatFullLogTime(entry.timestamp);
   return (
     <div
-      className={`flex items-start gap-2 border-l-2 px-3 py-1.5 font-mono text-xs leading-5 transition-colors ${LEVEL_ROW_CLASS[entry.level]}`}
+      className={`grid grid-cols-[86px_44px_minmax(0,1fr)_40px] items-baseline gap-x-2.5 px-3 py-1 font-mono text-xs leading-5 transition-colors ${LEVEL_ROW_CLASS[entry.level]}`}
       data-seq={entry.seq}
       data-level={entry.level}
     >
       <span
-        className="min-w-[84px] shrink-0 whitespace-nowrap text-right tabular-nums text-muted-foreground"
+        className="whitespace-nowrap text-left tabular-nums text-muted-foreground"
         title={fullTime}
       >
         {formatLogTime(entry.timestamp)}
       </span>
       <span
-        className={`mt-px inline-flex w-[46px] shrink-0 items-center justify-center rounded-sm border px-1 py-0.5 text-[10px] font-semibold uppercase leading-none tracking-wide ${LEVEL_BADGE_CLASS[entry.level]}`}
+        className={`text-[11px] uppercase leading-5 ${LEVEL_BADGE_CLASS[entry.level]}`}
       >
         {entry.level}
       </span>
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <span className="shrink-0 text-primary/80">[{entry.module}]</span>
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+          <span className="shrink-0 text-accent-foreground">[{entry.module}]</span>
           {entry.phase && (
             <span
-              className="shrink-0 rounded bg-violet-500/10 px-1 text-[10px] leading-4 text-violet-600 dark:text-violet-400"
+              className="shrink-0 rounded-[3px] bg-secondary px-1 font-mono text-[11px] leading-4 text-muted-foreground"
               title={tr("阶段 phase", "Phase")}
             >
               {entry.phase}
@@ -158,14 +151,14 @@ const LogRow = memo(function LogRow({
           )}
           {entry.durationMs !== undefined && (
             <span
-              className="shrink-0 text-[10px] leading-4 tabular-nums text-sky-600 dark:text-sky-400"
+              className="shrink-0 text-[10px] leading-4 tabular-nums text-[var(--color-status-info-text)]"
               title={`durationMs: ${entry.durationMs}`}
             >
               {formatDurationMs(entry.durationMs)}
             </span>
           )}
+          <span className="min-w-[240px] flex-1 whitespace-pre-wrap break-words font-sans text-xs leading-5 text-foreground">{entry.message}</span>
         </div>
-        <div className="whitespace-pre-wrap break-words text-xs leading-5 text-foreground/90">{entry.message}</div>
         {(entry.bookId || entry.taskId || entry.sessionId) && (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] leading-4 text-muted-foreground">
             {entry.bookId && (
@@ -588,13 +581,8 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
         ? "disconnected"
         : "unknown";
 
-  const liveDotClass = liveState === "connected"
-    ? "bg-emerald-500 animate-pulse"
-    : liveState === "disconnected"
-      ? "bg-destructive"
-      : "bg-muted-foreground/40";
-  const livePillClass = liveState === "connected"
-    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+    const livePillClass = liveState === "connected"
+    ? "border-[var(--color-border-subtle)] bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)]"
     : liveState === "disconnected"
       ? "border-destructive/40 bg-destructive/10 text-destructive"
       : "border-border bg-muted/50 text-muted-foreground";
@@ -732,7 +720,10 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
     }
   };
 
+  const clearDialogPrevFocusRef = useRef<HTMLElement | null>(null);
+
   const openClearDialog = () => {
+    clearDialogPrevFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setClearError(null);
     setConfirmClear(true);
   };
@@ -841,34 +832,57 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmClear, clearing]);
 
+  // Restore focus to the trigger button when the clear confirmation dialog closes.
+  useEffect(() => {
+    if (!confirmClear) return;
+    return () => {
+      const prev = clearDialogPrevFocusRef.current;
+      clearDialogPrevFocusRef.current = null;
+      if (prev && prev.isConnected) prev.focus();
+    };
+  }, [confirmClear]);
+
+  const trapTabInClearDialog = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const focusables = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+    ).filter((el) => el.getAttribute("aria-hidden") !== "true");
+    event.preventDefault();
+    if (focusables.length === 0) return;
+    const idx = focusables.indexOf(document.activeElement as HTMLElement);
+    const next = event.shiftKey
+      ? (idx <= 0 ? focusables.length - 1 : idx - 1)
+      : (idx < 0 || idx === focusables.length - 1 ? 0 : idx + 1);
+    focusables[next]!.focus();
+  };
+
   // ── 样式片段 ────────────────────────────────────────────────────────────────
-  const inputClass = `h-8 rounded-md px-2.5 text-xs outline-none placeholder:text-muted-foreground/60 ${c.input}`;
-  const actionButtonClass = `inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40 ${c.btnSecondary}`;
-  const presetButtonClass = (active: boolean) => `h-7 rounded-md border px-2 text-[11px] transition-colors ${
+  const inputClass = "yz-input text-xs";
+  const actionButtonClass = "yz-btn yz-btn-outline text-xs";
+  const presetButtonClass = (active: boolean) => `h-7 rounded-[4px] border px-2 text-xs transition-colors ${
     active
-      ? "border-primary/50 bg-primary/10 text-primary"
-      : "border-border/60 text-muted-foreground hover:border-border hover:text-foreground"
+      ? "border-[var(--color-border-strong)] bg-selected text-accent-foreground font-medium"
+      : "border-[var(--color-border-subtle)] text-muted-foreground hover:bg-secondary hover:text-foreground"
   }`;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* 面包屑 */}
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <button type="button" onClick={nav.toDashboard} className={c.link}>{t("bread.home")}</button>
-        <span className="text-border">/</span>
+        <span>/</span>
         <span className="text-foreground">{t("logs.title")}</span>
       </div>
 
       {/* 标题 + 实时状态 + 顶部操作 */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-serif text-3xl">{t("logs.title")}</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-[20px] font-semibold leading-[1.3] text-foreground">{t("logs.title")}</h1>
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${livePillClass}`}
+              className={`inline-flex items-center rounded-[4px] border px-1.5 py-0.5 text-xs font-medium ${livePillClass}`}
               title={liveTitle}
             >
-              <span className={`h-1.5 w-1.5 rounded-full ${liveDotClass}`} />
               {liveLabel}
             </span>
           </div>
@@ -880,7 +894,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
           <button
             type="button"
             onClick={refreshHistory}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs ${c.btnSecondary}`}
+            className="yz-btn yz-btn-outline text-xs"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             {t("common.refresh")}
@@ -920,7 +934,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
             onClick={openClearDialog}
             disabled={clearing}
             title={tr("清空服务端全部日志（需二次确认）", "Clear all server-side logs (requires confirmation)")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50 ${c.btnDanger}`}
+            className="yz-btn yz-btn-outline text-xs text-danger-text border-[var(--color-status-danger-text)]"
           >
             <Trash2 className="h-3.5 w-3.5" />
             {tr("清空", "Clear")}
@@ -932,7 +946,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
       {liveState === "disconnected" && (
         <div
           role="status"
-          className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400"
+          className="yz-notice yz-notice-warning flex flex-wrap items-center gap-2"
         >
           <WifiOff className="h-4 w-4 shrink-0" />
           <span className="min-w-0 flex-1">
@@ -952,7 +966,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
       {notice && (
         <div
           role={notice.kind === "error" ? "alert" : "status"}
-          className={`flex items-start gap-2 rounded-md border px-3 py-2 text-xs ${NOTICE_CLASS[notice.kind]}`}
+          className={`yz-notice flex items-start gap-2 ${NOTICE_CLASS[notice.kind]}`}
         >
           {notice.kind === "error"
             ? <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -983,7 +997,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
       )}
 
       {/* 筛选区 */}
-      <div className={`space-y-3 rounded-lg border ${c.cardStatic} bg-card/70 p-3`}>
+      <div className="space-y-2.5 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-3">
         <div className="flex flex-col gap-2 md:flex-row md:items-center">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/70" />
@@ -1047,13 +1061,12 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                   aria-pressed={active}
                   onClick={() => setLevelSel((prev) => toggleLogLevel(prev, level))}
                   title={tr(`切换 ${level} 级别日志`, `Toggle ${level} logs`)}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium uppercase tracking-wide transition-colors ${
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-[4px] border px-2 font-mono text-[11px] font-medium uppercase tracking-wide transition-colors ${
                     active
                       ? LEVEL_CHIP_ACTIVE_CLASS[level]
-                      : "border-border/60 bg-transparent text-muted-foreground/70 hover:border-border hover:text-foreground"
+                      : "border-[var(--color-border-subtle)] bg-transparent text-muted-foreground hover:border-[var(--color-border-strong)] hover:text-foreground"
                   }`}
                 >
-                  <span className={`h-1.5 w-1.5 rounded-full ${active ? LEVEL_DOT_CLASS[level] : "bg-muted-foreground/30"}`} />
                   {level}
                   <span className="tabular-nums opacity-60">{levelCounts[level]}</span>
                 </button>
@@ -1112,16 +1125,16 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
         </div>
 
         {invalidRange && (
-          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+          <p className="text-[11px] text-[var(--color-status-warning-text)]">
             {tr("开始时间晚于结束时间，请调整时间范围。", "The start time is later than the end time. Adjust the range.")}
           </p>
         )}
       </div>
 
       {/* 日志面板 */}
-      <div className={`overflow-hidden rounded-lg border ${c.cardStatic} bg-card`}>
+      <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
         {/* 面板工具栏：统计 + 跟随状态 + 自动滚动开关 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/30 px-3 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-default)] bg-rail/60 px-3 py-2">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5 font-medium text-foreground/80">
               <Terminal className="h-3.5 w-3.5" />
@@ -1140,7 +1153,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                 <span title={tr("日志已写入本地文件", "Logs are persisted to disk")}>{tr("已落盘", "Persisted")}</span>
               ) : (
                 <span
-                  className="text-amber-600 dark:text-amber-400"
+                  className="text-[var(--color-status-warning-text)]"
                   title={tr("日志尚未写入本地文件，可能没有写入权限或写入失败", "Logs are not on disk yet — the file may be unwritable or the last write failed")}
                 >
                   {tr("未落盘", "Not on disk")}
@@ -1156,11 +1169,10 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1 text-[11px] ${
-                autoScroll && atBottom ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
+              className={`text-xs font-medium ${
+                autoScroll && atBottom ? "text-[var(--color-status-success-text)]" : "text-[var(--color-status-warning-text)]"
               }`}
             >
-              <span className={`h-1.5 w-1.5 rounded-full ${autoScroll && atBottom ? "bg-emerald-500" : "bg-amber-500"}`} />
               {followLabel}
             </span>
             <button
@@ -1169,13 +1181,13 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
               aria-checked={autoScroll}
               onClick={toggleAutoScroll}
               title={tr("开启后自动滚动到最新日志；向上滚动会临时暂停跟随", "When on, the view follows the newest log; scrolling up temporarily pauses following")}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border/70 bg-background/60 px-2 py-1 text-[11px] text-foreground/80 transition-colors hover:bg-muted/60"
+              className="inline-flex h-7 items-center gap-1.5 rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2 text-xs text-foreground transition-colors hover:bg-secondary"
             >
               <span
-                className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${autoScroll ? "bg-primary" : "bg-muted-foreground/30"}`}
+                className={`relative inline-flex h-3.5 w-6 items-center rounded-[3px] ${autoScroll ? "bg-[var(--color-action-primary)]" : "bg-[var(--color-border-strong)]"}`}
               >
                 <span
-                  className={`inline-block h-2.5 w-2.5 transform rounded-full bg-background transition-transform ${autoScroll ? "translate-x-3" : "translate-x-0.5"}`}
+                  className={`inline-block h-2.5 w-2.5 rounded-[2px] bg-white transition-transform ${autoScroll ? "translate-x-3" : "translate-x-0.5"}`}
                 />
               </span>
               {tr("自动滚动", "Auto-scroll")}
@@ -1192,15 +1204,13 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
             role="region"
             aria-label={tr("日志列表", "Log entries")}
             aria-busy={loading || loadingEarlier}
-            className="h-[min(560px,65vh)] min-h-[320px] overflow-y-auto overscroll-contain focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/40"
+            className="h-[min(600px,66vh)] min-h-[320px] overflow-y-auto overscroll-contain bg-[var(--color-surface-raised)] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-border-focus)]"
           >
             {stateKind === "loading" && <LogListSkeleton />}
 
             {stateKind === "error" && (
               <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                  <AlertTriangle className="h-5 w-5" />
-                </span>
+                <AlertTriangle className="h-5 w-5 text-danger-text" aria-hidden="true" />
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-foreground">{tr("读取日志失败", "Failed to load logs")}</p>
                   <p className="max-w-md break-words text-xs leading-relaxed text-muted-foreground">{errorMessage}</p>
@@ -1209,7 +1219,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                   type="button"
                   onClick={refreshHistory}
                   disabled={loading}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:opacity-60 ${c.btnSecondary}`}
+                  className="yz-btn yz-btn-outline text-xs"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                   {tr("重试", "Retry")}
@@ -1219,10 +1229,8 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
 
             {stateKind === "empty" && (
               <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                  <Terminal className="h-5 w-5" />
-                </span>
-                <p className="text-sm font-medium text-foreground/80">{t("logs.empty")}</p>
+                <Terminal className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+                <p className="text-[13px] font-medium text-foreground">{tr("日志缓冲区为空", "Log buffer is empty")}</p>
                 <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
                   {tr(
                     "已成功读取日志，但服务端缓冲中还没有记录。运行任务或触发一次接口请求后再刷新。",
@@ -1234,16 +1242,14 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
 
             {stateKind === "filtered-empty" && (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <span className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                  <FilterX className="h-5 w-5" />
-                </span>
+                <FilterX className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
                 <p className="text-sm font-medium text-foreground/80">
                   {tr("没有符合筛选条件的日志", "No logs match the current filters")}
                 </p>
                 <button
                   type="button"
                   onClick={clearFilters}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs ${c.btnSecondary}`}
+                  className="yz-btn yz-btn-outline text-xs"
                 >
                   <FilterX className="h-3.5 w-3.5" />
                   {tr("清空筛选", "Clear filters")}
@@ -1289,7 +1295,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
             <button
               type="button"
               onClick={jumpToLatest}
-              className="absolute bottom-3 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-primary/30 bg-card px-3 py-1.5 text-[11px] font-medium text-primary shadow-md transition-colors hover:bg-primary/10"
+              className="yz-btn yz-btn-primary absolute bottom-3 left-1/2 z-10 -translate-x-1/2 shadow-[var(--shadow-popover)]"
             >
               <ArrowDownToLine className="h-3.5 w-3.5" />
               {tr("回到最新", "Jump to latest")}
@@ -1303,7 +1309,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
         </div>
 
         {/* 加载更早 + 本地上限说明 */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-default)] bg-rail/50 px-3 py-2 text-xs text-muted-foreground">
           <div className="flex flex-wrap items-center gap-2">
             {stateKind === "list" && (
               <>
@@ -1312,7 +1318,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                   onClick={() => void handleLoadEarlier()}
                   disabled={loading || loadingEarlier || !hasEarlier || entries.length >= MAX_HISTORY_ENTRIES}
                   title={tr("使用 beforeSeq 向服务端加载更早的一页日志", "Load an older page from the server using beforeSeq")}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/70 bg-background/60 px-2 text-[11px] text-foreground/80 transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="yz-btn yz-btn-outline h-7 px-2 text-xs"
                 >
                   {loadingEarlier
                     ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1321,7 +1327,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                 </button>
                 {!hasEarlier && <span>{tr("没有更早的日志了", "No earlier logs")}</span>}
                 {entries.length >= MAX_HISTORY_ENTRIES && (
-                  <span className="text-amber-600 dark:text-amber-400">
+                  <span className="text-[var(--color-status-warning-text)]">
                     {tr(`已达到本地显示上限 ${MAX_HISTORY_ENTRIES} 条`, `Local display limit of ${MAX_HISTORY_ENTRIES} entries reached`)}
                   </span>
                 )}
@@ -1359,7 +1365,8 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
           role="dialog"
           aria-modal="true"
           aria-labelledby="log-clear-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onKeyDown={trapTabInClearDialog}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 yz-dialog-overlay"
           onClick={(event) => {
             if (event.target === event.currentTarget && !clearing) {
               setConfirmClear(false);
@@ -1367,11 +1374,9 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
             }
           }}
         >
-          <div className="w-full max-w-sm rounded-lg border border-border bg-card p-5 shadow-xl">
+          <div className="yz-dialog-popup w-full max-w-sm rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-5 shadow-[var(--shadow-dialog)]">
             <div className="flex items-start gap-3">
-              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-                <AlertTriangle className="h-4 w-4" />
-              </span>
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-danger-text" aria-hidden="true" />
               <div className="min-w-0">
                 <h2 id="log-clear-title" className="text-sm font-semibold">
                   {tr("清空全部日志？", "Clear all logs?")}
@@ -1398,7 +1403,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                   setConfirmClear(false);
                   setClearError(null);
                 }}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:opacity-50 ${c.btnSecondary}`}
+                className="yz-btn yz-btn-outline text-xs"
               >
                 {t("common.cancel")}
               </button>
@@ -1406,7 +1411,7 @@ export function LogViewer({ nav, theme, t, sse, taskId, active = true }: {
                 type="button"
                 disabled={clearing}
                 onClick={() => void handleClear()}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs disabled:opacity-50 ${c.btnDanger}`}
+                className="yz-btn yz-btn-danger text-xs"
               >
                 {clearing
                   ? <Loader2 className="h-3.5 w-3.5 animate-spin" />

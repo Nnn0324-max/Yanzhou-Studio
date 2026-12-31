@@ -19,15 +19,15 @@ export function HoldingInspect(props: {
         <ChevronLeft size={14} /> {isZh ? "返回" : "Back"}
       </button>
 
-      <div className="min-w-0 overflow-hidden rounded-xl border border-border/40 bg-secondary/30">
-        <div className="flex min-h-[180px] items-center justify-center bg-gradient-to-b from-secondary/60 to-transparent text-4xl">
+      <div className="min-w-0 overflow-hidden rounded-md border border-[var(--color-border-subtle)] bg-rail/40">
+        <div className="flex min-h-[180px] items-center justify-center bg-rail/60 text-3xl">
           {row.imageUrl ? <img src={row.imageUrl} alt="" aria-hidden="true" className="max-h-[320px] w-full object-contain" /> : <span>{generating ? "⏳" : row.glyph}</span>}
         </div>
 
         <div className="min-w-0 space-y-3 px-3 py-3">
           <div className="min-w-0">
             <div className="flex min-w-0 items-start gap-2">
-              <span className="min-w-0 flex-1 break-words text-[17px] leading-6 font-bold text-foreground">{row.label}</span>
+              <span className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-6 text-foreground">{row.label}</span>
               <span className="shrink-0 pt-0.5 text-[13px] text-muted-foreground">{kind}</span>
             </div>
             {row.summary ? <p className="mt-1 break-words text-[14px] leading-6 text-muted-foreground">{row.summary}</p> : null}
@@ -40,22 +40,22 @@ export function HoldingInspect(props: {
                   <span
                     key={stage}
                     className={`flex-1 rounded px-1 py-1 text-center text-[11px] leading-4 ${
-                      stage === lifecycle.current ? "bg-primary/20 font-bold text-primary" : "bg-secondary/40 text-muted-foreground/50"
+                      stage === lifecycle.current ? "bg-selected font-medium text-accent-foreground" : "bg-rail text-muted-foreground"
                     }`}
                   >
                     {ladderLabel[stage] ?? stage}
                   </span>
                 ))}
               </div>
-              {lifecycle.reason ? <p className="mt-1.5 break-words text-[13px] leading-5 text-emerald-300">▲ {lifecycle.reason}</p> : null}
+              {lifecycle.reason ? <p className="mt-1 break-words text-xs leading-5 text-[var(--color-status-success-text)]">▲ {lifecycle.reason}</p> : null}
             </div>
           ) : row.statusPill ? (
             <div>
               <span className="inline-block rounded-full bg-secondary/60 px-2.5 py-1 text-[14px] leading-5 font-medium text-foreground">{row.statusPill}</span>
               {row.isFresh ? (
-                <p className="mt-1.5 text-[13px] leading-5 text-emerald-300">▲ {isZh ? "刚获得" : "Just acquired"}</p>
+                <p className="mt-1 text-xs leading-5 text-[var(--color-status-success-text)]">▲ {isZh ? "刚获得" : "Just acquired"}</p>
               ) : row.changeReason ? (
-                <p className="mt-1.5 break-words text-[13px] leading-5 text-emerald-300">▲ {row.changeReason}</p>
+                <p className="mt-1 break-words text-xs leading-5 text-[var(--color-status-success-text)]">▲ {row.changeReason}</p>
               ) : null}
             </div>
           ) : null}
