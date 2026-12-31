@@ -17,6 +17,9 @@ export interface StudioTaskUsage {
 export interface StudioTaskProgress {
   readonly totalChars?: number;
   readonly elapsedMs?: number;
+  readonly completedUnits?: number;
+  readonly totalUnits?: number;
+  readonly unit?: "segments";
   readonly updatedAt: number;
 }
 
@@ -31,6 +34,7 @@ export interface StudioTaskRequest {
   readonly sessionId: string;
   readonly bookId?: string;
   readonly sessionKind?: string;
+  readonly playMode?: "guided" | "open";
   readonly actionSource?: string;
   readonly requestedIntent?: string;
   readonly actionPayload?: unknown;
@@ -296,6 +300,7 @@ export async function saveStudioTaskSnapshot(
       console.warn(
         `[studio:task-store] Failed to persist task snapshot "${snapshot.execution.id}" (${path}): ${error instanceof Error ? error.message : String(error)}`,
       );
+      throw error;
     }
   });
   writeQueues.set(path, next);

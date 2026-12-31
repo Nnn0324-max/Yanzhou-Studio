@@ -3,9 +3,10 @@ import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
 import { fetchJson, useApi } from "../hooks/use-api";
+import { useTaskCenterStore } from "../store/task-center";
 import { Download, FileText, Languages, Loader2, Play, Upload } from "lucide-react";
 
-interface Nav { toDashboard: () => void }
+interface Nav { toDashboard: () => void; toCreation: () => void }
 
 interface TranslationSummary {
   readonly projectId: string;
@@ -218,18 +219,13 @@ export function TranslationManager({ nav, theme, t }: { nav: Nav; theme: Theme; 
     setBusy("run");
     setStatus("");
     try {
-      const res = await fetchJson<TranslationRunResponse>(`/translations/${encodeURIComponent(selected.projectId)}/run`, {
+      const res = await fetchJson<{ taskId: string }>(`/translations/${encodeURIComponent(selected.projectId)}/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ batchSize: 8 }),
+        body: JSON.stringify({ batchSize: 8, background: true }),
       });
-      setStatus(isZh
-        ? `翻译 ${res.translatedSegments} 段，审校 ${res.reviewedChapters} 章。${res.skillIds?.length ? `Skill：${res.skillIds.join(" · ")}。` : ""}报告：${res.reportPath}`
-        : `Translated ${res.translatedSegments} segments, reviewed ${res.reviewedChapters} chapters. ${res.skillIds?.length ? `Skills: ${res.skillIds.join(" · ")}. ` : ""}Report: ${res.reportPath}`);
-      await refetch();
-      const updated = await fetchJson<TranslationDetailResponse>(`/translations/${encodeURIComponent(selected.projectId)}`);
-      setDetail(updated);
-      setPreviewChapterNumber(updated.chapters?.[0]?.number ?? updated.manifest.chapters[0]?.number ?? null);
+      useTaskCenterStore.getState().select(res.taskId);
+      nav.toCreation();
     } catch (err) {
       setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {

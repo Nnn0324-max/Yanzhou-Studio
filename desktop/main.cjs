@@ -15,6 +15,7 @@ mkdirSync(dataHome, { recursive: true });
 app.setPath("userData", dataHome);
 
 const sourceCommit = "52075bb97422a07315a27094c666dd87e60506b7";
+const productionCoreCommit = "9a46f831a14d9b1e18dfa88ad578b26a6f395241";
 function resourceFile(name) {
   const installed = join(process.resourcesPath, name);
   return existsSync(installed) ? installed : join(__dirname, name);
@@ -134,7 +135,7 @@ function installMenu() {
   }
   helpSubmenu.push(
     { type: "separator" },
-    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `本软件按 GNU AGPL-3.0-only 许可分发。\n基于 InkOS v1.8.0（提交 ${sourceCommit}）修改，非上游官方发行版。\n对应完整源码、构建说明与许可证随发行包提供；安装目录附 LICENSE 和第三方许可证。\n问题反馈：contact@fossradar.com` }) },
+    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `本软件按 GNU AGPL-3.0-only 许可分发。\n内置 InkOS 2.0.0 生产内核（提交 ${productionCoreCommit}）和 InkOS 1.8.0 兼容内核（提交 ${sourceCommit}）。\n对应完整源码、构建说明与许可证随发行包提供。安装目录附 LICENSE 和第三方许可证。\n问题反馈：contact@fossradar.com` }) },
   );
 
   Menu.setApplicationMenu(Menu.buildFromTemplate([

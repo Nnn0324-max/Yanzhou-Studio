@@ -71,7 +71,7 @@ try {
             foreach ($name in '快速上手.txt', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'icon.ico', 'edition.json') {
                 Copy-Item -LiteralPath (Join-Path $stage $name) -Destination $resources
             }
-            Invoke-BuildCommand 'node' @('desktop/node_modules/@electron/asar/bin/asar.js', 'pack', $stage, (Join-Path $resources 'app.asar'))
+            Invoke-BuildCommand 'node' @('desktop/node_modules/@electron/asar/bin/asar.js', 'pack', '--unpack', '**/*.{node,dll}', $stage, (Join-Path $resources 'app.asar'))
 
             if (!$PrepareOnly) {
                 Push-Location $PSScriptRoot

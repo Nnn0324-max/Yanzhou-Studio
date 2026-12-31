@@ -31,7 +31,7 @@ if (channel === "auto") {
 const updateBaseUrl = channel === "auto" ? rawUpdateBaseUrl : "";
 
 // Fail fast if required build outputs or runtime assets are missing.
-for (const pkg of ["cli", "core", "studio"]) {
+for (const pkg of ["cli", "core", "production-core", "studio"]) {
   const distDir = path.join(root, "packages", pkg, "dist");
   if (!fs.existsSync(distDir)) {
     throw new Error(`Missing build output directory: ${distDir}. Run pnpm build first.`);
@@ -63,7 +63,7 @@ function loadPackage(folder) {
   const entry = { manifest, dependencies };
   packageEntries.set(folder, entry);
   const required = manifest.name === "@actalk/inkos-studio"
-    ? Object.fromEntries(Object.entries(manifest.dependencies).filter(([name]) => ["@actalk/inkos-core", "@hono/node-server", "hono"].includes(name)))
+    ? Object.fromEntries(Object.entries(manifest.dependencies).filter(([name]) => ["@actalk/inkos-core", "@yanzhou/production-core", "@hono/node-server", "hono"].includes(name)))
     : manifest.dependencies ?? {};
   const all = { ...manifest.peerDependencies, ...required, ...manifest.optionalDependencies };
   for (const name of Object.keys(all)) {

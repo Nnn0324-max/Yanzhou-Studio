@@ -3,6 +3,7 @@ import { useHashRoute } from "./hooks/use-hash-route";
 import type { HashRoute } from "./hooks/use-hash-route";
 import { Sidebar } from "./components/Sidebar";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ProductionForm } from "./pages/ProductionForm";
 import { Dashboard } from "./pages/Dashboard";
 import { BookCreate } from "./pages/BookCreate";
 import { ChatPage } from "./pages/ChatPage";
@@ -90,6 +91,7 @@ export function pageKeyOf(route: HashRoute): string {
     case "creation":
       return route.page;
     case "book": return `book:${route.bookId}`;
+    case "production-form": return `production-form:${route.mode}`;
     case "book-settings": return `book-settings:${route.bookId}`;
     case "chapter": return `chapter:${route.bookId}:${route.chapterNumber}`;
     case "analytics": return `analytics:${route.bookId}`;
@@ -177,6 +179,7 @@ function resolveHeaderLabel(
     case "book-create":
     case "book-create-form":
       return t("bread.newBook");
+    case "production-form": return tr("创作表单", "Creation form");
     case "book":
       return bookTitleMap.get(route.bookId) ?? route.bookId;
     case "book-settings":
@@ -329,6 +332,7 @@ export function App() {
     toBookSettings: (bookId: string) => setRoute({ page: "book-settings", bookId }),
     toBookCreate: () => setRoute({ page: "book-create" }),
     toBookCreateForm: () => setRoute({ page: "book-create-form" }),
+    toProductionForm: (mode: import("./shared/creation-form-modes").DirectCreationMode) => setRoute({ page: "production-form", mode }),
     toChapter: (bookId: string, chapterNumber: number) =>
       setRoute({ page: "chapter", bookId, chapterNumber }),
     toAnalytics: (bookId: string) => setRoute({ page: "analytics", bookId }),
@@ -522,6 +526,8 @@ export function App() {
         return <div className={flowPad}><Dashboard nav={nav} sse={sseStatus} theme={theme} t={t} active={isActive} /></div>;
       case "book-create":
         return <div className={fill}><ChatPage mode="book-create" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
+      case "production-form":
+        return <div className={flowPad}><ProductionForm key={pageRoute.mode} mode={pageRoute.mode} nav={nav} /></div>;
       case "book-create-form":
         return <div className={flowPad}><BookCreate nav={nav} theme={theme} t={t} active={isActive} /></div>;
       case "chat":

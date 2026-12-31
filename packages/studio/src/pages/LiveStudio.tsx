@@ -33,6 +33,7 @@ import { formatElapsed, formatKernelDisplay, ModelStatusBar } from "../component
 import { StatusBadge } from "../components/primitives";
 import { REASONING_EFFORT_LABELS } from "../hooks/use-reasoning-effort";
 import { MARKDOWN_GRID_COMPONENTS } from "../components/markdown-grid-table";
+import { setProjectChatSessionId } from "./chat-page-state";
 
 const streamdownPlugins = { cjk };
 
@@ -42,13 +43,15 @@ interface CreationNav {
   toDashboard: () => void;
   toBookCreate: () => void;
   toLogs?: (taskId?: string) => void;
+  toFilmStudio?: (id: string) => void;
 }
 
-const ACTIVE_STATUSES = new Set(["running", "processing"]);
+const ACTIVE_STATUSES = new Set(["running", "processing", "cancelling"]);
 
 const STATUS_META: Record<string, { readonly label: string; readonly icon: React.ReactNode; readonly tone: string }> = {
   running: { label: "执行中", icon: <Loader2 size={14} className="animate-spin" />, tone: "text-primary bg-primary/10 border-primary/25" },
   processing: { label: "执行中", icon: <Loader2 size={14} className="animate-spin" />, tone: "text-primary bg-primary/10 border-primary/25" },
+  cancelling: { label: "正在停止", icon: <Loader2 size={14} className="animate-spin" />, tone: "text-muted-foreground bg-muted/60 border-border" },
   completed: { label: "已完成", icon: <CheckCircle2 size={14} />, tone: "text-[var(--color-status-success-text)] bg-[var(--color-status-success-surface)] border-[var(--color-border-subtle)]" },
   error: { label: "执行失败", icon: <XCircle size={14} />, tone: "text-destructive bg-destructive/10 border-destructive/25" },
   cancelled: { label: "已取消", icon: <Square size={13} />, tone: "text-muted-foreground bg-muted/60 border-border" },
@@ -558,7 +561,7 @@ export function LiveStudio({
           notify({ kind: "info", title: "已请求停止任务", detail: "已写入磁盘的章节与状态文件会保留。" });
         }
       } else {
-        const result = await fetchJson<{ accepted?: boolean; message?: string }>(
+        const result = await fetchJson<{ accepted?: boolean; message?: string; taskId?: string; skipped?: boolean }>(
           `/tasks/${encodeURIComponent(taskId)}/retry`,
           {
             method: "POST",
@@ -570,7 +573,10 @@ export function LiveStudio({
           const msg = result.message ?? "服务端未接受本次任务请求。";
           setActionError(msg);
           notify({ kind: "error", title: action === "resume" ? "恢复任务未接受" : "重试任务未接受", detail: msg });
+        } else if (result.skipped) {
+          notify({ kind: "info", title: "已有结果", detail: result.message });
         } else {
+          if (result.taskId) selectTask(result.taskId);
           notify({
             kind: "success",
             title: action === "resume" ? "已从检查点恢复任务" : "已提交重试任务",
@@ -613,6 +619,9 @@ export function LiveStudio({
 
   const logs = selectedTask?.execution.logs ?? [];
   const stageList = stageViews(selectedTask, preview?.stages ?? []);
+  const completedStages = stageList.filter((stage) => stage.status === "completed").length;
+  const progress = preview?.progress ?? selectedTask?.execution.progress;
+  const hasUnitProgress = (progress?.totalUnits ?? 0) > 0;
   const activeStage = stageList.find((stage) => stage.status === "active");
   const activeStageElapsedMs = activeStage?.progress?.elapsedMs;
   const progressChars = preview?.progress?.totalChars ?? selectedTask?.execution.progress?.totalChars;
@@ -627,6 +636,7 @@ export function LiveStudio({
   const sseDisconnected = sse?.connected === false;
   const chapterCount = preview?.chaptersWritten ?? 0;
   const selectedBookId = preview?.bookId ?? selectedTask?.bookId;
+  const details = selectedTask?.execution.details as { projectId?: string } | undefined;
   const checkpoint = preview?.checkpoint ?? selectedTask?.execution.checkpoint ?? null;
   const isBusy = busyAction !== null;
 
@@ -994,6 +1004,21 @@ export function LiveStudio({
           )}
 
           {/* Preview body container — always rendered with generous non-zero height */}
+          {selectedTask && (
+            <div className="shrink-0 border-b border-border px-4 py-2" data-testid="task-progress">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{phaseText}</span>
+                <span className="tabular-nums">{hasUnitProgress ? `${progress?.completedUnits ?? 0} / ${progress?.totalUnits} 段`
+                  : stageList.length > 0 ? `${completedStages} / ${stageList.length} 阶段` : selectedRunning ? "执行中" : ""}</span>
+              </div>
+              {(selectedRunning || selectedTask.execution.status === "completed" || completedStages > 0 || hasUnitProgress) && (
+                <progress className="mt-1 block h-1.5 w-full accent-primary" aria-label="创作进度"
+                  max={hasUnitProgress ? progress?.totalUnits : stageList.length || 1}
+                  value={hasUnitProgress ? progress?.completedUnits ?? 0
+                    : stageList.length > 0 ? completedStages : selectedTask.execution.status === "completed" ? 1 : undefined} />
+              )}
+            </div>
+          )}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="creation-preview-body">
             {!selectedTask ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center text-xs text-muted-foreground">
@@ -1163,7 +1188,7 @@ export function LiveStudio({
                   >
                     {busyAction === "stop" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Square size={12} aria-hidden="true" />} 停止任务
                   </button>
-                ) : (
+                ) : selectedTask.execution.status === "error" || selectedTask.execution.status === "cancelled" ? (
                   <>
                     <button
                       type="button"
@@ -1186,16 +1211,17 @@ export function LiveStudio({
                       </button>
                     )}
                   </>
+                ) : null}
+                {selectedTask.requestedIntent === "interactive_film_create" && details?.projectId && nav.toFilmStudio && (
+                  <button type="button" className="yz-btn yz-btn-secondary h-7 text-xs" onClick={() => nav.toFilmStudio?.(details.projectId!)}>打开影游工作台</button>
                 )}
-                <button
-                  type="button"
-                  disabled
-                  title="当前内核不支持暂停/继续"
-                  className="yz-btn h-7 border border-[var(--color-border-subtle)] bg-well text-xs text-muted-foreground"
-                >
-                  <Pause size={12} aria-hidden="true" /> 暂停
-                </button>
-                {selectedBookId && (
+                {selectedTask.requestedIntent === "play_start" && selectedTask.execution.status === "completed" && (
+                  <button type="button" className="yz-btn yz-btn-secondary h-7 text-xs" onClick={() => {
+                    setProjectChatSessionId(selectedTask.sessionId);
+                    nav.toChat();
+                  }}>进入互动会话</button>
+                )}
+                {selectedBookId && selectedTask.execution.tool !== "translation_run" && (
                   <button
                     type="button"
                     data-testid="task-open-book"

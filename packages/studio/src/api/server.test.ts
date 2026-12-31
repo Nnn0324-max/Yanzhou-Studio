@@ -64,6 +64,21 @@ const createShortFictionRunToolMock = vi.fn((_pipeline: unknown, _root: string, 
     },
   })),
 }));
+
+vi.mock("@yanzhou/production-core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@yanzhou/production-core")>();
+  return {
+    ...actual,
+    createShortFictionRunTool: createShortFictionRunToolMock,
+    createLLMTranslationModel: createLLMTranslationModelMock,
+    executeExplicitCapabilityTool: async (input: Parameters<typeof actual.executeExplicitCapabilityTool>[0]) => {
+      if (input.binding.actionId !== "short_fiction_run") return actual.executeExplicitCapabilityTool(input);
+      const result = await input.tool.execute(input.episodeId ?? "test", input.parameters, input.signal, input.onUpdate);
+      return { summary: result.content.find((part) => part.type === "text")?.text, data: result.details };
+    },
+  };
+});
+
 function derivativeCreationToolMock(
   name: string,
   creationKind: string,
@@ -600,6 +615,7 @@ describe("createStudioServer daemon lifecycle", () => {
         passed: true,
         summary: "OK",
         issues: [],
+        observations: [],
       })),
     });
     createShortFictionRunToolMock.mockClear();
@@ -3746,8 +3762,10 @@ describe("createStudioServer daemon lifecycle", () => {
     return actual;
   }
 
-  function hangingShortFictionTool(): { resolveShort: () => void } {
-    const handle = { resolveShort: () => undefined as void };
+  function hangingShortFictionTool(): { started: Promise<void>; resolveShort: () => void } {
+    let notifyStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+    const handle = { started, resolveShort: () => undefined as void };
     createShortFictionRunToolMock.mockImplementationOnce(() => ({
       name: "short_fiction_run",
       execute: vi.fn(() => new Promise((resolve) => {
@@ -3759,6 +3777,7 @@ describe("createStudioServer daemon lifecycle", () => {
             finalMarkdownPath: "shorts/rainy-archive/final/full.md",
           },
         });
+        notifyStarted();
       })),
     }));
     return handle;
@@ -3801,6 +3820,7 @@ describe("createStudioServer daemon lifecycle", () => {
       expect.objectContaining({ role: "user", content: instruction }),
     ]);
 
+    await handle.started;
     handle.resolveShort();
     const response = await pendingTask;
     expect(response.status).toBe(200);
@@ -3867,6 +3887,7 @@ describe("createStudioServer daemon lifecycle", () => {
       },
     ] as never, "任务进度如何？", { sessionKind: "short" });
 
+    await handle.started;
     handle.resolveShort();
     const response = await pendingTask;
     expect(response.status).toBe(200);

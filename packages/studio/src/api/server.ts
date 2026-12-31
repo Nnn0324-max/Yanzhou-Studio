@@ -94,7 +94,6 @@ import {
   createInteractiveFilmCreationTool,
   createPlayStartTool,
   createScriptCreationTool,
-  createShortFictionRunTool,
   createStoryboardCreationTool,
   createTranslationCreateTool,
   createFanficBookTool,
@@ -139,9 +138,21 @@ import {
   type SessionKind,
   type AgentSessionAttachment,
 } from "@actalk/inkos-core";
+import {
+  applyGraphDelta as applyV2GraphDelta,
+  loadStoryGraph as loadV2StoryGraph,
+  listWorkManifests,
+  createTranslationProjectFromFile as createV2Translation,
+  loadTranslationManifest as loadV2Translation,
+  loadTranslationChapter as loadV2TranslationChapter,
+  writeTranslationExport as exportV2Translation,
+  createLLMTranslationModel as createV2TranslationModel,
+  runTranslationProject as runV2Translation,
+} from "@yanzhou/production-core";
+import { kernelAction, kernelWorkId, productionStages, observeProductionStage, taskWorkId, productionArtifactPaths } from "./production-kernel.js";
 import { isConfirmedProductionAction } from "../shared/confirmed-production.js";
 import { isLikelyFailedToolResult, summarizeToolResult } from "../shared/tool-result.js";
-import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSafeBookId } from "./safety.js";
 import { ApiError } from "./errors.js";
@@ -164,6 +175,7 @@ import {
   loadStudioTaskSnapshot,
   saveStudioTaskSnapshot,
   type StudioTaskArtifact,
+  type StudioTaskProgress,
   type StudioTaskExecution,
   type StudioTaskRequest,
   type StudioTaskSnapshot,
@@ -517,7 +529,8 @@ function normalizeProjectGeneratedPath(root: string, rawPath: string, code: stri
   }
 
   const allowedRoots = ["dramas/", "storyboards/", "interactive-films/", "shorts/", "covers/"];
-  if (!allowedRoots.some((prefix) => relPath.startsWith(prefix))) {
+  const workArtifact = /^works\/([^/]+)\/source\//u.exec(relPath);
+  if (!(workArtifact && isSafeBookId(workArtifact[1]!)) && !allowedRoots.some((prefix) => relPath.startsWith(prefix))) {
     throw new ApiError(400, code, "Only generated writing artifacts can be opened");
   }
 
@@ -1152,7 +1165,7 @@ interface CollectedToolExec {
   startedAt: number;
   completedAt?: number;
   phase?: string;
-  progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
+  progress?: StudioTaskProgress;
   model?: string;
   service?: string;
   kernel?: string;
@@ -1266,6 +1279,7 @@ function toolResultText(result: unknown, lang: StudioLanguage = "zh"): string {
 
 async function executeConfirmedProductionAction(args: {
   readonly pipeline: PipelineRunner;
+  readonly pipelineConfig: PipelineConfig;
   readonly root: string;
   readonly sessionId: string;
   readonly bookId: string | null;
@@ -1300,7 +1314,6 @@ async function executeConfirmedProductionAction(args: {
     requestedSkillActivations,
   );
   let tool: ReturnType<typeof createSubAgentTool>
-    | ReturnType<typeof createShortFictionRunTool>
     | ReturnType<typeof createGenerateCoverTool>
     | ReturnType<typeof createScriptCreationTool>
     | ReturnType<typeof createStoryboardCreationTool>
@@ -1313,7 +1326,8 @@ async function executeConfirmedProductionAction(args: {
     | ReturnType<typeof createPlayStartTool>
     | ReturnType<typeof createDraftStructureTool>
     | ReturnType<typeof createConnectChoiceTool>
-    | ReturnType<typeof createRemoveNodeTool>;
+    | ReturnType<typeof createRemoveNodeTool>
+    | undefined;
   let params: Record<string, unknown>;
   let agent: string | undefined;
 
@@ -1339,13 +1353,9 @@ async function executeConfirmedProductionAction(args: {
     const payload = actionPayload?.shortRun;
     const direction = payload?.direction?.trim() || args.instruction.trim();
     if (!direction) throw new ApiError(400, "CONFIRMED_ACTION_PAYLOAD_INCOMPLETE", pick(lang, "确认短篇缺少方向，请重新生成确认卡。", "The short fiction confirmation is missing a direction. Regenerate the confirmation card."));
-    tool = createShortFictionRunTool(args.pipeline, args.root, {
-      actionPayload,
-      language: lang,
-      defaultSkills: productionSkills("shortWriting"),
-    });
     params = {
       direction,
+      ...(payload?.title ? { title: payload.title } : {}),
       ...(payload?.reference ? { reference: payload.reference } : {}),
       ...(payload?.storyId ? { storyId: payload.storyId } : {}),
       ...(payload?.chapters ? { chapters: payload.chapters } : {}),
@@ -1607,12 +1617,13 @@ async function executeConfirmedProductionAction(args: {
   }
 
   const nowStart = Date.now();
-  const stageLabels = agent ? pipelineStages(agent, lang) : undefined;
+  const toolName = tool?.name ?? "short_fiction_run";
+  const stageLabels = productionStages(args.requestedIntent, lang) ?? (agent ? pipelineStages(agent, lang) : undefined);
   const exec: CollectedToolExec = {
     id,
-    tool: tool.name,
+    tool: toolName,
     agent,
-    label: resolveToolLabel(tool.name, agent, lang),
+    label: resolveToolLabel(toolName, agent, lang),
     status: "running",
     args: params,
     stages: stageLabels?.map((label, idx) => ({
@@ -1631,7 +1642,7 @@ async function executeConfirmedProductionAction(args: {
   args.broadcast("tool:start", {
     sessionId: args.streamSessionId,
     id,
-    tool: tool.name,
+    tool: toolName,
     args: params,
     stages: exec.stages?.map(stage => stage.label),
     background: true,
@@ -1639,18 +1650,22 @@ async function executeConfirmedProductionAction(args: {
   });
 
   try {
-    const result = await tool.execute(
+    const update = (partialResult: unknown) => {
+      const progress = toolResultText(partialResult, lang);
+      if (progress) {
+        observeProductionStage(args.requestedIntent, exec, progress);
+        exec.logs = [...(exec.logs ?? []), progress].slice(-80);
+        if (!productionStages(args.requestedIntent, lang)) args.onPreviewText?.(progress);
+      }
+      void args.onTaskChange(exec).catch(() => undefined);
+    };
+    const kernel = kernelAction({ ...args, params });
+    if (!kernel && !tool) throw new Error(`No production tool for ${args.requestedIntent}`);
+    const result = kernel ? await kernel(update) : await tool!.execute(
       id,
       params as never,
       args.signal,
-      (partialResult: unknown) => {
-        const progress = toolResultText(partialResult, lang);
-        if (progress) {
-          exec.logs = [...(exec.logs ?? []), progress].slice(-80);
-          args.onPreviewText?.(progress);
-        }
-        void args.onTaskChange(exec).catch(() => undefined);
-      },
+      update,
     );
     if (args.signal.aborted) {
       throw new Error("Task aborted");
@@ -1677,7 +1692,10 @@ async function executeConfirmedProductionAction(args: {
     exec.completedAt = finishedAt;
     exec.result = toolResultText(result, lang);
     exec.details = details;
-    exec.stages = exec.stages?.map((stage) => ({
+    exec.phase = undefined;
+    exec.saveStatus = resultIsError ? "pending" : "saved";
+    if (resultIsError) exec.error = exec.result;
+    if (!resultIsError) exec.stages = exec.stages?.map((stage) => ({
       ...stage,
       status: "completed" as const,
       startedAt: stage.startedAt ?? exec.startedAt,
@@ -1687,7 +1705,7 @@ async function executeConfirmedProductionAction(args: {
     args.broadcast("tool:end", {
       sessionId: args.streamSessionId,
       id,
-      tool: tool.name,
+      tool: toolName,
       result,
       details: exec.details,
       isError: resultIsError,
@@ -1703,11 +1721,12 @@ async function executeConfirmedProductionAction(args: {
     exec.status = cancelled ? "cancelled" : "error";
     exec.completedAt = Date.now();
     exec.error = finalMessage;
+    exec.phase = undefined;
     await args.onTaskChange(exec);
     args.broadcast("tool:end", {
       sessionId: args.streamSessionId,
       id,
-      tool: tool.name,
+      tool: toolName,
       result,
       isError: true,
     });
@@ -3621,6 +3640,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- 创作现场：统一任务查询 / 停止 / 重试 / 实时产物预览 ---
 
   const resolveTaskBookId = (task: StudioTaskSnapshot): string | undefined => {
+    if (task.execution.tool === "translation_run") return undefined;
     if (task.bookId && isSafeBookId(task.bookId)) return task.bookId;
     const requestBookId = task.execution.request?.bookId;
     if (requestBookId && isSafeBookId(requestBookId)) return requestBookId;
@@ -3634,9 +3654,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   const taskBookTitleFromRequest = (task: StudioTaskSnapshot): string | undefined => {
     if (task.bookTitle) return task.bookTitle;
     const payload = task.execution.request?.actionPayload as Record<string, unknown> | undefined;
-    const createBook = payload?.createBook as { readonly title?: unknown } | undefined;
-    if (typeof createBook?.title === "string" && createBook.title.trim()) return createBook.title.trim();
-    return undefined;
+    for (const value of Object.values(payload ?? {})) {
+      if (value && typeof value === "object" && "title" in value && typeof value.title === "string" && value.title.trim()) {
+        return value.title.trim();
+      }
+    }
+    const title = task.execution.args?.title;
+    return typeof title === "string" ? title : undefined;
   };
 
   const readBoundedText = async (filePath: string, maxChars: number): Promise<{ readonly content: string; readonly chars: number; readonly truncated: boolean; readonly mtimeMs: number } | null> => {
@@ -3682,11 +3706,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   const deriveTaskPhase = (task: StudioTaskSnapshot, lang: StudioLanguage): string => {
     const execution = task.execution;
-    if (execution.phase) return execution.phase;
     if (execution.status === "cancelling") return pick(lang, "正在停止", "Stopping");
     if (execution.status === "completed") return pick(lang, "已完成", "Completed");
     if (execution.status === "cancelled") return pick(lang, "已取消", "Cancelled");
     if (execution.status === "error") return pick(lang, "执行失败", "Failed");
+    if (execution.phase) return execution.phase;
     const stages = execution.stages ?? [];
     const completed = stages.filter((stage) => stage.status === "completed").length;
     const nextPending = stages.find((stage) => stage.status !== "completed");
@@ -3811,6 +3835,45 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       }
     }
 
+    for (const artifact of productionArtifactPaths(task)) {
+      const file = join(root, artifact.path);
+      const [realRoot, realFile] = await Promise.all([realpath(root), realpath(file)]).catch(() => []);
+      if (!realRoot || !realFile) continue;
+      const fromRoot = relative(realRoot, realFile);
+      if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) continue;
+      const data = await readBoundedText(file, 24000);
+      if (!data) continue;
+      artifacts.push({
+        id: artifact.path,
+        kind: artifact.kind,
+        title: pick(lang, artifact.zh, artifact.en),
+        state: execution.status === "completed" ? "saved" : "candidate",
+        content: data.content,
+        chars: data.chars,
+        truncated: data.truncated,
+        updatedAt: data.mtimeMs,
+      });
+    }
+    const details = execution.details as Record<string, unknown> | undefined;
+    if (task.requestedIntent === "play_start" && typeof details?.sceneText === "string") {
+      artifacts.push({ id: "play:opening", kind: "other", title: pick(lang, "互动开场", "Opening scene"),
+        state: "saved", content: details.sceneText, updatedAt: task.updatedAt });
+    }
+    const translationId = execution.args?.translationId;
+    if (execution.tool === "translation_run" && typeof translationId === "string" && isSafeBookId(translationId)) {
+      const v2 = await isV2Translation(translationId);
+      const manifest = await (v2 ? loadV2Translation : loadTranslationManifest)(root, translationId).catch(() => null);
+      const reader = v2 ? loadV2TranslationChapter : loadTranslationChapter;
+      for (const chapter of (manifest?.chapters ?? []).slice(-16)) {
+        const text = await reader(root, chapter.translatedPath).catch(() => null);
+        const content = text?.segments.map((segment) => segment.target?.trim()).filter(Boolean).join("\n\n");
+        if (!content) continue;
+        artifacts.push({ id: `translation:${chapter.number}`, kind: "other", title: text?.title ?? chapter.title,
+          state: "saved", content: content.slice(0, 24000), chars: content.length, truncated: content.length > 24000,
+          updatedAt: task.updatedAt });
+      }
+    }
+
     // 保留任务快照中已记录的 diff / 候选产物。
     for (const savedArtifact of execution.artifacts ?? []) {
       const normalizedKind = savedArtifact.kind === "characters" ? "character" : savedArtifact.kind;
@@ -3851,7 +3914,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       live: isTaskLive(execution.id),
       stages: execution.stages ?? [],
       progress: execution.progress ?? null,
-      checkpoint: execution.checkpoint ?? null,
+      checkpoint: execution.checkpoint ?? (artifacts.some((artifact) => artifact.state === "candidate")
+        && taskWorkId(task.requestedIntent, execution.request?.actionPayload)
+        ? { label: pick(lang, "已保存阶段产物", "Stage artifacts saved"), at: task.updatedAt }
+        : null),
       saveStatus: execution.saveStatus ?? (running ? "saving" : execution.status === "completed" ? "saved" : "pending"),
       chaptersWritten,
       ...(chaptersTotal ? { chaptersTotal } : {}),
@@ -3991,10 +4057,32 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const request = task.execution.request;
       const bookId = resolveTaskBookId(task);
       const tool = task.execution.tool;
+      if (task.execution.status === "completed") {
+        return c.json({ error: { code: "TASK_ALREADY_COMPLETED", message: "任务已完成。" } }, 409);
+      }
 
       // 同步检查书级占用锁：在返回 202 前直接拦截并发操作并返回 409。
       if (bookId && activeBookOperations.has(bookId)) {
         return c.json({ error: { code: "BOOK_BUSY", message: `作品 "${bookId}" 已有任务在运行，请等待完成或先停止。` } }, 409);
+      }
+
+      const operationRoutes: Record<string, { path: string; payload: string }> = {
+        fanfic_init: { path: "/fanfic/init", payload: "fanficCreate" },
+        spinoff_create: { path: "/spinoff/init", payload: "spinoffCreate" },
+        imitation_create: { path: "/imitation/init", payload: "imitationCreate" },
+      };
+      const operation = task.sessionId.startsWith("op:") ? operationRoutes[tool] : undefined;
+      const translationId = task.execution.args?.translationId;
+      if (operation || (tool === "translation_run" && typeof translationId === "string")) {
+        const path = operation?.path ?? `/translations/${encodeURIComponent(String(translationId))}/run`;
+        const parameters = request?.actionPayload as Record<string, unknown> | undefined;
+        const response = await app.request(`http://localhost/api/v1${path}`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(operation ? parameters?.[operation.payload] : { ...parameters, background: true }),
+        });
+        if (!response.ok) return response;
+        const submitted = await response.json() as { taskId?: string; bookId?: string };
+        return c.json({ accepted: true, retryMode, taskId: submitted.taskId, bookId: submitted.bookId }, 202);
       }
 
       // 书级操作（写下一章/草稿/修订/重写）按原参数重放对应接口。
@@ -4080,6 +4168,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       }
       const payload = {
         instruction: request.instruction,
+        background: true,
         activeBookId: request.bookId,
         sessionId: task.sessionId,
         sessionKind: request.sessionKind,
@@ -4087,6 +4176,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         requestedIntent: request.requestedIntent,
         actionPayload,
         requestedSkills: request.requestedSkills,
+        playMode: request.playMode,
         disabledSkills: request.disabledSkills,
         ...(request.model ? { model: request.model } : {}),
         ...(request.service ? { service: request.service } : {}),
@@ -4098,19 +4188,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       }));
-      void replay.then(async (response) => {
-        if (!response.ok) {
-          const text = await response.text().catch(() => "");
-          recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, code: "TASK_RETRY_REJECTED", message: `重试请求被拒绝（${response.status}）：${text.slice(0, 200)}` });
-          broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, error: text.slice(0, 300) });
-        }
-      }).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        recordLog({ level: "error", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, code: "TASK_RETRY_FAILED", message: `重试请求失败：${message}` });
-        broadcast("task:retry:error", { taskId: task.execution.id, sessionId: task.sessionId, error: message });
-      });
-      recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId, phase: retryMode === "resume" ? "继续执行" : "重试", message: "从检查点重新执行创作任务。" });
-      return c.json({ accepted: true, mode: "agent", retryMode, sessionId: task.sessionId }, 202);
+      const response = await replay;
+      if (!response.ok) return response;
+      const queued = await response.json() as { taskId?: string };
+      recordLog({ level: "info", module: "task", source: "task", taskId: task.execution.id, sessionId: task.sessionId,
+        code: "TASK_RETRY_ACCEPTED", message: "已提交创作任务。" });
+      return c.json({ accepted: true, mode: "agent", retryMode, sessionId: task.sessionId, taskId: queued.taskId }, 202);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: { code: "TASK_RETRY_FAILED", message: `重试任务失败：${message}` } }, 500);
@@ -4135,7 +4218,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     readonly model?: string;
     readonly service?: string;
     readonly reasoningEffort?: string;
-    readonly onProgressSink?: (sink: (progress: { status?: string; elapsedMs?: number; totalChars?: number }) => void) => void;
+    readonly onProgressSink?: (sink: (progress: Omit<StudioTaskProgress, "updatedAt"> & { status?: string }) => void) => void;
+    readonly onReady?: () => void;
     readonly run: (signal: AbortSignal) => Promise<string | {
       readonly text?: string;
       readonly checkpointLabel?: string;
@@ -4209,7 +4293,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     spec.onProgressSink?.((progress) => {
       exec.progress = {
         totalChars: progress.totalChars ?? 0,
-        elapsedMs: progress.elapsedMs ?? 0,
+        elapsedMs: progress.elapsedMs ?? Date.now() - startTime,
+        completedUnits: progress.completedUnits,
+        totalUnits: progress.totalUnits,
+        unit: progress.unit,
         updatedAt: Date.now(),
       };
       const nextPhase = progress.status === "streaming"
@@ -4228,7 +4315,6 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         }, 50);
       }
     });
-    void persist(true).catch(() => undefined);
     recordLog({
       level: "info",
       module: "task",
@@ -4240,6 +4326,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       message: `${spec.label}已开始。`,
     });
     try {
+      const initialWrite = persist(true);
+      if (spec.onReady) {
+        await initialWrite;
+        spec.onReady();
+      } else {
+        void initialWrite.catch(ignoreRejection);
+      }
       const output = await localAgentPhaseContext.run(
         { sessionId: spec.sessionId, taskId: spec.id, bookId: spec.bookId },
         () => spec.run(controller.signal),
@@ -6572,6 +6665,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       activeBookId?: string;
       sessionId?: string;
       clientRequestId?: unknown;
+      background?: boolean;
       sessionKind?: string;
       actionSource?: string;
       requestedIntent?: string;
@@ -6628,7 +6722,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
     const actionSource = normalizeStudioActionSource(reqActionSource);
     const requestedIntent = normalizeStudioRequestedIntent(reqRequestedIntent);
-    const actionPayload = normalizeStudioActionPayload(reqActionPayload);
+    let actionPayload = normalizeStudioActionPayload(reqActionPayload);
     const requestedSkills = normalizeStudioSkillIdList(reqRequestedSkills, "requestedSkills");
     const disabledSkills = normalizeStudioSkillIdList(reqDisabledSkills, "disabledSkills");
     const playMode = normalizeStudioPlayMode(reqPlayMode);
@@ -6832,6 +6926,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 由此带上任务 id。同会话并行聊天轮的 pipeline 是另一次请求单独构建的、
       // 不带这个 id，前端才能把任务日志与聊天轮工具日志分开归属。
       const confirmedTaskId = confirmedIntent ? `direct-${confirmedIntent}-${randomUUID()}` : undefined;
+      if (confirmedIntent && confirmedTaskId) {
+        actionPayload = kernelWorkId(confirmedIntent, actionPayload, confirmedTaskId);
+      }
       const taskBookTitle = confirmedIntent === "create_book" && typeof actionPayload?.createBook?.title === "string"
         ? actionPayload.createBook.title.trim()
         : undefined;
@@ -6853,7 +6950,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             ...(requestedSkills ? { requestedSkills } : {}),
             ...(disabledSkills ? { disabledSkills } : {}),
             language: surfaceLanguage,
-            instruction: instruction.slice(0, 12000),
+            instruction,
+            ...(playMode ? { playMode } : {}),
             model: reqModel ?? config.llm.model,
             service: configuredEntry?.service ?? reqService ?? config.llm.service ?? config.llm.provider,
             ...(reqReasoningEffort ? { reasoningEffort: reqReasoningEffort } : {}),
@@ -6890,7 +6988,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         ...(typeof extra?.contextWindow === "number" ? { contextWindow: extra.contextWindow } : {}),
       });
 
-      const pipeline = new PipelineRunner(await buildPipelineConfig({
+      const pipelineConfig = await buildPipelineConfig({
         client: pipelineClient,
         model: reqModel ?? config.llm.model,
         currentConfig: config,
@@ -6917,7 +7015,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             }
           },
         } : {}),
-      }));
+      });
+      const pipeline = new PipelineRunner(pipelineConfig);
 
       if (confirmedIntent && confirmedTaskId) {
         const productionTaskBusyResponse = () => {
@@ -6946,6 +7045,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const taskId = confirmedTaskId;
         const taskController = new AbortController();
         activeConfirmedTasks.set(taskId, taskController);
+        let accept: (response: Response) => void = () => undefined;
+        const accepted = new Promise<Response>((resolveAccepted) => { accept = resolveAccepted; });
+        const run = async () => {
         let pendingBookId: string | null = null;
         try {
           // 预留成功后再走快照检查：本进程的任务都会占预留名额，这里防的是
@@ -6980,6 +7082,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
           const exec = await localAgentPhaseContext.run({ sessionId: streamSessionId, taskId, bookId: agentBookId ?? taskBookIdHint }, () => executeConfirmedProductionAction({
             pipeline,
+            pipelineConfig,
             root,
             sessionId: bookSession.sessionId,
             bookId: agentBookId,
@@ -6995,9 +7098,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             signal: taskController.signal,
             broadcast,
             onPreviewText: (text) => appendLivePreview(taskId, `${text}\n`),
-            onTaskChange: (taskExec) => {
+            onTaskChange: async (taskExec) => {
               liveTaskExec = taskExec;
-              return persistConfirmedTask(
+              await persistConfirmedTask(
                 bookSession.sessionId,
                 confirmedIntent,
                 taskExec,
@@ -7007,6 +7110,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
                   ...(taskBookTitle ? { bookTitle: taskBookTitle } : {}),
                 },
               );
+              if (rawBody.background === true) {
+                accept(c.json({ accepted: true, taskId, sessionId: reservedSessionId }, 202));
+              }
             },
             ...(playMode ? { playMode } : {}),
           }));
@@ -7152,6 +7258,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           taskMetaById.delete(taskId);
           schedulePreviewCleanup(taskId);
         }
+        };
+        const completion = run();
+        return rawBody.background === true ? await Promise.race([accepted, completion]) : await completion;
       }
 
       // The surface agent should speak the user's language, not just the project default.
@@ -8488,8 +8597,18 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
     broadcast("fanfic:start", { bookId, title: body.title });
     try {
-      const pipeline = new PipelineRunner(await buildPipelineConfig());
-      await pipeline.initFanficBook(bookConfig, body.sourceText, body.sourceName ?? "source", (body.mode ?? "canon") as "canon");
+      const taskId = `fanfic-${randomUUID()}`;
+      const sessionId = `op:${taskId}`;
+      const pipeline = new PipelineRunner(await buildPipelineConfig({ sessionIdForSSE: sessionId, executionIdForSSE: taskId }));
+      const result = await runTrackedOperation({
+        id: taskId, sessionId, tool: "fanfic_init", label: "同人创作", requestedIntent: "fanfic_init",
+        bookId, bookTitle: body.title, instruction: body.title, actionPayload: { fanficCreate: body },
+        run: async (signal) => {
+          await pipeline.runWithAgentContext({ signal }, () => pipeline.initFanficBook(bookConfig, body.sourceText, body.sourceName ?? "source", (body.mode ?? "canon") as "canon"));
+          return { text: `同人作品《${body.title}》已创建`, checkpointLabel: "作品已保存" };
+        },
+      });
+      if (result.status !== "completed") throw new Error(result.error ?? "Fanfiction creation failed");
       broadcast("fanfic:complete", { bookId });
       return c.json({ ok: true, bookId });
     } catch (e) {
@@ -8760,6 +8879,33 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     return c.json(checks);
   });
 
+  const isV2Film = (id: string) => access(join(root, "works", id, "source", "story-graph.json")).then(() => true, () => false);
+  const readFilmGraph = async (id: string): ReturnType<typeof loadStoryGraph> => {
+    const graph = await loadV2StoryGraph(root, id);
+    if (!graph) return loadStoryGraph(root, id);
+    return {
+      ...graph,
+      characters: graph.characters.map((character) => {
+        const role = character.role;
+        return { ...character, role: role === "protagonist" || role === "antagonist" || role === "support" ? role : "other" };
+      }),
+      nodes: graph.nodes.map((node) => ({ ...node, choices: node.choices.map((choice) => {
+        const weight = choice.weight;
+        return { ...choice, weight: weight === "light" || weight === "heavy" || weight === "critical" ? weight : undefined };
+      }) })),
+      variables: graph.variables.flatMap((variable) => {
+        const type = variable.type;
+        return type === "item" || type === "flag" || type === "relationship" || type === "counter"
+          ? [{ ...variable, type }] : [];
+      }),
+      endings: graph.endings.map((ending) => {
+        const type = ending.type;
+        return { ...ending, type: type === "good" || type === "bad" || type === "secret" ? type : "neutral" };
+      }),
+    };
+  };
+  const isV2Translation = (id: string) => access(join(root, "works", id, "source", "manifest.json")).then(() => true, () => false);
+
   app.get("/api/v1/interactive-films", async (c) => {
     const filmsDir = join(root, "interactive-films");
     let entries: string[] = [];
@@ -8769,11 +8915,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
+    const works = await listWorkManifests(root);
+    for (const work of works) if (work.profileId === "interactive-film") entries.push(work.id);
     const films: Array<{ projectId: string; title: string }> = [];
-    for (const projectId of entries) {
+    for (const projectId of new Set(entries)) {
       if (!isSafeBookId(projectId)) continue;
       try {
-        const graph = await loadStoryGraph(root, projectId);
+        const graph = await readFilmGraph(projectId);
         if (graph) films.push({ projectId, title: graph.title || projectId });
       } catch { /* skip dirs without valid story-graph */ }
     }
@@ -8790,11 +8938,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
+    const works = await listWorkManifests(root);
+    for (const work of works) if (work.profileId === "translation") entries.push(work.id);
     const translations: Array<{ projectId: string; title: string; sourceLanguage: string; targetLanguage: string; chapters: number }> = [];
-    for (const projectId of entries) {
+    for (const projectId of new Set(entries)) {
       if (!isSafeBookId(projectId)) continue;
       try {
-        const manifest = await loadTranslationManifest(root, projectId);
+        const readManifest = await isV2Translation(projectId) ? loadV2Translation : loadTranslationManifest;
+        const manifest = await readManifest(root, projectId);
         translations.push({
           projectId,
           title: manifest.title,
@@ -8830,7 +8981,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!body.sourceLanguage?.trim() || !body.targetLanguage?.trim()) {
       return c.json({ error: { code: "MISSING_LANGUAGES", message: "sourceLanguage and targetLanguage are required" } }, 400);
     }
-    const result = await createTranslationProjectFromFile(root, {
+    const result = await createV2Translation(root, {
       filePath: body.filePath,
       sourceLanguage: body.sourceLanguage,
       targetLanguage: body.targetLanguage,
@@ -8850,12 +9001,14 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: { code: "INVALID_ID", message: `invalid translation id: ${id}` } }, 400);
     }
     try {
-      const manifest = await loadTranslationManifest(root, id);
-      const reportPath = join(root, "translations", id, "review-report.md");
+      const v2 = await isV2Translation(id);
+      const manifest = await (v2 ? loadV2Translation : loadTranslationManifest)(root, id);
+      const readChapter = v2 ? loadV2TranslationChapter : loadTranslationChapter;
+      const reportPath = v2 ? join(root, "works", id, "source", "review-report.md") : join(root, "translations", id, "review-report.md");
       const report = await readFile(reportPath, "utf-8").catch(() => "");
       const chapters = await Promise.all(manifest.chapters.map(async (chapter) => {
-        const source = await loadTranslationChapter(root, chapter.sourcePath);
-        const translated = await loadTranslationChapter(root, chapter.translatedPath).catch(() => ({
+        const source = await readChapter(root, chapter.sourcePath);
+        const translated = await readChapter(root, chapter.translatedPath).catch(() => ({
           ...source,
           segments: [],
         }));
@@ -8863,7 +9016,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         return {
           number: chapter.number,
           title: chapter.title,
-          status: chapter.status,
+          status: "status" in chapter ? chapter.status : chapter.reviewSummary ? "reviewed"
+            : chapter.translatedSegments === chapter.segmentCount ? "translated" : "pending",
           segments: source.segments.map((segment) => ({
             index: segment.index,
             source: segment.source,
@@ -8886,22 +9040,47 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!isSafeBookId(id)) {
       return c.json({ error: { code: "INVALID_ID", message: `invalid translation id: ${id}` } }, 400);
     }
-    const body: { batchSize?: number; maxTokens?: number } = await c.req.json().catch(() => ({}));
+    const body: { batchSize?: number; maxTokens?: number; background?: boolean } = await c.req.json().catch(() => ({}));
     try {
       const currentConfig = await loadCurrentProjectConfig();
+      const v2 = await isV2Translation(id);
       const configuredSkills = await loadAvailableAgentSkills({ projectRoot: root });
       const activatedSkills = resolveProductionSkillActivations(configuredSkills.skills, "translation");
-      const model = createLLMTranslationModel({
-        client: createLLMClient(currentConfig.llm),
-        model: currentConfig.llm.model,
-        maxTokens: body.maxTokens,
-        activatedSkills,
-        signal: c.req.raw.signal,
-      });
-      const result = await runTranslationProject(root, id, {
-        model,
-        batchSize: body.batchSize,
-      });
+      const run = (signal: AbortSignal, onProgress?: Parameters<typeof runV2Translation>[2]["onProgress"]) => {
+        const config = { client: createLLMClient(currentConfig.llm), model: currentConfig.llm.model,
+          maxTokens: body.maxTokens, activatedSkills, signal };
+        const parameters = { batchSize: body.batchSize, onProgress };
+        return v2 ? runV2Translation(root, id, { ...parameters, model: createV2TranslationModel(config) })
+          : runTranslationProject(root, id, { ...parameters, model: createLLMTranslationModel(config) });
+      };
+      if (body.background === true) {
+        const manifest = await (v2 ? loadV2Translation : loadTranslationManifest)(root, id);
+        if (activeBookOperations.has(`translation:${id}`)) {
+          return c.json({ error: { code: "TASK_ALREADY_RUNNING", message: "该翻译任务正在执行。" } }, 409);
+        }
+        const taskId = `translation-${randomUUID()}`;
+        let reportProgress: Parameters<typeof runV2Translation>[2]["onProgress"];
+        let acknowledge: () => void = () => undefined;
+        const started = new Promise<Response>((resolveResponse) => {
+          acknowledge = () => resolveResponse(c.json({ accepted: true, taskId }, 202));
+        });
+        const completion = runTrackedOperation({
+          id: taskId, sessionId: `op:${taskId}`, bookId: `translation:${id}`, tool: "translation_run",
+          requestedIntent: "translation_create", label: "翻译与审校", bookTitle: manifest.title,
+          actionPayload: { batchSize: body.batchSize, maxTokens: body.maxTokens },
+          args: { translationId: id, title: manifest.title },
+          model: currentConfig.llm.model, service: currentConfig.llm.service,
+          onReady: acknowledge,
+          onProgressSink: (sink) => { reportProgress = sink; },
+          run: async (signal) => {
+            const result = await run(signal, reportProgress);
+            return { text: `本轮翻译 ${result.translatedSegments} 段，审校 ${result.reviewedChapters} 章。`,
+              checkpointLabel: "译文已保存" };
+          },
+        }).then((result) => c.json({ error: { code: "TRANSLATION_RUN_FAILED", message: result.error ?? "翻译任务无法启动。" } }, 500));
+        return await Promise.race([started, completion]);
+      }
+      const result = await run(c.req.raw.signal);
       return c.json({ ...result, skillIds: activatedSkillIds(activatedSkills) });
     } catch (error) {
       if (error instanceof ApiError) throw error;
@@ -8921,7 +9100,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: { code: "INVALID_ID", message: `invalid translation id: ${id}` } }, 400);
     }
     const body: { format?: "txt" | "md" | "epub"; outputPath?: string } = await c.req.json().catch(() => ({}));
-    const result = await writeTranslationExport(root, id, {
+    const result = await (await isV2Translation(id) ? exportV2Translation : writeTranslationExport)(root, id, {
       format: body.format ?? "md",
       outputPath: body.outputPath,
     });
@@ -8934,7 +9113,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
     }
     const { delta } = await c.req.json<{ delta: unknown }>();
-    const { graph, rev } = await applyGraphDelta({ projectRoot: root, projectId: id, delta: delta as never });
+    const applyDelta = await isV2Film(id) ? applyV2GraphDelta : applyGraphDelta;
+    const { graph, rev } = await applyDelta({ projectRoot: root, projectId: id, delta: delta as never });
     return c.json({ rev, graph });
   });
 
@@ -8943,7 +9123,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!isSafeBookId(id)) {
       return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
     }
-    const graphPath = join(root, "interactive-films", id, "story-graph.json");
+    const graphPath = await isV2Film(id)
+      ? join(root, "works", id, "source", "story-graph.json") : join(root, "interactive-films", id, "story-graph.json");
     try {
       const raw = await readFile(graphPath, "utf-8");
       return c.json(JSON.parse(raw));
@@ -8960,7 +9141,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!isSafeBookId(id)) {
       return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
     }
-    const projectDir = join(root, "interactive-films", id);
+    const projectDir = await isV2Film(id) ? join(root, "works", id, "source") : join(root, "interactive-films", id);
     try {
       await access(projectDir);
       const archive = gzipSync(await buildTarArchive(projectDir, id));
@@ -8983,7 +9164,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!isSafeBookId(id)) {
       return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
     }
-    const graph = await loadStoryGraph(root, id);
+    const graph = await readFilmGraph(id);
     if (!graph) {
       return c.json({ error: { code: "NOT_FOUND", message: `story graph not found for ${id}` } }, 404);
     }
@@ -8993,7 +9174,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.get("/api/v1/projects/:id/story-graph/analysis", async (c) => {
     const id = c.req.param("id");
     if (!isSafeBookId(id)) return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
-    const graph = await loadStoryGraph(root, id);
+    const graph = await readFilmGraph(id);
     if (!graph) return c.json({ error: { code: "NOT_FOUND", message: `story graph not found for ${id}` } }, 404);
     return c.json({ report: reviewStoryGraph(graph), arcs: analyzeEmotionalArcs(graph), distribution: analyzePathDistribution(graph) });
   });
@@ -9001,7 +9182,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.get("/api/v1/projects/:id/export/json", async (c) => {
     const id = c.req.param("id");
     if (!isSafeBookId(id)) return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
-    const graph = await loadStoryGraph(root, id);
+    const graph = await loadV2StoryGraph(root, id) ?? await loadStoryGraph(root, id);
     if (!graph) return c.json({ error: { code: "NOT_FOUND", message: `story graph not found for ${id}` } }, 404);
     return new Response(JSON.stringify(graph, null, 2), {
       headers: {
@@ -9014,7 +9195,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.get("/api/v1/projects/:id/export/ink", async (c) => {
     const id = c.req.param("id");
     if (!isSafeBookId(id)) return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
-    const graph = await loadStoryGraph(root, id);
+    const graph = await readFilmGraph(id);
     if (!graph) return c.json({ error: { code: "NOT_FOUND", message: `story graph not found for ${id}` } }, 404);
     return new Response(exportInk(graph), {
       headers: {
@@ -9027,7 +9208,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.get("/api/v1/projects/:id/export/html", async (c) => {
     const id = c.req.param("id");
     if (!isSafeBookId(id)) return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
-    const graph = await loadStoryGraph(root, id);
+    const graph = await readFilmGraph(id);
     if (!graph) return c.json({ error: { code: "NOT_FOUND", message: `story graph not found for ${id}` } }, 404);
     const assetDataUris: Record<string, string> = {};
     for (const node of graph.nodes) {
@@ -9055,7 +9236,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (!isSafeBookId(id)) {
       return c.json({ error: { code: "INVALID_ID", message: `invalid project id: ${id}` } }, 400);
     }
-    const graph = await loadStoryGraph(root, id);
+    const graph = await readFilmGraph(id);
     const node = graph?.nodes.find((n) => n.id === nodeId);
     if (!node) {
       return c.json({ error: { code: "NODE_NOT_FOUND", message: `node ${nodeId} not found` } }, 404);

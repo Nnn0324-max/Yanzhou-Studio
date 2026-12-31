@@ -4,7 +4,7 @@ import { fetchJson } from "../hooks/use-api";
 export interface TaskStageView {
   readonly label: string;
   readonly status: "pending" | "active" | "completed" | "error" | "cancelled";
-  readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
+  readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly completedUnits?: number; readonly totalUnits?: number; readonly unit?: "segments"; readonly updatedAt: number };
 }
 
 export interface TaskExecutionView {
@@ -12,7 +12,7 @@ export interface TaskExecutionView {
   readonly tool: string;
   readonly agent?: string;
   readonly label: string;
-  readonly status: "running" | "processing" | "completed" | "error" | "cancelled";
+  readonly status: "running" | "processing" | "cancelling" | "completed" | "error" | "cancelled";
   readonly args?: Record<string, unknown>;
   readonly result?: string;
   readonly details?: unknown;
@@ -24,7 +24,7 @@ export interface TaskExecutionView {
   readonly completedAt?: number;
   readonly lastActivityAt?: number;
   readonly phase?: string;
-  readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number };
+  readonly progress?: { readonly totalChars?: number; readonly elapsedMs?: number; readonly completedUnits?: number; readonly totalUnits?: number; readonly unit?: "segments"; readonly updatedAt: number };
   readonly model?: string;
   readonly service?: string;
   readonly kernel?: string;
@@ -91,7 +91,7 @@ export interface TaskPreviewView {
   readonly running: boolean;
   readonly live: boolean;
   readonly stages: ReadonlyArray<TaskStageView>;
-  readonly progress: { readonly totalChars?: number; readonly elapsedMs?: number; readonly updatedAt: number } | null;
+  readonly progress: { readonly totalChars?: number; readonly elapsedMs?: number; readonly completedUnits?: number; readonly totalUnits?: number; readonly unit?: "segments"; readonly updatedAt: number } | null;
   readonly checkpoint: { readonly at: number; readonly label: string; readonly bookId?: string } | null;
   readonly saveStatus: string;
   readonly chaptersWritten: number;
@@ -195,7 +195,11 @@ export const useTaskCenterStore = create<TaskCenterState>()((set, get) => ({
     }
     tasks.sort((a, b) => b.updatedAt - a.updatedAt);
     if (tasks.length > 80) tasks = tasks.slice(0, 80);
-    const selectedTaskId = state.selectedTaskId ?? snapshot.execution.id;
+    const formerSelection = state.tasks.find((task) => task.execution.id === state.selectedTaskId);
+    const hasActiveSelection = formerSelection && ["running", "processing", "cancelling"].includes(formerSelection.execution.status);
+    const newlyRunning = index < 0 && snapshot.execution.status === "running";
+    const selectedTaskId = (!state.selectedTaskId || (newlyRunning && !hasActiveSelection))
+      ? snapshot.execution.id : state.selectedTaskId;
     return { tasks, selectedTaskId };
   }),
   select: (taskId) => {

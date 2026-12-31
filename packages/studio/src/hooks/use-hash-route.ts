@@ -1,6 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 
+import { isDirectCreationMode, type DirectCreationMode } from "../shared/creation-form-modes";
+
 export type HashRoute =
+  | { page: "production-form"; mode: DirectCreationMode }
   | { page: "dashboard" }
   | { page: "chat" }
   | { page: "book"; bookId: string }
@@ -70,6 +73,8 @@ function routesEqual(a: HashRoute, b: HashRoute): boolean {
       return (a.taskId ?? undefined) === ((b as typeof a).taskId ?? undefined);
     case "import":
       return (a.tab ?? undefined) === ((b as typeof a).tab ?? undefined);
+    case "production-form":
+      return a.mode === (b as typeof a).mode;
     case "creation":
       return (a.bookId ?? undefined) === ((b as typeof a).bookId ?? undefined);
     case "play":
@@ -107,6 +112,9 @@ function parseHash(hash: string): HashRoute {
   if (path === "doctor") return { page: "doctor" };
   if (path === "import") return { page: "import" };
   if (path === "translation") return { page: "translation" };
+
+  const formMode = /^create\/([^/]+)$/.exec(path)?.[1];
+  if (formMode && isDirectCreationMode(formMode)) return { page: "production-form", mode: formMode };
 
   const importMatch = path.match(/^import\/(chapters|canon|fanfic|spinoff|imitation)$/);
   if (importMatch) return { page: "import", tab: importMatch[1] as "chapters" | "canon" | "fanfic" | "spinoff" | "imitation" };
@@ -216,6 +224,7 @@ function routeToHash(route: HashRoute): string {
     case "truth": return `#/book/${encodeURIComponent(route.bookId)}/truth`;
     case "book-create": return "#/book/new";
     case "book-create-form": return "#/book/new/form";
+    case "production-form": return `#/create/${route.mode}`;
     case "services": return "#/services";
     case "project-settings": return "#/settings";
     case "translation": return "#/translation";

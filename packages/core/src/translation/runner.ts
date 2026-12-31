@@ -26,6 +26,7 @@ export async function runTranslationProject(
   options: {
     readonly model: TranslationModelPort;
     readonly batchSize?: number;
+    readonly onProgress?: (progress: { completedUnits: number; totalUnits: number; unit: "segments" }) => void;
   },
 ): Promise<RunTranslationProjectResult> {
   const runPath = join("translations", projectId, "status.json");
@@ -53,6 +54,8 @@ export async function runTranslationProject(
     let translatedSegments = 0;
     let reviewedChapters = 0;
     const batchSize = Math.max(1, Math.min(options.batchSize ?? 8, 32));
+    const totalUnits = manifest.chapters.reduce((count, chapter) => count + chapter.segmentCount, 0);
+    let previousChapters = 0;
 
   for (const chapterInfo of manifest.chapters) {
     const source = await loadTranslationChapter(projectRoot, chapterInfo.sourcePath);
@@ -63,6 +66,10 @@ export async function runTranslationProject(
     const translatedByIndex = new Map(translated.segments.map((segment) => [segment.index, segment]));
     const pending = source.segments.filter((segment) => !translatedByIndex.get(segment.index)?.target?.trim());
 
+    const reportProgress = (completed: number) => options.onProgress?.({
+      completedUnits: previousChapters + completed, totalUnits, unit: "segments",
+    });
+    reportProgress(source.segments.length - pending.length);
     for (let offset = 0; offset < pending.length; offset += batchSize) {
       const batch = pending.slice(offset, offset + batchSize);
       const result = await options.model.translateSegments({
@@ -89,6 +96,7 @@ export async function runTranslationProject(
         ...source,
         segments: orderedTranslatedSegments(source.segments, translatedByIndex),
       }, glossary);
+      reportProgress(source.segments.length - pending.length + Math.min(offset + batch.length, pending.length));
       await writeProductionRunSnapshot({
         rootDir: projectRoot,
         runPath,
@@ -104,6 +112,7 @@ export async function runTranslationProject(
       });
     }
 
+    previousChapters += source.segments.length;
     const completedChapter = await loadTranslationChapter(projectRoot, chapterInfo.translatedPath);
     let status: "translated" | "reviewed" = "translated";
     if (options.model.reviewChapter && completedChapter.segments.some((segment) => segment.target?.trim())) {

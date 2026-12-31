@@ -29,6 +29,7 @@ import { useChatStore } from "../store/chat";
 import type { ChatSessionKind } from "../store/chat";
 import { setProjectChatSessionId } from "../pages/chat-page-state";
 import { tr } from "../lib/app-language";
+import { isDirectCreationMode, type DirectCreationMode } from "../shared/creation-form-modes";
 
 /** 完整工作台导航回调集合（App.tsx 统一提供）。 */
 export interface WorkbenchNav {
@@ -39,6 +40,7 @@ export interface WorkbenchNav {
   readonly toBookSettings: (bookId: string) => void;
   readonly toBookCreate: () => void;
   readonly toBookCreateForm: () => void;
+  readonly toProductionForm: (mode: DirectCreationMode) => void;
   readonly toChapter: (bookId: string, chapterNumber: number) => void;
   readonly toAnalytics: (bookId: string) => void;
   readonly toServices: () => void;
@@ -126,7 +128,12 @@ export function runCreationMode(
   modeId: CreationModeId,
   nav: WorkbenchNav,
   onProjectChatStarted?: () => void,
+  viaChat = false,
 ): void {
+  if (!viaChat && isDirectCreationMode(modeId)) {
+    nav.toProductionForm(modeId);
+    return;
+  }
   switch (modeId) {
     case "novel":
       openNewBookCreate(nav);

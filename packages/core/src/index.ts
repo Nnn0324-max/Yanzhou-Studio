@@ -477,6 +477,7 @@ export {
 
 // Agent (pi-agent integration)
 export * from "./agent/index.js";
+export { guardedPiStream } from "./agent/pi-stream.js";
 
 // LLM
 export { createLLMClient, chatCompletion, createStreamMonitor, PartialResponseError, type LLMClient, type LLMResponse, type LLMMessage, type StreamProgress, type OnStreamProgress } from "./llm/provider.js";
