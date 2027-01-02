@@ -136,16 +136,17 @@ function CoverConfigCard() {
   if (providers.length === 0 && status !== "error") return null;
 
   return (
-    <details className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3.5 py-3">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-semibold text-foreground select-none">
-        <span>{tr("封面生成", "Cover generation")}</span>
-        <span className="text-xs font-normal text-muted-foreground">{tr("展开/收起封面模型配置", "Cover provider & model")}</span>
-      </summary>
-      <div className="mt-3 space-y-3 border-t border-[var(--color-border-subtle)] pt-3">
-        <p className="text-xs text-muted-foreground">
-          {tr("只配置封面通道和模型；封面尺寸由短篇封面提示词和内部默认处理。", "Only configures the cover provider and model.")}
-          {selected?.connected ? <span className="ml-2 text-[var(--color-status-success-text)]">{tr("已有密钥", "Key saved")}</span> : null}
-        </p>
+    <section aria-label={tr("封面生成", "Cover generation")} className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--color-border-subtle)]">
+        <div>
+          <h2 className="text-[14px] font-semibold text-foreground">{tr("封面生成", "Cover generation")}</h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {tr("配置短篇/互动配图通道与生图模型。", "Configure the image provider and model for covers and illustrations.")}
+          </p>
+        </div>
+        {selected?.connected ? <span className="rounded-[4px] bg-[var(--color-status-success-surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--color-status-success-text)]">{tr("已有密钥", "Key saved")}</span> : null}
+      </div>
+      <div className="mt-3 space-y-3">
         <div className="grid gap-3 md:grid-cols-2">
           <label className="block text-xs font-medium text-muted-foreground">
             <span className="mb-1 block">{tr("服务", "Service")}</span>
@@ -190,9 +191,11 @@ function CoverConfigCard() {
           )}
         </div>
       </div>
-    </details>
+    </section>
   );
 }
+
+type ServicesTab = "local" | "providers" | "advanced";
 
 export function ServiceListPage({ nav }: { nav: Nav }) {
   const services = useServiceStore((s) => s.services);
@@ -202,6 +205,7 @@ export function ServiceListPage({ nav }: { nav: Nav }) {
 
   useEffect(() => { void fetchServices(); }, [fetchServices]);
 
+  const [activeTab, setActiveTab] = useState<ServicesTab>("local");
   const [query, setQuery] = useState("");
   const [selectedGroups, setSelectedGroups] = useState<Set<EndpointGroup>>(new Set());
   const [onlyConnected, setOnlyConnected] = useState(false);
@@ -278,11 +282,46 @@ export function ServiceListPage({ nav }: { nav: Nav }) {
         </span>
       </div>
 
-      <ServiceConfigSourceCard onChange={() => { void refreshServices(); }} />
+      {/* Focused 3-tab navigation: Local Agent | API Providers | Cover & Advanced */}
+      <div role="tablist" aria-label={tr("模型配置分区", "Model config sections")} className="flex flex-wrap items-center gap-1 border-b border-[var(--color-border-default)]">
+        {([
+          { id: "local", label: tr("本机 Agent（免 Key）", "Local Agents") },
+          { id: "providers", label: tr(`API 服务商 (${bankServices.length})`, `API Providers (${bankServices.length})`) },
+          { id: "advanced", label: tr("封面与配置来源", "Cover & Source") },
+        ] as const).map((tab) => {
+          const isCurrent = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isCurrent}
+              onClick={() => setActiveTab(tab.id)}
+              className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-[13px] transition-colors ${
+                isCurrent
+                  ? "border-[var(--color-action-primary)] font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
 
-      <LocalAgentPanel onChanged={() => { void refreshServices(); }} />
+      {/* Source order preserved for contract tests: ConfigSource -> LocalAgent -> Provider Search */}
+      <div className={activeTab === "advanced" ? "space-y-4" : "hidden"}>
+        <ServiceConfigSourceCard onChange={() => { void refreshServices(); }} />
+      </div>
 
-      <section aria-label={tr("服务商目录", "Provider catalog")} className="overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]">
+      <div className={activeTab === "local" ? "" : "hidden"}>
+        <LocalAgentPanel onChanged={() => { void refreshServices(); }} />
+      </div>
+
+      <section
+        aria-label={tr("服务商目录", "Provider catalog")}
+        className={activeTab === "providers" ? "overflow-hidden rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)]" : "hidden"}
+      >
         <div className="space-y-2.5 border-b border-[var(--color-border-subtle)] p-3">
           <div className="relative max-w-md">
             <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
@@ -399,7 +438,9 @@ export function ServiceListPage({ nav }: { nav: Nav }) {
         )}
       </section>
 
-      <CoverConfigCard />
+      <div className={activeTab === "advanced" ? "" : "hidden"}>
+        <CoverConfigCard />
+      </div>
     </div>
   );
 }

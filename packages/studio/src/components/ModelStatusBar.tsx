@@ -269,6 +269,15 @@ export function ModelStatusBar({
     : "—";
 
   const quotaInfo = formatQuotaSummary(usage?.quota ?? status?.quota);
+  const [showMetrics, setShowMetrics] = useState(false);
+
+  const hasRunMetrics = Boolean(
+    usage?.promptTokens !== undefined
+    || usage?.completionTokens !== undefined
+    || usage?.totalTokens !== undefined
+    || elapsedMs !== null
+    || firstTextMs !== null,
+  );
 
   const phaseTone = phase === "error"
     ? "text-danger-text"
@@ -278,7 +287,7 @@ export function ModelStatusBar({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-sidebar)] px-2.5 py-1 text-xs leading-5 text-muted-foreground ${className}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] leading-5 text-muted-foreground ${className}`}
       data-testid="model-status-bar"
       data-phase={phase}
       aria-label={`模型运行状态：${phaseLabel}`}
@@ -286,61 +295,69 @@ export function ModelStatusBar({
       <span aria-live="polite" className={`inline-flex shrink-0 items-center whitespace-nowrap font-medium ${phaseTone}`}>
         {phaseLabel}
       </span>
-      <span className="min-w-0 truncate max-w-[260px]" title={`内核：${kernelLabel}`}>
+      <span className="min-w-0 truncate max-w-[220px]" title={`内核：${kernelLabel}`}>
         内核：{kernelLabel}
       </span>
-      <span className="min-w-0 truncate max-w-[220px]" title={`模型：${modelLabel}`}>
+      <span className="min-w-0 truncate max-w-[200px]" title={`模型：${modelLabel}`}>
         模型：{modelLabel}
       </span>
-      {showReasoningSelector && !compact && (
-        canChooseReasoning ? (
-          <label className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="shrink-0">思考强度</span>
-            <select
-              data-testid="reasoning-effort-select"
-              aria-label="思考强度"
-              className="max-w-[190px] h-6 rounded border border-input bg-[var(--color-surface-raised)] px-1.5 text-xs text-foreground"
-              value={effectiveRawOptions.includes(reasoningValue) ? reasoningValue : "auto"}
-              onChange={(event) => setReasoningValue(event.target.value)}
-            >
-              {effectiveRawOptions.map((option) => (
-                <option key={option} value={option}>{formatEffortLabel(option, reasoningDefault)}</option>
-              ))}
-            </select>
-            {reasoningStateText && (
-              <span
-                data-testid="reasoning-effort-state"
-                className={usage?.reasoningError ? "text-[var(--color-status-warning-text)]" : ""}
-              >
-                {reasoningStateText}
-              </span>
-            )}
-          </label>
-        ) : (
-          <span
-            data-testid="reasoning-effort-state"
-            className={usage?.reasoningError ? "text-[var(--color-status-warning-text)]" : ""}
+      {showReasoningSelector && !compact && canChooseReasoning && (
+        <label className="inline-flex min-w-0 items-center gap-1">
+          <span className="shrink-0">思考</span>
+          <select
+            data-testid="reasoning-effort-select"
+            aria-label="思考强度"
+            className="max-w-[150px] h-5 rounded border border-input bg-[var(--color-surface-raised)] px-1 text-[11px] text-foreground"
+            value={effectiveRawOptions.includes(reasoningValue) ? reasoningValue : "auto"}
+            onChange={(event) => setReasoningValue(event.target.value)}
           >
-            思考强度：{reasoningStateText ?? "内核未提供"}
-          </span>
-        )
+            {effectiveRawOptions.map((option) => (
+              <option key={option} value={option}>{formatEffortLabel(option, reasoningDefault)}</option>
+            ))}
+          </select>
+          {reasoningStateText && (
+            <span
+              data-testid="reasoning-effort-state"
+              className={usage?.reasoningError ? "text-[var(--color-status-warning-text)]" : ""}
+            >
+              {reasoningStateText}
+            </span>
+          )}
+        </label>
       )}
-      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">本次输入：{inputTokensLabel}</span>}
-      {!compact && <span data-testid="token-usage" className="min-w-0 truncate tabular-nums">本次 Token：{tokensLabel}</span>}
       <span
         data-testid="quota-status"
-        className="inline-flex min-w-0 items-center gap-1.5 truncate"
+        className="inline-flex min-w-0 items-center gap-1 truncate"
         title={quotaInfo.tooltip ?? quotaInfo.text}
       >
         <span className="truncate">账户额度：{quotaInfo.text}</span>
         {quotaInfo.plan && (
-          <span className="shrink-0 rounded-[4px] bg-selected px-1.5 py-px text-xs font-medium text-ink-accent">
+          <span className="shrink-0 rounded-[3px] bg-selected px-1 py-px text-[11px] font-medium text-ink-accent">
             {quotaInfo.plan}
           </span>
         )}
       </span>
-      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">请求耗时：{elapsedMs !== null ? formatElapsed(elapsedMs) : "—"}</span>}
-      {!compact && <span className="shrink-0 whitespace-nowrap tabular-nums">首段响应：{firstTextMs !== null ? formatElapsed(firstTextMs) : "—"}</span>}
+      {!compact && hasRunMetrics && (
+        <button
+          type="button"
+          onClick={() => setShowMetrics((v) => !v)}
+          aria-expanded={showMetrics}
+          className="ml-auto shrink-0 rounded px-1 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          {showMetrics ? "收起详情" : (elapsedMs !== null ? `${formatElapsed(elapsedMs)} · 详情` : "用量详情")}
+        </button>
+      )}
+      {!compact && showMetrics && (
+        <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-[var(--color-border-subtle)] pt-1 text-[11px] text-muted-foreground">
+          {!canChooseReasoning && (
+            <span data-testid="reasoning-effort-state">思考强度：{reasoningStateText ?? "内核未提供"}</span>
+          )}
+          <span className="shrink-0 whitespace-nowrap tabular-nums">本次输入：{inputTokensLabel}</span>
+          <span data-testid="token-usage" className="min-w-0 truncate tabular-nums">本次 Token：{tokensLabel}</span>
+          <span className="shrink-0 whitespace-nowrap tabular-nums">请求耗时：{elapsedMs !== null ? formatElapsed(elapsedMs) : "—"}</span>
+          <span className="shrink-0 whitespace-nowrap tabular-nums">首段响应：{firstTextMs !== null ? formatElapsed(firstTextMs) : "—"}</span>
+        </div>
+      )}
       {usage?.truncated && <span className="shrink-0 font-medium text-[var(--color-status-warning-text)]">输出达到上限，正文可能不完整</span>}
       {statusError && <span className="min-w-0 max-w-full break-all text-danger-text" title={statusError}>状态读取失败：{statusError}</span>}
       {phase === "error" && run?.detail && <span className="min-w-0 max-w-full truncate text-danger-text" title={run.detail}>{run.detail}</span>}

@@ -268,18 +268,46 @@ function PanelView({ bookId, theme: _theme, t, sse, active = true }: BookSidebar
   );
 }
 
-const SIDEBAR_RATIO = 0.4;
-const SIDEBAR_MIN = 280;
-const SIDEBAR_MAX = 700;
+const SIDEBAR_RATIO = 0.24;
+const SIDEBAR_MIN = 260;
+const SIDEBAR_MAX = 560;
+const BOOK_SIDEBAR_STORAGE_KEY = "yanzhou:ui:book-sidebar-open";
 
 function defaultSidebarWidth(): number {
-  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, Math.round(window.innerWidth * SIDEBAR_RATIO)));
+  return Math.min(340, Math.max(SIDEBAR_MIN, Math.round(window.innerWidth * SIDEBAR_RATIO)));
+}
+
+function initialDesktopSidebarOpen(): boolean {
+  try {
+    const saved = window.localStorage.getItem(BOOK_SIDEBAR_STORAGE_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {
+    // Ignore storage errors.
+  }
+  // Keep chat spacious by default on standard laptops; auto-open only on wide monitors.
+  return typeof window !== "undefined" ? window.innerWidth >= 1440 : false;
 }
 
 export function BookSidebar({ bookId, theme, t, sse, active = true }: BookSidebarProps) {
   const sidebarView = useChatStore((s) => s.sidebarView);
   const [width, setWidth] = useState(defaultSidebarWidth);
+  const [desktopOpen, setDesktopOpen] = useState(initialDesktopSidebarOpen);
   const dragging = useRef(false);
+
+  // Auto-open when the user explicitly opens a chapter or truth artifact in the sidebar.
+  useEffect(() => {
+    if (sidebarView === "artifact") setDesktopOpen(true);
+  }, [sidebarView]);
+
+  const toggleDesktopOpen = useCallback((next: boolean) => {
+    setDesktopOpen(next);
+    try {
+      window.localStorage.setItem(BOOK_SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors.
+    }
+  }, []);
 
   const onMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
@@ -307,6 +335,22 @@ export function BookSidebar({ bookId, theme, t, sse, active = true }: BookSideba
     setWidth((prev) => Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, prev + delta)));
   }, []);
 
+  if (!desktopOpen) {
+    return (
+      <div className="hidden shrink-0 flex-col items-center border-l border-[var(--color-border-subtle)] bg-rail/30 py-2 px-1 lg:flex">
+        <button
+          type="button"
+          onClick={() => toggleDesktopOpen(true)}
+          aria-label="展开书籍资料侧栏"
+          title="展开书籍资料"
+          className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <PanelRightOpen size={15} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  }
+
   return (
     <aside
       aria-label="书籍信息侧栏"
@@ -330,7 +374,21 @@ export function BookSidebar({ bookId, theme, t, sse, active = true }: BookSideba
       {sidebarView === "artifact" ? (
         <ArtifactView bookId={bookId} />
       ) : (
-        <PanelView bookId={bookId} theme={theme} t={t} sse={sse} active={active} />
+        <>
+          <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border-subtle)] px-3 py-1.5">
+            <span className="text-xs font-medium text-muted-foreground">书籍资料</span>
+            <button
+              type="button"
+              onClick={() => toggleDesktopOpen(false)}
+              aria-label="收起书籍资料侧栏"
+              title="收起资料栏，留出更多对话空间"
+              className="flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            >
+              <PanelRightClose size={14} aria-hidden="true" />
+            </button>
+          </div>
+          <PanelView bookId={bookId} theme={theme} t={t} sse={sse} active={active} />
+        </>
       )}
     </aside>
   );

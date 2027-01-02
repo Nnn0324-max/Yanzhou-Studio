@@ -931,17 +931,14 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   return (
     <div className="flex h-full min-h-0 flex-1 min-w-0 flex-col relative bg-background">
       {mode === "book-create" && (
-        <div data-testid="book-create-modebar" className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4">
-          <div className="flex min-w-0 items-center gap-2 text-xs">
-            <span className="font-medium text-foreground">{isZh ? "对话创建" : "Chat creation"}</span>
-            <span className="hidden truncate text-muted-foreground sm:inline">{isZh ? "先描述创意，确认后再开始创作" : "Describe the idea, confirm, then start writing"}</span>
-          </div>
+        <div data-testid="book-create-modebar" className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4">
+          <span className="text-xs font-medium text-muted-foreground">{isZh ? "对话创建" : "Chat creation"}</span>
           {nav.toBookCreateForm && (
             <button
               type="button"
               data-testid="book-create-form-link"
               onClick={nav.toBookCreateForm}
-              className="yz-btn yz-btn-outline h-7 shrink-0 text-xs"
+              className="yz-btn yz-btn-outline h-6 shrink-0 text-xs"
             >
               {isZh ? "用表单精确创建" : "Use structured form"}
             </button>
@@ -1009,22 +1006,19 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                     </button>
                   ))}
                 </div>
-                <p className="mt-3 text-xs text-muted-foreground">
-                  <span>{isZh ? "点击灵感只会填入输入框，不会自动发送；可修改后再发送。" : "Clicking a card only fills the input; nothing is sent until you press send."}</span>
-                </p>
-                <p className="mt-1 truncate text-xs text-muted-foreground">
-                  {isZh ? `当前模型：${selectedModelLabel}` : `Current model: ${selectedModelLabel}`}
-                </p>
-                {nav.toBookCreateForm && (
-                  <button
-                    type="button"
-                    data-testid="book-create-form-link-empty"
-                    onClick={nav.toBookCreateForm}
-                    className="mt-2 text-xs text-ink-accent hover:underline underline-offset-4"
-                  >
-                    {isZh ? "想精确控制书名、平台和字数？用表单创建" : "Prefer exact title, platform and length? Use the structured form"}
-                  </button>
-                )}
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <span>{isZh ? "点击灵感仅填入输入框，修改后再发送" : "Cards only fill the input; edit before sending"}</span>
+                  {nav.toBookCreateForm && (
+                    <button
+                      type="button"
+                      data-testid="book-create-form-link-empty"
+                      onClick={nav.toBookCreateForm}
+                      className="text-ink-accent hover:underline underline-offset-4"
+                    >
+                      {isZh ? "改用表单精确创建" : "Use structured form"}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ) : (
@@ -1033,7 +1027,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
             </div>
           )
         ) : (
-          <div className="mx-auto w-full max-w-[840px] space-y-4">
+          <div className="mx-auto w-full max-w-[960px] space-y-4">
             {messages.map((msg, i) => (
               <div key={`${msg.timestamp}-${i}`}>
                 {msg.role === "user" ? (
@@ -1126,7 +1120,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       {/* Quick actions (only when a book is active) */}
       {hasBook && !showChoicePanel && (
         <div className={`shrink-0 ${worldPanelInsetClass}`}>
-          <div className="mx-auto w-full max-w-[840px] px-4">
+          <div className="mx-auto w-full max-w-[960px] px-4">
             <QuickActions
               onAction={handleQuickAction}
               disabled={loading || !activeSessionId}
@@ -1154,7 +1148,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
 
       {lastFailedSend && !chatStreaming && activeSessionId ? (
         <div className={`shrink-0 ${worldPanelInsetClass}`}>
-          <div className="mx-auto w-full max-w-[840px] px-4 pb-2">
+          <div className="mx-auto w-full max-w-[960px] px-4 pb-2">
             <button
               type="button"
               onClick={() => {
@@ -1171,17 +1165,9 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       ) : null}
 
       {needsPlayModeChoice ? null : (
-        <div className={`shrink-0 border-t border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-2 ${worldPanelInsetClass}`}>
-          <div className="mx-auto w-full max-w-[840px]">
-            <ModelStatusBar
-              sessionId={activeSessionId}
-              service={selectedService}
-              model={selectedModel}
-              sseConnected={sse.connected}
-              className="mb-1.5"
-            />
-
-            <div className="relative rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-raised)] transition-colors focus-within:border-[var(--color-border-focus)] focus-within:ring-1 focus-within:ring-[var(--color-border-focus)]">
+        <div className={`shrink-0 border-t border-[var(--color-border-subtle)] bg-background px-4 pb-3 pt-2 ${worldPanelInsetClass}`}>
+          <div className="mx-auto w-full max-w-[960px] space-y-1.5">
+            <div className="relative rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface-raised)] transition-colors focus-within:border-[var(--color-border-focus)] focus-within:ring-1 focus-within:ring-[var(--color-border-focus)]">
               {skillPanelOpen ? (
                 <SkillPickerPanel
                   isZh={isZh}
@@ -1210,7 +1196,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
               />
 
               {selectedSkills.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 border-b border-[var(--color-border-subtle)] px-2.5 py-1.5">
+                <div className="flex flex-wrap gap-1.5 border-b border-[var(--color-border-subtle)] px-3 py-1.5">
                   {selectedSkills.map((skill) => (
                     <span
                       key={skill.id}
@@ -1231,7 +1217,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
               )}
 
               {(attachedFiles.length > 0 || attachmentError) && (
-                <div className="border-b border-[var(--color-border-subtle)] px-2.5 py-1.5">
+                <div className="border-b border-[var(--color-border-subtle)] px-3 py-1.5">
                   {attachedFiles.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {attachedFiles.map((file) => (
@@ -1260,29 +1246,8 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                 </div>
               )}
 
-              <div className="flex items-end gap-1.5 px-2.5 py-2">
-                <button
-                  type="button"
-                  onClick={() => setSkillPanelOpen((value) => !value)}
-                  disabled={loading || !activeSessionId}
-                  aria-expanded={skillPanelOpen}
-                  className={`flex size-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${skillPanelOpen || selectedSkillIds.length > 0 ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
-                  title={isZh ? "添加 Skill" : "Add skill"}
-                  aria-label={isZh ? "添加 Skill" : "Add skill"}
-                >
-                  <Plus size={16} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={!activeSessionId}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
-                  title={isZh ? "上传图片或资料" : "Attach files"}
-                  aria-label={isZh ? "上传图片或资料" : "Attach files"}
-                >
-                  <Paperclip size={15} aria-hidden="true" />
-                </button>
-
+              {/* Full-width spacious composer textarea */}
+              <div className="px-3.5 pt-2.5 pb-1">
                 <textarea
                   ref={textareaRef}
                   value={input}
@@ -1295,36 +1260,37 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                     ? (mode === "book-create" ? "描述你想写的故事：题材、主角、核心冲突…" : "输入指令...")
                     : (mode === "book-create" ? "Describe your story: genre, protagonist, core conflict..." : "Enter command...")}
                   disabled={!activeSessionId}
-                  rows={2}
-                  className="chat-composer-input max-h-[200px] min-h-[52px] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-1.5 py-1 text-[14px] leading-6 text-foreground placeholder:text-muted-foreground disabled:opacity-50"
+                  rows={3}
+                  className="chat-composer-input max-h-[260px] min-h-[78px] w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-6 text-foreground placeholder:text-muted-foreground disabled:opacity-50 focus:outline-none"
                 />
-
-                <button
-                  type="button"
-                  onClick={() => void onSend(input)}
-                  disabled={(!input.trim() && attachedFiles.length === 0 && !loading) || !activeSessionId}
-                  data-action={loading && !input.trim() && attachedFiles.length === 0 ? "chat-stop" : "chat-send"}
-                  aria-label={
-                    loading && !input.trim() && attachedFiles.length === 0
-                      ? (isZh ? "停止生成" : "Stop generating")
-                      : (isZh ? "发送消息" : "Send message")
-                  }
-                  title={
-                    loading && !input.trim() && attachedFiles.length === 0
-                      ? chatStreaming
-                        ? (isZh ? "停止当前回复" : "Stop current reply")
-                        : (isZh ? "停止后台任务" : "Stop background task")
-                      : (isZh ? "发送消息" : "Send message")
-                  }
-                  className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
-                >
-                  {loading && !input.trim() && attachedFiles.length === 0
-                    ? <Square size={12} fill="currentColor" aria-hidden="true" />
-                    : <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />}
-                </button>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--color-border-subtle)] px-2.5 py-1">
+              {/* Single unified compact composer toolbar */}
+              <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSkillPanelOpen((value) => !value)}
+                  disabled={loading || !activeSessionId}
+                  aria-expanded={skillPanelOpen}
+                  className={`flex size-7 shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${skillPanelOpen || selectedSkillIds.length > 0 ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                  title={isZh ? "添加 Skill" : "Add skill"}
+                  aria-label={isZh ? "添加 Skill" : "Add skill"}
+                >
+                  <Plus size={15} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={!activeSessionId}
+                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                  title={isZh ? "上传图片或资料" : "Attach files"}
+                  aria-label={isZh ? "上传图片或资料" : "Attach files"}
+                >
+                  <Paperclip size={14} aria-hidden="true" />
+                </button>
+
+                <span className="mx-0.5 h-3.5 w-px bg-[var(--color-border-subtle)]" aria-hidden="true" />
+
                 {modelPickerStatus === "loading" ? (
                   <span className="text-xs text-muted-foreground">{isZh ? "加载模型..." : "Loading models..."}</span>
                 ) : modelPickerStatus === "ready" ? (
@@ -1353,70 +1319,104 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   </button>
                 )}
 
-                {currentSessionKind === "play" && (
-                  <div className="ml-auto flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setWorldPanelOpen((v) => !v)}
-                      aria-pressed={worldPanelOpen}
-                      className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${worldPanelOpen ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
-                      title={isZh ? "查看世界：持有 / 状态 / 关系" : "View world: holdings / state / relations"}
-                    >
-                      <Gamepad2 size={14} aria-hidden="true" />
-                      <span>{isZh ? "查看世界" : "View World"}</span>
-                    </button>
-
-                    <div className="relative">
+                <div className="ml-auto flex items-center gap-1.5">
+                  {currentSessionKind === "play" && (
+                    <>
                       <button
                         type="button"
-                        onClick={() => setPlayImageMenuOpen((value) => !value)}
-                        disabled={loading || !activeSessionId}
-                        title={isZh ? "自动配图" : "Auto illustration"}
-                        aria-label={isZh ? "自动配图" : "Auto illustration"}
-                        aria-expanded={playImageMenuOpen}
-                        className={`flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${playImageMenuOpen || playImageSettings.actors || playImageSettings.moments || playImageSettings.inventory ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                        onClick={() => setWorldPanelOpen((v) => !v)}
+                        aria-pressed={worldPanelOpen}
+                        className={`flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${worldPanelOpen ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                        title={isZh ? "查看世界：持有 / 状态 / 关系" : "View world: holdings / state / relations"}
                       >
-                        <Palette size={14} aria-hidden="true" />
+                        <Gamepad2 size={14} aria-hidden="true" />
+                        <span>{isZh ? "查看世界" : "View World"}</span>
                       </button>
-                      {playImageMenuOpen ? (
-                        <div className="absolute bottom-full right-0 z-30 mb-2 w-48 rounded-lg border border-[var(--color-border-default)] bg-popover p-2 shadow-[var(--shadow-popover)]">
-                          <div className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">
-                            {isZh ? "自动配图" : "Auto illustration"}
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setPlayImageMenuOpen((value) => !value)}
+                          disabled={loading || !activeSessionId}
+                          title={isZh ? "自动配图" : "Auto illustration"}
+                          aria-label={isZh ? "自动配图" : "Auto illustration"}
+                          aria-expanded={playImageMenuOpen}
+                          className={`flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 ${playImageMenuOpen || playImageSettings.actors || playImageSettings.moments || playImageSettings.inventory ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground"}`}
+                        >
+                          <Palette size={14} aria-hidden="true" />
+                        </button>
+                        {playImageMenuOpen ? (
+                          <div className="absolute bottom-full right-0 z-30 mb-2 w-48 rounded-lg border border-[var(--color-border-default)] bg-popover p-2 shadow-[var(--shadow-popover)]">
+                            <div className="px-1.5 pb-1 text-xs font-medium text-muted-foreground">
+                              {isZh ? "自动配图" : "Auto illustration"}
+                            </div>
+                            {(["actors", "moments", "inventory"] as const).map((key) => (
+                              <label
+                                key={key}
+                                className={`flex items-center gap-2 rounded px-1.5 py-1.5 text-xs ${playImageCoverReady ? "cursor-pointer text-foreground hover:bg-secondary" : "cursor-not-allowed text-muted-foreground/50"}`}
+                                title={playImageCoverReady ? undefined : (isZh ? "先在「模型配置」里配好生图 API 才能开启" : "Configure an image API in Model Settings first")}
+                              >
+                                <input
+                                  type="checkbox"
+                                  disabled={!playImageCoverReady}
+                                  checked={playImageCoverReady && playImageSettings[key]}
+                                  onChange={() => void togglePlayImageSetting(key)}
+                                />
+                                {key === "actors"
+                                  ? (isZh ? "为角色配图" : "Characters")
+                                  : key === "moments"
+                                    ? (isZh ? "为时刻配图" : "Moments")
+                                    : (isZh ? "为背包配图" : "Inventory")}
+                              </label>
+                            ))}
+                            {!playImageCoverReady ? (
+                              <p className="mt-1 px-1.5 text-xs text-muted-foreground">
+                                {isZh ? "未检测到生图 API。" : "No image API configured."}
+                              </p>
+                            ) : null}
                           </div>
-                          {(["actors", "moments", "inventory"] as const).map((key) => (
-                            <label
-                              key={key}
-                              className={`flex items-center gap-2 rounded px-1.5 py-1.5 text-xs ${playImageCoverReady ? "cursor-pointer text-foreground hover:bg-secondary" : "cursor-not-allowed text-muted-foreground/50"}`}
-                              title={playImageCoverReady ? undefined : (isZh ? "先在「模型配置」里配好生图 API 才能开启" : "Configure an image API in Model Settings first")}
-                            >
-                              <input
-                                type="checkbox"
-                                disabled={!playImageCoverReady}
-                                checked={playImageCoverReady && playImageSettings[key]}
-                                onChange={() => void togglePlayImageSetting(key)}
-                              />
-                              {key === "actors"
-                                ? (isZh ? "为角色配图" : "Characters")
-                                : key === "moments"
-                                  ? (isZh ? "为时刻配图" : "Moments")
-                                  : (isZh ? "为背包配图" : "Inventory")}
-                            </label>
-                          ))}
-                          {!playImageCoverReady ? (
-                            <p className="mt-1 px-1.5 text-xs text-muted-foreground">
-                              {isZh ? "未检测到生图 API。" : "No image API configured."}
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
+                        ) : null}
+                      </div>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void onSend(input)}
+                    disabled={(!input.trim() && attachedFiles.length === 0 && !loading) || !activeSessionId}
+                    data-action={loading && !input.trim() && attachedFiles.length === 0 ? "chat-stop" : "chat-send"}
+                    aria-label={
+                      loading && !input.trim() && attachedFiles.length === 0
+                        ? (isZh ? "停止生成" : "Stop generating")
+                        : (isZh ? "发送消息" : "Send message")
+                    }
+                    title={
+                      loading && !input.trim() && attachedFiles.length === 0
+                        ? chatStreaming
+                          ? (isZh ? "停止当前回复" : "Stop current reply")
+                          : (isZh ? "停止后台任务" : "Stop background task")
+                        : (isZh ? "发送消息" : "Send message")
+                    }
+                    className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors hover:bg-primary-hover disabled:opacity-40"
+                  >
+                    {loading && !input.trim() && attachedFiles.length === 0
+                      ? <Square size={12} fill="currentColor" aria-hidden="true" />
+                      : <ArrowUp size={15} strokeWidth={2.2} aria-hidden="true" />}
+                  </button>
+                </div>
               </div>
             </div>
 
+            <ModelStatusBar
+              sessionId={activeSessionId}
+              service={selectedService}
+              model={selectedModel}
+              sseConnected={sse.connected}
+              className="px-1"
+            />
+
             {playImageError ? (
-              <p role="alert" className="mt-1 text-right text-xs text-danger-text">
+              <p role="alert" className="text-right text-xs text-danger-text">
                 {isZh ? `配图失败：${playImageError}` : `Image failed: ${playImageError}`}
               </p>
             ) : null}

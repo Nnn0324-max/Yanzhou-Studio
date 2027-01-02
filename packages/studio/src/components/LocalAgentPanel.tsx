@@ -241,6 +241,8 @@ export function LocalAgentPanelView({
   const busyAny = busy !== null;
   const configuredAndAvailable = Boolean(status.configured && status.available !== false);
   const kernelList = kernels.filter((kernel) => kernel.id !== "custom");
+  const availableKernels = kernelList.filter((kernel) => kernel.available);
+  const unavailableKernels = kernelList.filter((kernel) => !kernel.available);
   const customKernel = kernels.find((kernel) => kernel.id === "custom");
   const activeKernel = kernelList.find((kernel) => kernel.id === status.preset);
   const currentMode = (status.activeMode ?? status.mode ?? "") as string;
@@ -252,7 +254,7 @@ export function LocalAgentPanelView({
       data-testid="local-agent-panel"
       className={`space-y-3 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] ${variant === "detailed" ? "p-5" : "p-4"}`}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="min-w-0">
           <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold text-foreground">
             <Bot size={16} className="shrink-0 text-ink-accent" aria-hidden="true" />
@@ -269,29 +271,9 @@ export function LocalAgentPanelView({
               </span>
             )}
           </h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {tr("复用本机已安装并登录的 Agent 内核作为模型服务，无需在砚舟中填写 API Key。", "Reuse a signed-in local agent kernel as a model service without an API key in Yanzhou.")}
-          </p>
         </div>
-        <button
-          type="button"
-          data-testid="local-agent-refresh"
-          onClick={onRefresh}
-          disabled={busyAny}
-          className="yz-btn yz-btn-outline h-7 text-xs"
-        >
-          <RefreshCw size={13} className={busy === "refresh" ? "animate-spin" : ""} aria-hidden="true" />
-          {tr("重新检测", "Rescan")}
-        </button>
-      </header>
 
-      <div className="space-y-2.5 border-y border-[var(--color-border-subtle)] py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span data-testid="local-agent-default-model" className="text-xs font-medium text-foreground">
-            {active
-              ? tr("当前默认模型：本机 Agent 内核（无需 API Key）", "Current default model: local agent kernel (no API key)")
-              : tr("当前默认模型：未使用本机 Agent 内核", "Current default model: not using the local agent kernel")}
-          </span>
+        <div className="flex flex-wrap items-center gap-1.5">
           {!active && (
             <button
               type="button"
@@ -301,112 +283,77 @@ export function LocalAgentPanelView({
               className="yz-btn yz-btn-primary h-7 text-xs"
             >{busy === "activate" && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}{tr("设为默认模型", "Set as default")}</button>
           )}
-        </div>
-
-        <div className="grid gap-x-6 gap-y-1 text-xs leading-5 text-muted-foreground sm:grid-cols-2">
-          <div className="min-w-0">
-            {tr("当前内核", "Kernel")}：
-            <span className="break-words text-foreground">
-              {status.configured
-                ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${currentMode ? ` ${currentMode}` : ""}${status.version ? ` (${status.version})` : ""}`
-                : tr("未配置", "Not configured")}
-            </span>
-          </div>
-          <div className="min-w-0">
-            {tr("当前模型", "Model")}：
-            <span className="break-words text-foreground">
-              {status.configured
-                ? (status.model?.trim() && status.model !== "auto" ? status.model : tr("自动（内核默认）", "Auto (kernel default)"))
-                : "—"}
-            </span>
-          </div>
-          {status.configured && activeModes.length > 1 && onSwitchActiveMode && (
-            <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
-              <span>{tr("运行模式", "Run mode")}：</span>
-              <select
-                data-testid="local-agent-active-mode"
-                aria-label={tr("运行模式", "Run mode")}
-                value={currentMode || resolveKernelMode(activeKernel!)}
-                onChange={(event) => onSwitchActiveMode(event.target.value as LocalAgentMode)}
-                disabled={busyAny}
-                className="h-7 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground"
-              >
-                {activeModes.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </div>
-          )}
-          {status.command && (
-            <div className="break-anywhere font-mono text-xs text-muted-foreground sm:col-span-2">{status.command}</div>
-          )}
-          {status.configured && status.available === false && (
-            <div className="flex items-center gap-1.5 text-danger-text sm:col-span-2" role="alert">
-              <AlertCircle size={13} className="shrink-0" aria-hidden="true" />
-              {tr("已配置的程序不存在或不可用，请重新启用一个内核。", "The configured program is missing or unavailable — enable a kernel again.")}
-            </div>
-          )}
-        </div>
-
-        {capBadges.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-0.5" data-testid="local-agent-capabilities">
-            {capBadges.map((badge) => (
-              <span
-                key={badge.key}
-                title={badge.title ?? (badge.supported === true ? "支持" : badge.supported === false ? "不支持" : "未知")}
-                className={`inline-flex items-center gap-1 text-xs ${badge.supported === true ? "text-foreground" : "text-muted-foreground"}`}
-              >
-                {badge.supported === true
-                  ? <Check size={11} className="shrink-0 text-[var(--color-status-success-text)]" aria-hidden="true" />
-                  : <Minus size={11} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />}
-                <span>{badge.label}</span>
-              </span>
-            ))}
-          </div>
-        )}
-
-        {statusSummarySlot}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <button
-          type="button"
-          data-testid="local-agent-test"
-          onClick={onTest}
-          disabled={busyAny || !status.configured}
-          className="yz-btn yz-btn-secondary h-8 text-xs"
-        >
-          {busy === "test" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <PlugZap size={13} aria-hidden="true" />}
-          {tr("测试连接", "Test connection")}
-        </button>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">{tr("自定义模式：", "Custom mode:")}</span>
-            <select
-              data-testid="local-agent-custom-mode"
-              aria-label={tr("自定义程序调用方式", "Custom program mode")}
-              value={customMode}
-              onChange={(event) => onCustomModeChange(event.target.value === "acp" ? "acp" : "cli")}
-              disabled={busyAny}
-              className="h-8 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground"
-            >
-              <option value="cli">{tr("命令行 (cli)", "CLI")}</option>
-              <option value="acp">ACP</option>
-            </select>
-          </label>
           <button
             type="button"
-            data-testid="local-agent-custom"
-            onClick={onChooseCustom}
-            disabled={busyAny}
-            className="yz-btn yz-btn-outline h-8 text-xs"
+            data-testid="local-agent-test"
+            onClick={onTest}
+            disabled={busyAny || !status.configured}
+            className="yz-btn yz-btn-secondary h-7 text-xs"
           >
-            {busy === "custom" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <FolderOpen size={13} aria-hidden="true" />}
-            {tr("选择本机程序...", "Choose local program...")}
+            {busy === "test" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <PlugZap size={13} aria-hidden="true" />}
+            {tr("测试连接", "Test connection")}
+          </button>
+          <button
+            type="button"
+            data-testid="local-agent-refresh"
+            onClick={onRefresh}
+            disabled={busyAny}
+            className="yz-btn yz-btn-outline h-7 text-xs"
+          >
+            <RefreshCw size={13} className={busy === "refresh" ? "animate-spin" : ""} aria-hidden="true" />
+            {tr("重新检测", "Rescan")}
           </button>
         </div>
+      </header>
+
+      {/* Current active kernel summary bar */}
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-md border border-[var(--color-border-subtle)] bg-rail/60 px-3 py-2 text-xs text-muted-foreground">
+        <span data-testid="local-agent-default-model" className="font-medium text-foreground">
+          {active
+            ? tr("当前默认模型：本机 Agent 内核（无需 API Key）", "Current default model: local agent kernel (no API key)")
+            : tr("当前默认模型：未使用本机 Agent 内核", "Current default model: not using the local agent kernel")}
+        </span>
+        <span className="min-w-0 truncate" title={status.command || undefined}>
+          {tr("当前内核", "Kernel")}：
+          <span className="text-foreground">
+            {status.configured
+              ? `${status.label ?? status.preset ?? tr("未知内核", "Unknown kernel")}${currentMode ? ` · ${currentMode}` : ""}${status.version ? ` (${status.version})` : ""}`
+              : tr("未配置", "Not configured")}
+          </span>
+        </span>
+        <span className="min-w-0 truncate">
+          {tr("当前模型", "Model")}：
+          <span className="text-foreground">
+            {status.configured
+              ? (status.model?.trim() && status.model !== "auto" ? status.model : tr("自动（内核默认）", "Auto (kernel default)"))
+              : "—"}
+          </span>
+        </span>
+        {status.configured && activeModes.length > 1 && onSwitchActiveMode && (
+          <label className="ml-auto inline-flex items-center gap-1.5">
+            <span>{tr("模式", "Mode")}</span>
+            <select
+              data-testid="local-agent-active-mode"
+              aria-label={tr("运行模式", "Run mode")}
+              value={currentMode || resolveKernelMode(activeKernel!)}
+              onChange={(event) => onSwitchActiveMode(event.target.value as LocalAgentMode)}
+              disabled={busyAny}
+              className="h-6 rounded border border-input bg-[var(--color-surface-raised)] px-1.5 text-xs text-foreground"
+            >
+              {activeModes.map((m) => (
+                <option key={m} value={m}>{m}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
+
+      {status.configured && status.available === false && (
+        <div className="flex items-center gap-1.5 rounded-md border border-[var(--color-status-danger-surface)] bg-[var(--color-status-danger-surface)] px-3 py-2 text-xs text-danger-text" role="alert">
+          <AlertCircle size={13} className="shrink-0" aria-hidden="true" />
+          {tr("已配置的程序不存在或不可用，请重新启用一个内核。", "The configured program is missing or unavailable — enable a kernel again.")}
+        </div>
+      )}
 
       {message && (
         <div
@@ -426,9 +373,11 @@ export function LocalAgentPanelView({
         </div>
       )}
 
-      <div className="space-y-2">
-        <div className="text-xs font-medium text-muted-foreground">
-          {tr("检测到的内核", "Detected kernels")}
+      {/* Available kernels: clean one-row-per-kernel list */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span className="font-medium">{tr("可用内核", "Available kernels")} ({availableKernels.length})</span>
+          <span>{tr("复用本机已登录账号，点击即可切换", "Reuse local signed-in accounts")}</span>
         </div>
         {kernelList.length === 0 ? (
           <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail px-3 py-3 text-xs text-muted-foreground">
@@ -437,9 +386,13 @@ export function LocalAgentPanelView({
               "No local agent kernel detected yet. Install and sign in to DSH, OpenCode, Codex, Antigravity, Claude Code, or Gemini CLI, then choose Rescan.",
             )}
           </div>
+        ) : availableKernels.length === 0 ? (
+          <div className="rounded-md border border-[var(--color-border-subtle)] bg-rail px-3 py-2.5 text-xs text-muted-foreground">
+            {tr("当前未检测到已安装的本机内核，可展开下方列表查看或选择自定义本机程序。", "No installed local kernel detected. Expand below or pick a custom executable.")}
+          </div>
         ) : (
-          <div className="divide-y divide-[var(--color-border-subtle)] border-y border-[var(--color-border-subtle)]">
-            {kernelList.map((kernel) => {
+          <div className="divide-y divide-[var(--color-border-subtle)] rounded-md border border-[var(--color-border-subtle)]">
+            {availableKernels.map((kernel) => {
               const current = Boolean(
                 status.configured && status.preset === kernel.id && status.available !== false,
               );
@@ -454,130 +407,196 @@ export function LocalAgentPanelView({
               const modeDirty = current && currentMode !== "" && selectedMode !== currentMode;
               const isDirty = modelDirty || modeDirty;
               const modelInList = selectedModel === "" || models.includes(selectedModel);
+              const hoverMeta = [
+                kernel.note,
+                modes.length > 0 ? `${tr("支持模式", "Modes")}：${modes.join(" / ")}` : "",
+                kernel.command ?? "",
+              ].filter(Boolean).join("\n");
               return (
                 <div
                   key={kernel.id}
                   data-testid={`local-agent-kernel-${kernel.id}`}
-                  className={`py-2.5 ${kernel.available ? "" : "opacity-75"}`}
+                  className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 transition-colors ${current ? "bg-selected/35" : "hover:bg-rail/50"}`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-1" title={hoverMeta}>
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[13px] font-medium text-foreground">{kernel.label}</span>
                       {kernel.version && (
                         <span className="font-mono text-xs text-muted-foreground">{kernel.version}</span>
                       )}
-                      {kernel.recommended && kernel.available && (
-                        <span className="rounded-[4px] bg-selected px-1.5 py-0.5 text-xs font-medium text-accent-foreground">
+                      {kernel.recommended && (
+                        <span className="rounded-[4px] bg-selected px-1.5 py-0.5 text-[11px] font-medium text-accent-foreground">
                           {tr("推荐", "Recommended")}
                         </span>
                       )}
-                      {kernel.available ? (
-                        <span className="text-xs text-[var(--color-status-success-text)]">
-                          {tr("已检测到", "Detected")}
-                        </span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {tr("未检测到", "Not found")}
+                      {current && (
+                        <span className="text-xs font-medium text-[var(--color-status-success-text)]">
+                          {tr("使用中", "Active")}
                         </span>
                       )}
                     </div>
-
-                    {kernel.available && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {modes.length > 1 && onModeChange && (
-                          <select
-                            data-testid={`local-agent-mode-${kernel.id}`}
-                            aria-label={tr(`${kernel.label} 运行模式`, `${kernel.label} mode`)}
-                            value={selectedMode}
-                            onChange={(event) => onModeChange(kernel.id, event.target.value as LocalAgentMode)}
-                            disabled={busyAny}
-                            className="h-8 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
-                          >
-                            {modes.map((m) => (
-                              <option key={m} value={m}>{m}</option>
-                            ))}
-                          </select>
-                        )}
-                        {allowModelSelection && (
-                          <>
-                            {models.length > 0 && (
-                              <select
-                                data-testid={`local-agent-model-${kernel.id}`}
-                                aria-label={tr(`${kernel.label} 模型`, `${kernel.label} model`)}
-                                value={modelInList ? selectedModel : "__custom__"}
-                                onChange={(event) => {
-                                  const v = event.target.value;
-                                  if (v !== "__custom__") onModelChange(kernel.id, v);
-                                }}
-                                disabled={busyAny}
-                                className="h-8 max-w-[200px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
-                              >
-                                <option value="">{tr("自动（内核默认）", "Auto (kernel default)")}</option>
-                                {models.map((model) => (
-                                  <option key={model} value={model}>{model}</option>
-                                ))}
-                                {!modelInList && <option value="__custom__">{selectedModel}</option>}
-                              </select>
-                            )}
-                            <input
-                              type="text"
-                              data-testid={models.length > 0 ? `local-agent-model-input-${kernel.id}` : `local-agent-model-${kernel.id}`}
-                              aria-label={tr(`${kernel.label} 自定义模型名`, `${kernel.label} custom model`)}
-                              value={selectedModel}
-                              onChange={(event) => onModelChange(kernel.id, event.target.value)}
-                              placeholder={models.length > 0 ? tr("或输入模型 ID", "Or type model ID") : tr("自动（可填模型 ID）", "Auto (or model ID)")}
-                              disabled={busyAny}
-                              className="h-8 w-[150px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:opacity-50"
-                            />
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          data-testid={`local-agent-enable-${kernel.id}`}
-                          onClick={() => onEnableKernel(kernel)}
-                          disabled={busyAny || (current && !isDirty)}
-                          className={`yz-btn h-8 text-xs ${current && !isDirty ? "yz-btn-outline" : "yz-btn-primary"}`}
-                        >{enableBusy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Power size={12} aria-hidden="true" />}{current
-                          ? (isDirty ? tr("应用变更", "Apply") : tr("已启用", "Enabled"))
-                          : tr("启用", "Enable")}</button>
-                      </div>
+                    {kernel.note && (
+                      <p className="mt-0.5 truncate text-xs text-muted-foreground">{kernel.note}</p>
                     )}
                   </div>
-                  {kernel.note && (
-                    <p className="mt-1 text-xs leading-5 text-muted-foreground">{kernel.note}</p>
-                  )}
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
-                    {modes.length > 0 && (
-                      <span>
-                        {tr("支持模式", "Modes")}：{modes.join(" / ")}
-                        {kernel.recommendedMode ? `（${tr("推荐", "recommended")} ${kernel.recommendedMode}）` : ""}
-                      </span>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {modes.length > 1 && onModeChange && (
+                      <select
+                        data-testid={`local-agent-mode-${kernel.id}`}
+                        aria-label={tr(`${kernel.label} 运行模式`, `${kernel.label} mode`)}
+                        value={selectedMode}
+                        onChange={(event) => onModeChange(kernel.id, event.target.value as LocalAgentMode)}
+                        disabled={busyAny}
+                        className="h-7 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
+                      >
+                        {modes.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
                     )}
-                    {kernel.available && kernel.command && (
-                      <span className="break-anywhere font-mono">{kernel.command}</span>
+                    {allowModelSelection && (
+                      models.length > 0 ? (
+                        <select
+                          data-testid={`local-agent-model-${kernel.id}`}
+                          aria-label={tr(`${kernel.label} 模型`, `${kernel.label} model`)}
+                          value={modelInList ? selectedModel : "__custom__"}
+                          onChange={(event) => {
+                            const v = event.target.value;
+                            if (v !== "__custom__") onModelChange(kernel.id, v);
+                          }}
+                          disabled={busyAny}
+                          className="h-7 max-w-[190px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground disabled:opacity-50"
+                        >
+                          <option value="">{tr("自动（内核默认）", "Auto (kernel default)")}</option>
+                          {models.map((model) => (
+                            <option key={model} value={model}>{model}</option>
+                          ))}
+                          {!modelInList && <option value="__custom__">{selectedModel}</option>}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          data-testid={`local-agent-model-${kernel.id}`}
+                          aria-label={tr(`${kernel.label} 自定义模型名`, `${kernel.label} custom model`)}
+                          value={selectedModel}
+                          onChange={(event) => onModelChange(kernel.id, event.target.value)}
+                          placeholder={tr("默认模型（可填 ID）", "Default (or model ID)")}
+                          disabled={busyAny}
+                          className="h-7 w-[150px] rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground placeholder:text-muted-foreground disabled:opacity-50"
+                        />
+                      )
                     )}
+                    <button
+                      type="button"
+                      data-testid={`local-agent-enable-${kernel.id}`}
+                      onClick={() => onEnableKernel(kernel)}
+                      disabled={busyAny || (current && !isDirty)}
+                      className={`yz-btn h-7 text-xs ${current && !isDirty ? "yz-btn-outline" : "yz-btn-primary"}`}
+                    >{enableBusy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <Power size={12} aria-hidden="true" />}{current
+                      ? (isDirty ? tr("应用变更", "Apply") : tr("已启用", "Enabled"))
+                      : tr("启用", "Enable")}</button>
                   </div>
                 </div>
               );
             })}
           </div>
         )}
-        {customKernel && (
-          <p className="text-xs leading-5 text-muted-foreground">
-            {customKernel.note ?? tr("支持任意命令行或 ACP 本机程序。", "Any CLI or ACP local program is supported.")}
-            {" "}
-            {tr("点击“选择本机程序...”从本机选择 .exe。", "Choose “Choose local program...” to pick a local .exe.")}
-          </p>
-        )}
       </div>
 
-      <ul className="list-disc space-y-1 border-t border-[var(--color-border-subtle)] pt-2.5 pl-4 text-xs leading-5 text-muted-foreground">
-        <li>{tr("使用本机已登录的内核账号，无需在砚舟中填写 API Key。", "Uses the kernel account already signed in on this computer — no API key is stored in Yanzhou.")}</li>
-        <li>{tr("内核的登录凭据保留在本机，不会离开本机或上传到砚舟。", "The kernel's sign-in credentials stay on this computer and are never uploaded to Yanzhou.")}</li>
-        <li>{tr("你的创作文本会发送给该内核所调用的模型提供方处理。", "Your writing is sent to the model provider that the kernel calls.")}</li>
-        <li>{tr("费用与额度以该内核及其模型提供方为准。", "Charges and quotas are governed by the kernel and its model provider.")}</li>
-        <li>{tr("本机 Agent 内核仅在 Windows 桌面版可用。", "Local agent kernels are available in the Windows desktop edition only.")}</li>
-      </ul>
+      {/* Unavailable kernels collapsed by default */}
+      {unavailableKernels.length > 0 && (
+        <details className="rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-3 py-2">
+          <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground select-none hover:text-foreground">
+            {tr(`未检测到的内核 (${unavailableKernels.length})`, `Not detected (${unavailableKernels.length})`)}
+          </summary>
+          <div className="mt-2 divide-y divide-[var(--color-border-subtle)] border-t border-[var(--color-border-subtle)]">
+            {unavailableKernels.map((kernel) => (
+              <div
+                key={kernel.id}
+                data-testid={`local-agent-kernel-${kernel.id}`}
+                className="flex items-center justify-between gap-2 py-1.5 text-xs text-muted-foreground"
+              >
+                <span className="font-medium text-foreground/80">{kernel.label}</span>
+                <span>{tr("未检测到", "Not found")}</span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {/* Advanced: capabilities, custom local executable, status bar & privacy notes */}
+      <details open={variant === "detailed"} className="rounded-md border border-[var(--color-border-subtle)] bg-rail/40 px-3 py-2">
+        <summary className="cursor-pointer list-none text-xs font-medium text-muted-foreground select-none hover:text-foreground">
+          {tr("高级设置、能力详情与隐私说明", "Advanced, capabilities & notes")}
+        </summary>
+        <div className="mt-2.5 space-y-3 border-t border-[var(--color-border-subtle)] pt-2.5">
+          {status.command && (
+            <div className="break-anywhere font-mono text-xs text-muted-foreground">
+              {tr("程序路径", "Executable")}：{status.command}
+            </div>
+          )}
+
+          {capBadges.length > 0 && (
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1" data-testid="local-agent-capabilities">
+              {capBadges.map((badge) => (
+                <span
+                  key={badge.key}
+                  title={badge.title ?? (badge.supported === true ? "支持" : badge.supported === false ? "不支持" : "未知")}
+                  className={`inline-flex items-center gap-1 text-xs ${badge.supported === true ? "text-foreground" : "text-muted-foreground"}`}
+                >
+                  {badge.supported === true
+                    ? <Check size={11} className="shrink-0 text-[var(--color-status-success-text)]" aria-hidden="true" />
+                    : <Minus size={11} className="shrink-0 text-muted-foreground/70" aria-hidden="true" />}
+                  <span>{badge.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {statusSummarySlot}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="shrink-0">{tr("自定义模式：", "Custom mode:")}</span>
+              <select
+                data-testid="local-agent-custom-mode"
+                aria-label={tr("自定义程序调用方式", "Custom program mode")}
+                value={customMode}
+                onChange={(event) => onCustomModeChange(event.target.value === "acp" ? "acp" : "cli")}
+                disabled={busyAny}
+                className="h-7 rounded-md border border-input bg-[var(--color-surface-raised)] px-2 text-xs text-foreground"
+              >
+                <option value="cli">{tr("命令行 (cli)", "CLI")}</option>
+                <option value="acp">ACP</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              data-testid="local-agent-custom"
+              onClick={onChooseCustom}
+              disabled={busyAny}
+              className="yz-btn yz-btn-outline h-7 text-xs"
+            >
+              {busy === "custom" ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <FolderOpen size={13} aria-hidden="true" />}
+              {tr("选择本机程序...", "Choose local program...")}
+            </button>
+            {customKernel && (
+              <span className="text-xs text-muted-foreground">
+                {customKernel.note ?? tr("支持任意命令行或 ACP 本机程序。", "Any CLI or ACP local program is supported.")}
+              </span>
+            )}
+          </div>
+
+          <ul className="list-disc space-y-1 border-t border-[var(--color-border-subtle)] pt-2 pl-4 text-xs leading-5 text-muted-foreground">
+            <li>{tr("使用本机已登录的内核账号，无需在砚舟中填写 API Key。", "Uses the kernel account already signed in on this computer — no API key is stored in Yanzhou.")}</li>
+            <li>{tr("内核的登录凭据保留在本机，不会离开本机或上传到砚舟。", "The kernel's sign-in credentials stay on this computer and are never uploaded to Yanzhou.")}</li>
+            <li>{tr("你的创作文本会发送给该内核所调用的模型提供方处理。", "Your writing is sent to the model provider that the kernel calls.")}</li>
+            <li>{tr("费用与额度以该内核及其模型提供方为准。", "Charges and quotas are governed by the kernel and its model provider.")}</li>
+            <li>{tr("本机 Agent 内核仅在 Windows 桌面版可用。", "Local agent kernels are available in the Windows desktop edition only.")}</li>
+          </ul>
+        </div>
+      </details>
     </section>
   );
 }

@@ -309,7 +309,7 @@ function staticCapabilities(id, mode) {
     return {
       supportsStreaming: true,
       supportsUsage: true,
-      supportsQuota: false,
+      supportsQuota: id === "antigravity" || id === "opencode",
       supportsReasoningEffort: false,
       supportsSessionReuse: true,
       supportsCancellation: true,
@@ -324,7 +324,7 @@ function staticCapabilities(id, mode) {
     return {
       supportsStreaming: true,
       supportsUsage: true,
-      supportsQuota: false,
+      supportsQuota: true,
       supportsReasoningEffort: false,
       supportsSessionReuse: false,
       supportsCancellation: true,
@@ -368,7 +368,7 @@ function staticCapabilities(id, mode) {
   return {
     supportsStreaming: false,
     supportsUsage: false,
-    supportsQuota: false,
+    supportsQuota: id === "antigravity",
     supportsReasoningEffort: false,
     supportsSessionReuse: false,
     supportsCancellation: true,

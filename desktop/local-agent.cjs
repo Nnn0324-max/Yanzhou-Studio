@@ -22,8 +22,11 @@ const CANCEL_MESSAGE = "已取消本机 Agent 调用。";
 const ACP_IDLE_TTL_MS = 120_000;
 const ACP_MAX_IDLE = 2;
 const ACP_CANCEL_GRACE_MS = 1_500;
+const QUOTA_QUERY_TTL_MS = 60_000;
+const QUOTA_QUERY_ERROR_TTL_MS = 15_000;
+const QUOTA_QUERY_TIMEOUT_MS = 8_000;
 const RECENT_LATENCY_LIMIT = 20;
-const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.3.1" };
+const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.5.0-rc.2" };
 const TRUNCATION_REASONS = new Set(["max_tokens", "max_output_tokens", "length", "output_limit", "token_limit", "max_length"]);
 
 async function fileExists(path) {
@@ -141,13 +144,15 @@ function normalizeCodexRateLimits(raw, previous) {
   const snap = raw.rateLimits && typeof raw.rateLimits === "object" ? raw.rateLimits : raw;
   const normWindow = (windowData) => {
     if (!windowData || typeof windowData !== "object") return null;
+    const windowDurationMins = typeof windowData.windowDurationMins === "number" && Number.isFinite(windowData.windowDurationMins)
+      ? windowData.windowDurationMins
+      : null;
     return {
       usedPercent: typeof windowData.usedPercent === "number" && Number.isFinite(windowData.usedPercent)
         ? windowData.usedPercent
         : null,
-      windowDurationMins: typeof windowData.windowDurationMins === "number" && Number.isFinite(windowData.windowDurationMins)
-        ? windowData.windowDurationMins
-        : null,
+      windowDurationMins,
+      ...(windowDurationMins !== null ? { windowMinutes: windowDurationMins } : {}),
       resetsAt: windowData.resetsAt ?? null,
     };
   };
@@ -182,6 +187,195 @@ function normalizeCodexRateLimits(raw, previous) {
     credits: snap.credits !== undefined ? normCredits(snap.credits) : (previous?.credits ?? null),
     updatedAt: Date.now(),
   };
+}
+
+/** 从 CLI 混合输出中提取顶层 JSON 对象（容忍前置日志）。 */
+function parseFirstJsonObject(raw) {
+  const clean = stripAnsi(String(raw || "")).trim();
+  if (!clean) return null;
+  const direct = tryJson(clean);
+  if (direct.ok && direct.value && typeof direct.value === "object") return direct.value;
+  const start = clean.indexOf("{");
+  const end = clean.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    const sliced = tryJson(clean.slice(start, end + 1));
+    if (sliced.ok && sliced.value && typeof sliced.value === "object") return sliced.value;
+  }
+  return null;
+}
+
+/**
+ * 解析 Antigravity 官方 `agy usage --json` 输出为脱敏额度快照。
+ * 严格只提取官方 5h / weekly 剩余比例与重置时间，不触碰任何凭据或账号标识。
+ */
+function parseAntigravityUsageOutput(stdout, selectedModel) {
+  const parsed = parseFirstJsonObject(stdout);
+  const modelHint = typeof selectedModel === "string" ? selectedModel.trim() : "";
+  const preferThirdParty = /(?:claude|gpt|sonnet|opus|haiku|\bo1\b|\bo3\b|\bo4\b)/i.test(modelHint);
+
+  const clampPct = (fraction) => {
+    const clamped = Math.max(0, Math.min(1, fraction));
+    const remainingPercent = Math.round(clamped * 100);
+    return { remainingPercent, usedPercent: 100 - remainingPercent };
+  };
+
+  const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : null;
+  if (groups && groups.length > 0) {
+    const group =
+      (preferThirdParty
+        ? groups.find((g) => /(?:claude|gpt|third|3p)/i.test(String(g?.name || "")))
+        : groups.find((g) => /gemini/i.test(String(g?.name || "")))) || groups[0];
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    const pickBucket = (predicate, windowMinutes) => {
+      const hit = buckets.find(predicate);
+      if (!hit || typeof hit.remaining_fraction !== "number" || !Number.isFinite(hit.remaining_fraction)) return null;
+      const { remainingPercent, usedPercent } = clampPct(hit.remaining_fraction);
+      return {
+        usedPercent,
+        remainingPercent,
+        windowMinutes,
+        windowDurationMins: windowMinutes,
+        resetsAt: typeof hit.reset_time === "string" && hit.reset_time.trim() ? hit.reset_time.trim() : null,
+      };
+    };
+    const primary = pickBucket((b) => b?.window === "5h" || /5h/i.test(String(b?.id || "")), 300);
+    const secondary = pickBucket((b) => b?.window === "weekly" || /week/i.test(String(b?.id || "")), 10080);
+    if (primary || secondary) {
+      return {
+        supported: true,
+        source: "kernel",
+        plan: typeof group?.name === "string" && group.name.trim() ? group.name.trim() : "Antigravity",
+        primary,
+        secondary,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+
+  // TSV 回退：兼容仅有 response 文本表格的 CLI 输出
+  const tsvText = typeof parsed?.response === "string" ? parsed.response : stripAnsi(String(stdout || ""));
+  const lines = tsvText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const rows = [];
+  for (const line of lines) {
+    const cols = line.split("\t").map((col) => col.trim());
+    if (cols.length < 3) continue;
+    const pctMatch = cols[2].match(/^(\d+(?:\.\d+)?)%$/);
+    if (!pctMatch) continue;
+    const remainingPercent = Math.max(0, Math.min(100, Math.round(Number(pctMatch[1]))));
+    rows.push({
+      group: cols[0],
+      label: cols[1],
+      remainingPercent,
+      usedPercent: 100 - remainingPercent,
+      resetsAt: cols[3] || null,
+    });
+  }
+  if (rows.length > 0) {
+    const groupNames = [...new Set(rows.map((r) => r.group))];
+    const targetGroup =
+      (preferThirdParty
+        ? groupNames.find((name) => /(?:claude|gpt|third|3p)/i.test(name))
+        : groupNames.find((name) => /gemini/i.test(name))) || groupNames[0];
+    const groupRows = rows.filter((r) => r.group === targetGroup);
+    const row5h = groupRows.find((r) => /five\s*hour|5h/i.test(r.label));
+    const rowWeek = groupRows.find((r) => /week/i.test(r.label));
+    if (row5h || rowWeek) {
+      return {
+        supported: true,
+        source: "kernel",
+        plan: targetGroup || "Antigravity",
+        primary: row5h
+          ? {
+              usedPercent: row5h.usedPercent,
+              remainingPercent: row5h.remainingPercent,
+              windowMinutes: 300,
+              windowDurationMins: 300,
+              resetsAt: row5h.resetsAt,
+            }
+          : null,
+        secondary: rowWeek
+          ? {
+              usedPercent: rowWeek.usedPercent,
+              remainingPercent: rowWeek.remainingPercent,
+              windowMinutes: 10080,
+              windowDurationMins: 10080,
+              resetsAt: rowWeek.resetsAt,
+            }
+          : null,
+        updatedAt: Date.now(),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析 OpenCode 官方 `opencode stats --json --days 1` 输出为脱敏本地用量快照。
+ */
+function parseOpencodeStatsOutput(stdout) {
+  const parsed = parseFirstJsonObject(stdout);
+  if (!parsed || typeof parsed !== "object") return null;
+  const tokens = parsed.tokens && typeof parsed.tokens === "object" ? parsed.tokens : null;
+  const hasStatsField = Boolean(tokens) || typeof parsed.sessions === "number" || typeof parsed.prompts === "number" || typeof parsed.cost === "number";
+  if (!hasStatsField) return null;
+  const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  const totalTokens = num(tokens?.input) + num(tokens?.output) + num(tokens?.reasoning);
+  const prompts = num(parsed.prompts);
+  const cost = typeof parsed.cost === "number" && Number.isFinite(parsed.cost) && parsed.cost > 0 ? parsed.cost : 0;
+  const formattedTokens = totalTokens.toLocaleString("en-US");
+  const remaining = prompts > 0
+    ? `今日 ${formattedTokens} tokens（${prompts} 次）`
+    : `今日 ${formattedTokens} tokens`;
+  const unit = cost > 0 ? `$${cost.toFixed(cost < 0.01 ? 4 : 2)}` : undefined;
+  return {
+    supported: true,
+    source: "kernel",
+    plan: "OpenCode 今日统计",
+    remaining,
+    ...(unit ? { unit } : {}),
+    updatedAt: Date.now(),
+  };
+}
+
+/** 运行短时只读官方 CLI 子命令（如 `agy usage --json` / `opencode stats --json --days 1`）。 */
+function runShortCliQuery(command, args, timeoutMs = QUOTA_QUERY_TIMEOUT_MS, extraEnv = null) {
+  return new Promise((resolve, reject) => {
+    const spec = buildSpawn(command, args);
+    const child = spawn(spec.file, spec.args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+    });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (err, out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(out);
+    };
+    const timer = setTimeout(() => {
+      terminate(child);
+      finish(new Error("CLI 额度查询超时"));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk) => {
+      if (stdout.length < 256_000) stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (stderr.length < 64_000) stderr += chunk;
+    });
+    child.on("error", (error) => finish(error));
+    child.on("close", (code) => {
+      if (code === 0) finish(null, stdout);
+      else finish(new Error(stderrDetail(stderr) || `CLI exited with code ${code}`));
+    });
+  });
 }
 
 function isUnsupportedAppServerError(error) {
@@ -1147,6 +1341,9 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
   /** preset::mode::model → 模型级思考强度详情。 */
   const modelReasoningCache = new Map();
   let codexQuotaCache = null;
+  /** preset::command::model → { quota, fetchedAt, ok } CLI 官方额度/用量短时缓存。 */
+  const cliQuotaCache = new Map();
+  const cliQuotaInFlight = new Map();
   let configVersion = 0;
   let activePreset = null;
   let activeMode = null;
@@ -1382,6 +1579,7 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
 
   async function configure(input) {
     const options = input && typeof input === "object" ? input : {};
+    const previous = await current();
     await mkdir(dataHome, { recursive: true });
     const built = await buildCandidateConfig(options, dataHome);
     if (built.cancelled) return { configured: false };
@@ -1395,9 +1593,14 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     const temporary = `${settings}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(temporary, JSON.stringify(config, null, 2), "utf8");
     await rename(temporary, settings);
-    // 配置/模型改变后旧连接不再可信：释放所有空闲长连接。
+    // 配置/模型改变后旧连接与旧内核额度缓存不再可信：释放空闲长连接并清理跨内核额度缓存。
     configVersion += 1;
     disposePool();
+    if (previous?.preset !== config.preset || config.preset !== "codex") {
+      codexQuotaCache = null;
+    }
+    cliQuotaCache.clear();
+    cliQuotaInFlight.clear();
     const cached = getCachedCapabilities(config.preset, config.mode, config.model);
     return {
       configured: true,
@@ -2779,8 +2982,65 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
     };
   }
 
-  function getQuota() {
-    if (codexQuotaCache) return codexQuotaCache;
+  async function getQuota(options) {
+    const refresh = Boolean(options && typeof options === "object" && options.refresh);
+    const config = await current();
+    if (!config || typeof config.preset !== "string" || !config.preset) {
+      return { supported: false, source: "static", updatedAt: null };
+    }
+
+    if (config.preset === "codex") {
+      if (codexQuotaCache) return codexQuotaCache;
+      return { supported: false, source: "static", updatedAt: null };
+    }
+
+    if (config.preset === "antigravity" || config.preset === "opencode") {
+      const command = typeof config.command === "string" ? config.command.trim() : "";
+      const model = typeof config.model === "string" ? config.model.trim() : "";
+      if (!command || !(await fileExists(command))) {
+        return { supported: false, source: "static", reason: "内核程序不可用", updatedAt: null };
+      }
+      const cacheKey = `${config.preset}::${command}::${model}`;
+      const cached = cliQuotaCache.get(cacheKey);
+      const ttl = cached?.ok ? QUOTA_QUERY_TTL_MS : QUOTA_QUERY_ERROR_TTL_MS;
+      if (!refresh && cached && Date.now() - cached.fetchedAt < ttl) {
+        return cached.quota;
+      }
+      if (!refresh && cliQuotaInFlight.has(cacheKey)) {
+        return cliQuotaInFlight.get(cacheKey);
+      }
+      const extraEnv = config.env && typeof config.env === "object" ? config.env : null;
+      const promise = (async () => {
+        try {
+          if (config.preset === "antigravity") {
+            const stdout = await runShortCliQuery(command, ["usage", "--json"], QUOTA_QUERY_TIMEOUT_MS, extraEnv);
+            const parsed = parseAntigravityUsageOutput(stdout, model);
+            const quota = parsed || { supported: false, source: "kernel", reason: "内核未返回额度数据", updatedAt: Date.now() };
+            cliQuotaCache.set(cacheKey, { quota, fetchedAt: Date.now(), ok: Boolean(parsed) });
+            return quota;
+          }
+          const stdout = await runShortCliQuery(command, ["stats", "--json", "--days", "1"], QUOTA_QUERY_TIMEOUT_MS, extraEnv);
+          const parsed = parseOpencodeStatsOutput(stdout);
+          const quota = parsed || { supported: false, source: "kernel", reason: "内核未返回统计数据", updatedAt: Date.now() };
+          cliQuotaCache.set(cacheKey, { quota, fetchedAt: Date.now(), ok: Boolean(parsed) });
+          return quota;
+        } catch {
+          const quota = {
+            supported: false,
+            source: "kernel",
+            reason: config.preset === "antigravity" ? "额度查询暂不可用" : "用量统计暂不可用",
+            updatedAt: Date.now(),
+          };
+          cliQuotaCache.set(cacheKey, { quota, fetchedAt: Date.now(), ok: false });
+          return quota;
+        } finally {
+          cliQuotaInFlight.delete(cacheKey);
+        }
+      })();
+      cliQuotaInFlight.set(cacheKey, promise);
+      return promise;
+    }
+
     return { supported: false, source: "static", updatedAt: null };
   }
 
@@ -2827,4 +3087,11 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
   };
 }
 
-module.exports = { createLocalAgent, extractCliText, extractCliResult, normalizeCodexRateLimits };
+module.exports = {
+  createLocalAgent,
+  extractCliText,
+  extractCliResult,
+  normalizeCodexRateLimits,
+  parseAntigravityUsageOutput,
+  parseOpencodeStatsOutput,
+};
