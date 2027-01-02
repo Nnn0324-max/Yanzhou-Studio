@@ -5,8 +5,8 @@ import {
   ArrowRight,
   ArrowUp,
   BookOpen,
-  BookPlus,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   GripVertical,
@@ -23,10 +23,9 @@ import {
 } from "lucide-react";
 import { fetchJson, invalidateApiPaths, postApi, putApi, useApi } from "../hooks/use-api";
 import { useSSESubscription, type SSEMessage } from "../hooks/use-sse";
-import { notify } from "../store/ui-feedback";
+import { notify, useUiFeedbackStore } from "../store/ui-feedback";
 import { tr } from "../lib/app-language";
 import { cn } from "../lib/utils";
-import { ModelQuickTrigger } from "./ModelQuickSwitcher";
 import {
   PRESET_GENRE_TAGS,
   SETTING_CARD_META,
@@ -107,6 +106,7 @@ export function BookCreateWizard({
 
   const [draft, setDraft] = useState<BookWizardDraft>(() => loadWizardDraft(language));
   const [specsOpen, setSpecsOpen] = useState(false);
+  const [fanficOpen, setFanficOpen] = useState(() => loadWizardDraft(language).fanficEnabled);
   const [suggestingTitles, setSuggestingTitles] = useState(false);
   const [generatingSettings, setGeneratingSettings] = useState(false);
   const [rewritingKey, setRewritingKey] = useState<SettingCardKey | null>(null);
@@ -152,6 +152,11 @@ export function BookCreateWizard({
     setDraft((prev) => updater(prev));
   }, []);
 
+  const goToStep = useCallback((step: WizardStep) => {
+    useUiFeedbackStore.getState().clear();
+    setDraft((prev) => ({ ...prev, step }));
+  }, []);
+
   const missingReason = getStep1MissingReason(draft);
 
   // 调用现有共享会话生成 3 个书名建议
@@ -161,7 +166,7 @@ export function BookCreateWizard({
     try {
       const sessionId = await ensureBookCreateSessionId();
       const prompt = `请根据以下故事简介，直接给出 3 个有辨识度、适合网文连载的中文作品名，每行一个，只输出书名不要解释：\n题材：${resolveEffectiveGenre(draft)}\n简介：${draft.brief.trim()}`;
-      const res = await postApi<{ response?: string }>("/agent/chat", buildBookCreateAgentRequest(prompt, sessionId));
+      const res = await postApi<{ response?: string }>("/agent", buildBookCreateAgentRequest(prompt, sessionId));
       const titles = parseSuggestedTitles(res.response ?? "", draft.brief);
       updateDraft((prev) => ({ ...prev, titleSuggestions: titles }));
     } catch {
@@ -179,7 +184,7 @@ export function BookCreateWizard({
       const sessionId = await ensureBookCreateSessionId();
       if (draft.brief.trim()) {
         const syncNote = `当前向导草稿：作品名「${draft.title.trim() || "待定"}」，题材「${resolveEffectiveGenre(draft)}」，简介：${draft.brief.trim()}`;
-        void postApi("/agent/chat", buildBookCreateAgentRequest(syncNote, sessionId)).catch(() => undefined);
+        void postApi("/agent", buildBookCreateAgentRequest(syncNote, sessionId)).catch(() => undefined);
       }
     } catch {
       // ignore sync error
@@ -212,17 +217,17 @@ export function BookCreateWizard({
         lockedLines ? `\n已锁定设定：\n${lockedLines}` : "",
       ].join("\n");
 
-      const res = await postApi<{ response?: string; draft?: Record<string, string> }>(
-        "/agent/chat",
+      const res = await postApi<{ response?: string; session?: { creationDraft?: Record<string, string> } }>(
+        "/agent",
         buildBookCreateAgentRequest(prompt, sessionId),
       );
       const parsed = parseSettingDraftFromResponse(res.response ?? "");
-      // 同时回退读取返回的 BookCreationDraft 结构化字段
+      const cd = res.session?.creationDraft;
       const structured: Partial<Record<SettingCardKey, string>> = {
-        protagonist: parsed.protagonist || res.draft?.protagonist,
-        supporting: parsed.supporting || res.draft?.supportingCast,
-        worldRules: parsed.worldRules || res.draft?.worldPremise,
-        coreConflict: parsed.coreConflict || res.draft?.conflictCore,
+        protagonist: parsed.protagonist || cd?.protagonist,
+        supporting: parsed.supporting || cd?.supportingCast,
+        worldRules: parsed.worldRules || cd?.worldPremise,
+        coreConflict: parsed.coreConflict || cd?.conflictCore,
       };
       updateDraft((prev) => ({
         ...prev,
@@ -260,7 +265,7 @@ export function BookCreateWizard({
         draft.settings[key].value.trim() ? `旧版${meta.labelZh}（请换一个更出色的方向）：${draft.settings[key].value.trim()}` : "",
       ].filter(Boolean).join("\n");
 
-      const res = await postApi<{ response?: string }>("/agent/chat", buildBookCreateAgentRequest(prompt, sessionId));
+      const res = await postApi<{ response?: string }>("/agent", buildBookCreateAgentRequest(prompt, sessionId));
       const clean = (res.response ?? "").replace(/^【[^】]+】\s*/, "").trim();
       if (clean) {
         updateDraft((prev) => {
@@ -301,7 +306,7 @@ export function BookCreateWizard({
         "",
         composeEnrichedBlurb(draft),
       ].join("\n");
-      const res = await postApi<{ response?: string }>("/agent/chat", buildBookCreateAgentRequest(prompt, sessionId));
+      const res = await postApi<{ response?: string }>("/agent", buildBookCreateAgentRequest(prompt, sessionId));
       const raw = res.response ?? "";
       const volMatch = /【卷纲】\s*([\s\S]*?)(?=【第\s*1\s*章】|$)/.exec(raw);
       const ch1Match = /【第\s*1\s*章】\s*([\s\S]*?)(?=【第\s*2\s*章】|$)/.exec(raw);
@@ -436,7 +441,7 @@ export function BookCreateWizard({
       }));
       notify({
         kind: "error",
-        title: tr("建书过程出现错误（已保留所有已填内容）", "Book creation failed (inputs preserved)"),
+        title: tr("创建作品出现错误（已保留所有已填内容）", "Work creation failed (inputs preserved)"),
         detail: msg,
       });
       return null;
@@ -511,80 +516,91 @@ export function BookCreateWizard({
   };
 
   return (
-    <div className="mx-auto w-full max-w-[880px] space-y-5" data-testid="book-create-wizard">
-      {/* Top Header + Mode Switch */}
+    <div className="mx-auto w-full max-w-[840px] space-y-4" data-testid="book-create-wizard">
+      {/* Compact Single-Row Header (no duplicate model dropdown; status bar owns global engine selector) */}
       <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+        <div className="flex items-baseline gap-2.5">
           <h1 className="text-[20px] font-semibold text-foreground">{tr("新建作品", "New Work")}</h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {tr("四步清晰落地：立意 → 设定 → 大纲 → 开写；草稿自动保存，随时可返回或切换页面。", "Four steps from premise to Chapter 1. Draft auto-saved.")}
-          </p>
+          <span className="text-xs text-muted-foreground">
+            {tr("草稿自动保存，随时可返回或切换页面", "Draft auto-saved")}
+          </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <ModelQuickTrigger compact />
-          {nav.toBookCreate && (
+        {draft.step < 4 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {nav.toBookCreate && (
+              <button
+                type="button"
+                onClick={() => void handleSwitchToChatCreate()}
+                data-testid="switch-to-chat-create"
+                className="yz-btn yz-btn-ghost h-7 px-2.5 text-xs"
+              >
+                <MessageSquare size={12} aria-hidden="true" />
+                {tr("改用对话创建", "Create via chat")}
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void handleSwitchToChatCreate()}
-              data-testid="switch-to-chat-create"
-              className="yz-btn yz-btn-outline h-7 px-2.5 text-xs"
+              onClick={handleResetWizard}
+              title={tr("清空向导草稿重新开始", "Reset draft")}
+              className="yz-btn yz-btn-ghost h-7 px-2 text-xs"
             >
-              <MessageSquare size={12} aria-hidden="true" />
-              {tr("改用对话创建", "Create via chat")}
+              <RotateCcw size={12} aria-hidden="true" />
+              {tr("重置", "Reset")}
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleResetWizard}
-            title={tr("清空向导草稿重新开始", "Reset draft")}
-            className="yz-btn yz-btn-ghost h-7 px-2 text-xs"
-          >
-            <RotateCcw size={12} aria-hidden="true" />
-            {tr("重置", "Reset")}
-          </button>
-        </div>
+          </div>
+        )}
       </header>
 
-      {/* Top 4-Step Progress Bar */}
+      {/* Balanced Connected 4-Step Progress Bar */}
       <nav
         aria-label={tr("新建作品步骤", "New work steps")}
-        className="grid grid-cols-4 gap-2 rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] p-2"
+        className="flex items-center rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2"
       >
-        {STEPS.map((item) => {
+        {STEPS.map((item, idx) => {
           const isCurrent = draft.step === item.step;
           const isDone = draft.step > item.step || (item.step <= 3 && Boolean(draft.createdBookId));
           const canJump = item.step === 1 || !missingReason;
           return (
-            <button
-              key={item.step}
-              type="button"
-              disabled={!canJump}
-              onClick={() => updateDraft((prev) => ({ ...prev, step: item.step }))}
-              data-testid={`wizard-step-${item.step}`}
-              className={cn(
-                "flex items-center gap-2 rounded-[4px] px-3 py-2 text-left text-xs transition-colors",
-                isCurrent
-                  ? "bg-selected font-semibold text-accent-foreground ring-1 ring-inset ring-primary/35"
-                  : isDone
-                    ? "text-[var(--color-complete)] hover:bg-secondary/60"
-                    : "text-muted-foreground hover:bg-secondary/50",
-                !canJump && "opacity-50 cursor-not-allowed",
-              )}
-            >
-              <span
+            <div key={item.step} className="flex flex-1 items-center">
+              <button
+                type="button"
+                disabled={!canJump}
+                onClick={() => goToStep(item.step)}
+                data-testid={`wizard-step-${item.step}`}
                 className={cn(
-                  "flex size-5 shrink-0 items-center justify-center rounded-[4px] text-[11px] font-semibold tabular-nums",
+                  "flex flex-1 items-center justify-center gap-2 rounded-[4px] px-2.5 py-1.5 text-xs transition-colors",
                   isCurrent
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-selected font-semibold text-accent-foreground"
                     : isDone
-                      ? "bg-[var(--color-status-success-surface)] text-[var(--color-complete)]"
-                      : "bg-well text-muted-foreground",
+                      ? "text-[var(--color-complete)] hover:bg-secondary/60"
+                      : "text-muted-foreground hover:bg-secondary/50",
+                  !canJump && "opacity-45 cursor-not-allowed",
                 )}
               >
-                {isDone && !isCurrent ? <Check size={12} /> : item.step}
-              </span>
-              <span className="truncate">{tr(item.labelZh, item.labelEn)}</span>
-            </button>
+                <span
+                  className={cn(
+                    "flex size-5 shrink-0 items-center justify-center rounded-[4px] text-[11px] font-semibold tabular-nums",
+                    isCurrent
+                      ? "bg-primary text-primary-foreground"
+                      : isDone
+                        ? "bg-[var(--color-status-success-surface)] text-[var(--color-complete)]"
+                        : "bg-well text-muted-foreground",
+                  )}
+                >
+                  {isDone && !isCurrent ? <Check size={12} /> : item.step}
+                </span>
+                <span className="truncate">{tr(item.labelZh, item.labelEn)}</span>
+              </button>
+              {idx < STEPS.length - 1 && (
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    "mx-1.5 h-px w-5 shrink-0 sm:w-8",
+                    isDone ? "bg-[var(--color-complete)]/45" : "bg-[var(--color-border-subtle)]",
+                  )}
+                />
+              )}
+            </div>
           );
         })}
       </nav>
@@ -686,7 +702,7 @@ export function BookCreateWizard({
                   disabled={!draft.brief.trim() || suggestingTitles}
                   onClick={() => void handleSuggestTitles()}
                   data-testid="suggest-titles-btn"
-                  className="yz-btn yz-btn-outline h-7 px-2.5 text-xs"
+                  className="yz-btn yz-btn-ai h-7 px-2.5 text-xs"
                 >
                   {suggestingTitles ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
                   {tr("给 3 个书名建议", "Suggest 3 titles")}
@@ -697,7 +713,7 @@ export function BookCreateWizard({
                 type="text"
                 value={draft.title}
                 onChange={(e) => updateDraft((prev) => ({ ...prev, title: e.target.value }))}
-                placeholder={tr("可先空着，点右侧生成 3 个建议，或等建书时自动暂定", "Leave blank or pick a suggestion")}
+                placeholder={tr("可先空着，点上方获取建议，或创建时自动暂定", "Leave blank or pick a suggestion")}
                 data-testid="wizard-title-input"
                 className="yz-input"
               />
@@ -713,7 +729,7 @@ export function BookCreateWizard({
                         "rounded-[4px] border px-2.5 py-1 text-xs transition-colors",
                         draft.title === sug
                           ? "border-primary bg-selected font-medium text-accent-foreground"
-                          : "border-[var(--color-border-default)] bg-rail/50 text-foreground hover:bg-secondary",
+                          : "border-[var(--color-border-subtle)] bg-rail/60 text-foreground hover:bg-secondary",
                       )}
                     >
                       《{sug}》
@@ -725,8 +741,11 @@ export function BookCreateWizard({
 
             {/* 题材：标签 + 自定义 */}
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-foreground">{tr("题材标签", "Genre Tags")}</div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <span>{tr("题材标签", "Genre Tags")}</span>
+                <span className="text-[11px] font-normal text-muted-foreground">{tr("（可多选）", "(multi-select)")}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {PRESET_GENRE_TAGS.map((tag) => {
                   const selected = draft.genreTags.includes(tag);
                   return (
@@ -739,7 +758,7 @@ export function BookCreateWizard({
                         "rounded-[4px] border px-2.5 py-1 text-xs transition-colors",
                         selected
                           ? "border-primary bg-selected font-medium text-accent-foreground"
-                          : "border-[var(--color-border-default)] bg-[var(--color-surface-raised)] text-foreground hover:bg-secondary/70",
+                          : "border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] text-foreground hover:bg-secondary/70",
                       )}
                     >
                       {tag}
@@ -751,46 +770,71 @@ export function BookCreateWizard({
                   value={draft.customGenre}
                   onChange={(e) => updateDraft((prev) => ({ ...prev, customGenre: e.target.value }))}
                   placeholder={tr("+ 自定义题材…", "+ Custom genre…")}
-                  className="yz-input h-7 w-[140px] px-2 text-xs"
+                  className="yz-input h-7 w-[140px] border-dashed px-2 text-xs"
                 />
               </div>
             </div>
 
-            {/* 导入原作设定（同人支持） */}
-            <div className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/35 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-                  <input
-                    type="checkbox"
-                    checked={draft.fanficEnabled}
-                    onChange={(e) => updateDraft((prev) => ({ ...prev, fanficEnabled: e.target.checked }))}
-                  />
-                  <Upload size={13} className="text-ink-accent" aria-hidden="true" />
-                  {tr("导入原作设定（写同人作品）", "Import original canon (Fanfiction)")}
-                </label>
-                {nav.toImport && (
-                  <button
-                    type="button"
-                    onClick={() => nav.toImport?.("fanfic")}
-                    className="text-[11px] text-ink-accent hover:underline"
-                  >
-                    {tr("打开完整同人导入工具 →", "Full canon importer →")}
-                  </button>
+            {/* 附加选项：同人导入 & 写作规格统一为同款折叠行 */}
+            <div className="space-y-2">
+              <div className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/35">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !fanficOpen;
+                    setFanficOpen(next);
+                    if (next && !draft.fanficEnabled) {
+                      updateDraft((prev) => ({ ...prev, fanficEnabled: true }));
+                    }
+                  }}
+                  aria-expanded={fanficOpen}
+                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-foreground hover:bg-secondary/40"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {fanficOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <Upload size={12} className="text-ink-accent" aria-hidden="true" />
+                    {tr("导入原作设定（写同人作品）", "Import original canon (Fanfiction)")}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    {draft.fanficEnabled && draft.fanficCanonText.trim()
+                      ? tr(`已填 ${draft.fanficCanonText.trim().length} 字`, `${draft.fanficCanonText.trim().length} chars`)
+                      : tr("可选", "Optional")}
+                  </span>
+                </button>
+                {fanficOpen && (
+                  <div className="space-y-2 border-t border-[var(--color-border-subtle)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={draft.fanficEnabled}
+                          onChange={(e) => updateDraft((prev) => ({ ...prev, fanficEnabled: e.target.checked }))}
+                        />
+                        {tr("启用同人原作设定", "Enable fanfiction canon")}
+                      </label>
+                      {nav.toImport && (
+                        <button
+                          type="button"
+                          onClick={() => nav.toImport?.("fanfic")}
+                          className="text-[11px] text-ink-accent hover:underline"
+                        >
+                          {tr("打开完整同人导入工具 →", "Full canon importer →")}
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={draft.fanficCanonText}
+                      onChange={(e) => updateDraft((prev) => ({ ...prev, fanficEnabled: true, fanficCanonText: e.target.value }))}
+                      placeholder={tr("粘贴原作背景、角色设定、时间线或关键名场面…", "Paste original canon text, characters, and rules…")}
+                      className="yz-textarea text-xs"
+                    />
+                  </div>
                 )}
               </div>
-              {draft.fanficEnabled && (
-                <textarea
-                  rows={3}
-                  value={draft.fanficCanonText}
-                  onChange={(e) => updateDraft((prev) => ({ ...prev, fanficCanonText: e.target.value }))}
-                  placeholder={tr("粘贴原作背景、角色设定、时间线或关键名场面…", "Paste original canon text, characters, and rules…")}
-                  className="yz-textarea text-xs"
-                />
-              )}
-            </div>
 
-            {/* 写作规格（折叠收起，保留现有默认值） */}
-            <div className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/35">
+              {/* 写作规格（折叠收起，保留现有默认值） */}
+              <div className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/35">
               <button
                 type="button"
                 onClick={() => setSpecsOpen((v) => !v)}
@@ -843,6 +887,7 @@ export function BookCreateWizard({
                 </div>
               )}
             </div>
+            </div>
 
             {/* Footer actions: 唯一实心主按钮 + 置灰原因提示 + 一键全部自动生成 */}
             <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-subtle)] pt-4">
@@ -851,6 +896,7 @@ export function BookCreateWizard({
                 disabled={Boolean(missingReason) || creatingBook}
                 onClick={() => void commitBookCreation("auto-finish")}
                 data-testid="wizard-auto-all-btn"
+                title={tr("跳过后续手动步骤，直接自动生成设定、大纲并进入第一章", "Skip remaining steps and auto-generate everything")}
                 className="yz-btn yz-btn-outline h-8 text-xs"
               >
                 <Zap size={12} aria-hidden="true" />
@@ -866,7 +912,7 @@ export function BookCreateWizard({
                 <button
                   type="button"
                   disabled={Boolean(missingReason) || creatingBook}
-                  onClick={() => updateDraft((prev) => ({ ...prev, step: 2 }))}
+                  onClick={() => goToStep(2)}
                   data-testid="wizard-next-step2"
                   className="yz-btn yz-btn-primary h-8 px-4 text-xs"
                 >
@@ -878,7 +924,7 @@ export function BookCreateWizard({
           </>
         )}
 
-        {/* STEP 2: 设定（逐项修改、单独重写、锁定） */}
+        {/* STEP 2: 设定（逐项修改、单独重写、锁定；卡片即编辑面，自适应撑高无裁切） */}
         {draft.step === 2 && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -893,7 +939,7 @@ export function BookCreateWizard({
                 disabled={generatingSettings || creatingBook}
                 onClick={() => void handleGenerateSettingsDraft()}
                 data-testid="wizard-draft-settings-btn"
-                className="yz-btn yz-btn-outline h-8 text-xs"
+                className="yz-btn yz-btn-ai h-8 text-xs"
               >
                 {generatingSettings ? <Loader2 size={12} className="animate-spin" /> : <Wand2 size={12} />}
                 {tr("AI 补全未锁定项", "AI fill unlocked items")}
@@ -909,10 +955,10 @@ export function BookCreateWizard({
                     key={meta.key}
                     data-testid={`setting-card-${meta.key}`}
                     className={cn(
-                      "rounded-[4px] border p-3 space-y-2 transition-colors",
+                      "rounded-[4px] border p-3.5 space-y-2 transition-colors focus-within:border-[var(--color-border-focus)]",
                       state.locked
-                        ? "border-[var(--color-complete)]/45 bg-[var(--color-status-success-surface)]/30"
-                        : "border-[var(--color-border-default)] bg-[var(--color-surface-raised)]",
+                        ? "border-[var(--color-border-subtle)] border-l-[3px] border-l-[var(--color-complete)] bg-[var(--color-status-success-surface)]/35"
+                        : "border-[var(--color-border-subtle)] bg-rail/30 hover:border-[var(--color-border-default)]",
                     )}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -920,16 +966,18 @@ export function BookCreateWizard({
                         {tr(meta.labelZh, meta.labelEn)}
                       </span>
                       <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={state.locked || isRewriting || generatingSettings}
-                          onClick={() => void handleRewriteSingleSetting(meta.key)}
-                          title={state.locked ? tr("已锁定，无法被重写", "Locked") : tr("单独重写此项", "Rewrite this card")}
-                          className="yz-btn yz-btn-ghost h-6 px-1.5 text-[11px]"
-                        >
-                          {isRewriting ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
-                          {tr("重写", "Rewrite")}
-                        </button>
+                        {!state.locked && (
+                          <button
+                            type="button"
+                            disabled={isRewriting || generatingSettings}
+                            onClick={() => void handleRewriteSingleSetting(meta.key)}
+                            title={tr("单独重写此项", "Rewrite this card")}
+                            className="yz-btn yz-btn-ghost h-6 px-1.5 text-[11px]"
+                          >
+                            {isRewriting ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
+                            {tr("重写", "Rewrite")}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => updateDraft((prev) => ({
@@ -953,22 +1001,31 @@ export function BookCreateWizard({
                         </button>
                       </div>
                     </div>
-                    <textarea
-                      rows={4}
-                      value={state.value}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        updateDraft((prev) => ({
-                          ...prev,
-                          settings: {
-                            ...prev.settings,
-                            [meta.key]: { ...prev.settings[meta.key], value: val },
-                          },
-                        }));
-                      }}
-                      placeholder={meta.placeholderZh}
-                      className="yz-textarea text-xs leading-5"
-                    />
+                    {/* 无内框自适应高度编辑域：绝不裁切文字，消除框套框 */}
+                    <div className="grid min-h-[84px]">
+                      <div
+                        aria-hidden="true"
+                        className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words text-[13px] leading-6"
+                      >
+                        {`${state.value || meta.placeholderZh}\n`}
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={state.value}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          updateDraft((prev) => ({
+                            ...prev,
+                            settings: {
+                              ...prev.settings,
+                              [meta.key]: { ...prev.settings[meta.key], value: val },
+                            },
+                          }));
+                        }}
+                        placeholder={meta.placeholderZh}
+                        className="yz-card-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[13px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/80"
+                      />
+                    </div>
                   </section>
                 );
               })}
@@ -976,13 +1033,13 @@ export function BookCreateWizard({
 
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-4">
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => updateDraft((prev) => ({ ...prev, step: 1 }))} className="yz-btn yz-btn-outline h-8 text-xs">
+                <button type="button" onClick={() => goToStep(1)} className="yz-btn yz-btn-outline h-8 text-xs">
                   <ArrowLeft size={12} />
                   {tr("上一步", "Back")}
                 </button>
                 <button
                   type="button"
-                  disabled={creatingBook}
+                  disabled={creatingBook || generatingSettings || Boolean(rewritingKey)}
                   onClick={() => void commitBookCreation("auto-finish")}
                   className="yz-btn yz-btn-outline h-8 text-xs"
                 >
@@ -992,8 +1049,8 @@ export function BookCreateWizard({
               </div>
               <button
                 type="button"
-                disabled={creatingBook}
-                onClick={() => updateDraft((prev) => ({ ...prev, step: 3 }))}
+                disabled={creatingBook || generatingSettings || Boolean(rewritingKey)}
+                onClick={() => goToStep(3)}
                 data-testid="wizard-next-step3"
                 className="yz-btn yz-btn-primary h-8 px-4 text-xs"
               >
@@ -1004,14 +1061,14 @@ export function BookCreateWizard({
           </>
         )}
 
-        {/* STEP 3: 大纲（卷纲 + 前 3 章本章意图，可修改、拖动排序） */}
+        {/* STEP 3: 大纲（卷纲 + 前三章意图，可修改、拖动排序、多行自适应） */}
         {draft.step === 3 && (
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-foreground">{tr("卷纲与前三章意图", "Volume Outline & First 3 Chapters")}</h2>
                 <p className="text-xs text-muted-foreground">
-                  {tr("可直接编辑卷纲与前三章推进顺序，支持上下拖动排序。", "Edit volume outline and drag to reorder the first 3 chapter intents.")}
+                  {tr("可直接编辑卷纲与前三章推进顺序，支持拖动或点箭头调整顺序。", "Edit volume outline and drag to reorder the first 3 chapter intents.")}
                 </p>
               </div>
               <button
@@ -1019,30 +1076,38 @@ export function BookCreateWizard({
                 disabled={generatingOutline || creatingBook}
                 onClick={() => void handleGenerateOutlineDraft()}
                 data-testid="wizard-draft-outline-btn"
-                className="yz-btn yz-btn-outline h-8 text-xs"
+                className="yz-btn yz-btn-ai h-8 text-xs"
               >
                 {generatingOutline ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                {tr("AI 生成卷纲与前三章", "AI draft outline")}
+                {draft.volumeOutline.trim()
+                  ? tr("AI 重新生成大纲", "AI regenerate outline")
+                  : tr("AI 生成卷纲与前三章", "AI draft outline")}
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <label htmlFor="wizard-volume-outline" className="text-xs font-semibold text-foreground">
                 {tr("第一卷卷纲", "Volume 1 Outline")}
               </label>
-              <textarea
-                id="wizard-volume-outline"
-                rows={4}
-                value={draft.volumeOutline}
-                onChange={(e) => updateDraft((prev) => ({ ...prev, volumeOutline: e.target.value }))}
-                placeholder={tr("写清第一卷的起承转合、核心目标与卷末反转（可留空由系统在创建时自动生成）…", "Volume 1 arc and climax…")}
-                className="yz-textarea text-xs leading-6"
-              />
+              <div className="grid min-h-[84px] rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/30 px-3 py-2.5 focus-within:border-[var(--color-border-focus)]">
+                <div aria-hidden="true" className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words text-[13px] leading-6">
+                  {`${draft.volumeOutline || "placeholder"}\n`}
+                </div>
+                <textarea
+                  id="wizard-volume-outline"
+                  rows={3}
+                  value={draft.volumeOutline}
+                  onChange={(e) => updateDraft((prev) => ({ ...prev, volumeOutline: e.target.value }))}
+                  placeholder={tr("写清第一卷的起承转合、核心目标与卷末反转（可留空由系统在创建时自动生成）…", "Volume 1 arc and climax…")}
+                  className="yz-card-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[13px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/80"
+                />
+              </div>
             </div>
 
             <div className="space-y-2">
-              <div className="text-xs font-semibold text-foreground">
-                {tr("前 3 章本章意图（可拖动排序）", "First 3 Chapter Intents (drag to reorder)")}
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-foreground">{tr("前三章意图", "First 3 Chapter Intents")}</span>
+                <span className="text-[11px] text-muted-foreground">{tr("可拖动左侧手柄或点箭头调序", "Drag handle or arrows to reorder")}</span>
               </div>
               <div className="space-y-2">
                 {draft.chapterIntents.map((item, idx) => (
@@ -1063,17 +1128,17 @@ export function BookCreateWizard({
                     onDragEnd={() => setDragIndex(null)}
                     data-testid={`chapter-intent-card-${idx}`}
                     className={cn(
-                      "flex items-start gap-2 rounded-[4px] border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-2.5 transition-colors",
+                      "flex items-start gap-2 rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/30 px-3 py-2.5 transition-colors focus-within:border-[var(--color-border-focus)]",
                       dragIndex === idx && "opacity-60 border-primary",
                     )}
                   >
-                    <div className="mt-1.5 flex shrink-0 cursor-grab items-center text-muted-foreground" title={tr("拖动排序", "Drag to reorder")}>
+                    <div className="mt-1 flex shrink-0 cursor-grab items-center text-muted-foreground/75 hover:text-foreground" title={tr("拖动排序", "Drag to reorder")}>
                       <GripVertical size={14} aria-hidden="true" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-foreground">
-                          {tr(`第 ${idx + 1} 章意图`, `Chapter ${idx + 1} Intent`)}
+                          {tr(`第 ${idx + 1} 章`, `Chapter ${idx + 1}`)}
                         </span>
                         <div className="flex items-center gap-0.5">
                           <button
@@ -1081,7 +1146,7 @@ export function BookCreateWizard({
                             disabled={idx === 0}
                             onClick={() => updateDraft((prev) => ({ ...prev, chapterIntents: reorderChapterIntents(prev.chapterIntents, idx, idx - 1) }))}
                             aria-label={tr("上移", "Move up")}
-                            className="inline-flex size-6 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary disabled:opacity-35"
+                            className="inline-flex size-6 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary disabled:opacity-30"
                           >
                             <ArrowUp size={12} />
                           </button>
@@ -1090,25 +1155,31 @@ export function BookCreateWizard({
                             disabled={idx === draft.chapterIntents.length - 1}
                             onClick={() => updateDraft((prev) => ({ ...prev, chapterIntents: reorderChapterIntents(prev.chapterIntents, idx, idx + 1) }))}
                             aria-label={tr("下移", "Move down")}
-                            className="inline-flex size-6 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary disabled:opacity-35"
+                            className="inline-flex size-6 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary disabled:opacity-30"
                           >
                             <ArrowDown size={12} />
                           </button>
                         </div>
                       </div>
-                      <input
-                        type="text"
-                        value={item.intent}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          updateDraft((prev) => ({
-                            ...prev,
-                            chapterIntents: prev.chapterIntents.map((c, i) => (i === idx ? { ...c, intent: val } : c)),
-                          }));
-                        }}
-                        placeholder={tr(`一句话描述第 ${idx + 1} 章的核心事件与钩子…`, `One sentence goal for Chapter ${idx + 1}…`)}
-                        className="yz-input h-8 text-xs"
-                      />
+                      {/* 自适应多行编辑域，避免单行横向截断 */}
+                      <div className="grid">
+                        <div aria-hidden="true" className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words text-[13px] leading-5">
+                          {`${item.intent || "placeholder"}\n`}
+                        </div>
+                        <textarea
+                          rows={1}
+                          value={item.intent}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              chapterIntents: prev.chapterIntents.map((c, i) => (i === idx ? { ...c, intent: val } : c)),
+                            }));
+                          }}
+                          placeholder={tr(`一句话描述第 ${idx + 1} 章的核心事件与钩子…`, `One sentence goal for Chapter ${idx + 1}…`)}
+                          className="yz-card-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground/80"
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1116,21 +1187,10 @@ export function BookCreateWizard({
             </div>
 
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-4">
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => updateDraft((prev) => ({ ...prev, step: 2 }))} className="yz-btn yz-btn-outline h-8 text-xs">
-                  <ArrowLeft size={12} />
-                  {tr("上一步", "Back")}
-                </button>
-                <button
-                  type="button"
-                  disabled={creatingBook || savingStep3}
-                  onClick={() => void commitBookCreation("auto-finish")}
-                  className="yz-btn yz-btn-outline h-8 text-xs"
-                >
-                  <Zap size={12} />
-                  {tr("后面全部自动生成", "Auto-generate rest")}
-                </button>
-              </div>
+              <button type="button" onClick={() => goToStep(2)} className="yz-btn yz-btn-outline h-8 text-xs">
+                <ArrowLeft size={12} />
+                {tr("上一步", "Back")}
+              </button>
               <button
                 type="button"
                 disabled={creatingBook || savingStep3}
@@ -1149,48 +1209,53 @@ export function BookCreateWizard({
         {/* STEP 4: 开写 */}
         {draft.step === 4 && (
           <div className="space-y-4">
-            <div className="flex items-start gap-3 rounded-[4px] border border-[var(--color-complete)]/35 bg-[var(--color-status-success-surface)]/45 p-4">
-              <BookPlus size={18} className="mt-0.5 shrink-0 text-[var(--color-complete)]" aria-hidden="true" />
+            <div className="flex items-start gap-3 rounded-[4px] border border-[var(--color-complete)]/30 bg-[var(--color-status-success-surface)]/45 p-4">
+              <CheckCircle2 size={18} className="mt-0.5 shrink-0 text-[var(--color-complete)]" aria-hidden="true" />
               <div className="min-w-0 space-y-1">
                 <h2 className="text-sm font-semibold text-foreground">
                   {tr(`《${resolveEffectiveTitle(draft)}》已准备就绪`, `"${resolveEffectiveTitle(draft)}" is ready`)}
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  {tr("第一章意图已为你填好，点击下方「写第一章」即可直接进入边生成边阅读边改稿的稿纸工作台。", "Chapter 1 intent is pre-filled. Click below to start writing.")}
+                  {tr("第 1 章意图已预填，确认或微调后点击「写第一章」即可开始撰写。", "Chapter 1 intent is pre-filled. Review or tweak below, then start writing.")}
                 </p>
               </div>
             </div>
 
             <div className="space-y-2">
               <label htmlFor="wizard-ch1-intent" className="text-xs font-semibold text-foreground">
-                {tr("第一章本章意图（可直接微调）", "Chapter 1 Intent (editable)")}
+                {tr("第 1 章写作意图（可微调）", "Chapter 1 Intent (editable)")}
               </label>
-              <textarea
-                id="wizard-ch1-intent"
-                rows={3}
-                value={draft.chapterIntents[0]?.intent ?? ""}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  updateDraft((prev) => ({
-                    ...prev,
-                    chapterIntents: prev.chapterIntents.map((c, i) => (i === 0 ? { ...c, intent: val } : c)),
-                  }));
-                }}
-                placeholder={tr("例如：主角陈默在退潮的旧港发现一本标注明日日期的账本…", "Chapter 1 goal…")}
-                className="yz-textarea text-xs leading-6"
-              />
+              <div className="grid min-h-[84px] rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/30 px-3.5 py-2.5 focus-within:border-[var(--color-border-focus)]">
+                <div aria-hidden="true" className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words text-[13px] leading-6">
+                  {`${draft.chapterIntents[0]?.intent || "placeholder"}\n`}
+                </div>
+                <textarea
+                  id="wizard-ch1-intent"
+                  rows={3}
+                  value={draft.chapterIntents[0]?.intent ?? ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    updateDraft((prev) => ({
+                      ...prev,
+                      chapterIntents: prev.chapterIntents.map((c, i) => (i === 0 ? { ...c, intent: val } : c)),
+                    }));
+                  }}
+                  placeholder={tr("例如：主角陈默在退潮的旧港发现一本标注明日日期的账本…", "Chapter 1 goal…")}
+                  className="yz-card-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[13px] leading-6 text-foreground outline-none placeholder:text-muted-foreground/80"
+                />
+              </div>
             </div>
 
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border-subtle)] pt-4">
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => updateDraft((prev) => ({ ...prev, step: 3 }))} className="yz-btn yz-btn-outline h-8 text-xs">
+                <button type="button" onClick={() => goToStep(3)} className="yz-btn yz-btn-outline h-8 text-xs">
                   <ArrowLeft size={12} />
                   {tr("返回调整大纲", "Back to outline")}
                 </button>
                 {draft.createdBookId && (
                   <button type="button" onClick={() => nav.toBook(draft.createdBookId!)} className="yz-btn yz-btn-ghost h-8 text-xs">
                     <BookOpen size={12} />
-                    {tr("打开作品主页", "Open work home")}
+                    {tr("进入创作对话", "Open work chat")}
                   </button>
                 )}
               </div>

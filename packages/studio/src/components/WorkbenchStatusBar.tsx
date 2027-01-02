@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, Loader2, Square, Wifi, WifiOff } from "lucide-react";
+import { Loader2, Square, Wifi, WifiOff } from "lucide-react";
 import { ModelQuickTrigger } from "./ModelQuickSwitcher";
 import { useTaskCenterStore } from "../store/task-center";
 import { fetchJson } from "../hooks/use-api";
@@ -13,20 +13,22 @@ function formatDuration(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
   const min = Math.floor(sec / 60);
   const rem = sec % 60;
-  return min > 0 ? `${min}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+  return min > 0 ? `${min}分${String(rem).padStart(2, "0")}秒` : `${rem}秒`;
 }
 
 /**
  * 底部全局状态条（Stage 4）：
  * - 常驻展示当前“引擎 · 模型”（点开即可切换，Ctrl+Shift+M）
  * - 实时显示后台长任务的阶段与耗时，支持随时一键停止（不阻塞任何页面操作）
- * - 展示快捷键提示与连接状态
+ * - 按当前页面上下文展示对应快捷键与连接状态
  */
 export function WorkbenchStatusBar({
   sseConnected,
+  isWritingPage = false,
   onOpenCreation,
 }: {
   readonly sseConnected: boolean;
+  readonly isWritingPage?: boolean;
   readonly onOpenCreation: () => void;
 }) {
   const tasks = useTaskCenterStore((s) => s.tasks);
@@ -101,18 +103,17 @@ export function WorkbenchStatusBar({
               {tr("停止", "Stop")}
             </button>
           </div>
-        ) : (
-          <span className="hidden items-center gap-1.5 sm:inline-flex">
-            <Activity size={11} className="text-[var(--color-complete)]" aria-hidden="true" />
-            {tr("工作台就绪", "Workbench ready")}
-          </span>
-        )}
+        ) : null}
       </div>
 
       <div className="flex shrink-0 items-center gap-3">
-        <span className="hidden items-center gap-2 text-[10px] text-muted-foreground lg:inline-flex">
-          <span><kbd className="font-mono">Ctrl+Enter</kbd> {tr("续写", "Continue")}</span>
-          <span><kbd className="font-mono">Ctrl+.</kbd> {tr("停止", "Stop")}</span>
+        <span className="hidden items-center gap-2.5 text-[10px] text-muted-foreground lg:inline-flex">
+          {isWritingPage && (
+            <>
+              <span><kbd className="font-mono">Ctrl+Enter</kbd> {tr("续写", "Continue")}</span>
+              <span><kbd className="font-mono">Ctrl+.</kbd> {tr("停止", "Stop")}</span>
+            </>
+          )}
           <span><kbd className="font-mono">Ctrl+Shift+M</kbd> {tr("换模型", "Model")}</span>
           <span><kbd className="font-mono">Ctrl+K</kbd> {tr("跳转", "Jump")}</span>
         </span>

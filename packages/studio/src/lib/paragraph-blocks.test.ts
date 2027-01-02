@@ -4,6 +4,7 @@ import {
   applyParagraphSuggestion,
   confirmAllBlocksAsSaved,
   countBlocksMetrics,
+  extractChapterProseFromPreview,
   findEarlierEditedParagraphIndex,
   finalizeStreamingBlocks,
   insertParagraphAfter,
@@ -139,5 +140,23 @@ describe("paragraph-blocks (Stage 1 core invariants)", () => {
     expect(blocks).toHaveLength(3);
     expect(blocks[1]!.id).toBe(newParagraphId);
     expect(blocks[1]!.editedByUser).toBe(true);
+  });
+
+  it("filters out planner memo previews and extracts only real chapter prose", () => {
+    const memoOnly = "# 第 1 章 memo\n\n## 本章目标\n- 雨夜捡账本\n\n## 输出要求\n- 约 1000 字";
+    const r1 = extractChapterProseFromPreview(memoOnly);
+    expect(r1.isPlannerPhase).toBe(true);
+    expect(r1.prose).toBe("");
+
+    const memoPlusProse = `${memoOnly}\n\n陈默把湿透的账本夹在腋下，踩着积水朝三号栈桥走。\n\n雨点砸在蓝皮封面上。`;
+    const r2 = extractChapterProseFromPreview(memoPlusProse);
+    expect(r2.isPlannerPhase).toBe(false);
+    expect(r2.prose.startsWith("陈默把湿透的账本")).toBe(true);
+    expect(r2.prose).not.toContain("## 本章目标");
+
+    const plainProse = "# 第一章 退潮账本\n\n雨夜退潮时，码头响起一声闷雷。";
+    const r3 = extractChapterProseFromPreview(plainProse);
+    expect(r3.isPlannerPhase).toBe(false);
+    expect(r3.prose).toBe(plainProse);
   });
 });

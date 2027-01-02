@@ -198,11 +198,11 @@
 
   .yz-ai-unconfirmed {
     background-color: var(--color-ai-unconfirmed-surface);
-    border-left: 2px solid var(--color-ai-unconfirmed-border);
+    border-left: 3px solid var(--color-ai-unconfirmed-border);
   }
 
   .yz-user-edited {
-    border-left: 2px solid var(--color-complete, var(--color-status-success-text));
+    border-left: 3px solid var(--color-complete, var(--color-status-success-text));
   }
 
   .yz-stream-cursor {
@@ -318,36 +318,50 @@
     transition-timing-function: ease;
   }
   .yz-btn:disabled {
-    opacity: 1;
+    opacity: 0.48;
     cursor: not-allowed;
-    background-color: var(--color-surface-sunken);
-    color: var(--color-text-muted);
-    border-color: var(--color-border-subtle);
   }
   .yz-btn-primary { background-color: var(--color-action-primary); color: var(--color-text-on-action); }
   .yz-btn-primary:hover:not(:disabled) { background-color: var(--color-action-primary-hover); }
+  .yz-btn-primary:disabled { background-color: var(--color-surface-sunken); color: var(--color-text-muted); border-color: var(--color-border-subtle); opacity: 0.85; }
   .yz-btn-secondary { background-color: var(--color-action-secondary); color: var(--color-text-primary); }
   .yz-btn-secondary:hover:not(:disabled) { background-color: var(--color-action-secondary-hover); }
-  .yz-btn-outline { background-color: var(--color-surface-raised); border-color: var(--color-border-strong); color: var(--color-text-primary); }
-  .yz-btn-outline:hover:not(:disabled) { background-color: var(--color-action-secondary); }
+  .yz-btn-ai {
+    background-color: var(--color-status-info-surface);
+    border-color: var(--color-ai-unconfirmed-border);
+    color: var(--color-primary-ink);
+  }
+  .yz-btn-ai:hover:not(:disabled) {
+    background-color: var(--color-surface-selected);
+    border-color: var(--color-primary-ink);
+  }
+  .yz-btn-outline { background-color: var(--color-surface-raised); border-color: var(--color-border-default); color: var(--color-text-primary); }
+  .yz-btn-outline:hover:not(:disabled) { background-color: var(--color-action-secondary); border-color: var(--color-border-strong); }
   .yz-btn-ghost { background-color: transparent; color: var(--color-text-secondary); }
   .yz-btn-ghost:hover:not(:disabled) { background-color: var(--color-action-secondary); color: var(--color-text-primary); }
+  .yz-btn-ghost:disabled { background-color: transparent; border-color: transparent; opacity: 0.35; }
   .yz-btn-danger { background-color: var(--color-action-destructive); color: var(--color-text-on-destructive); }
   .yz-btn-danger:hover:not(:disabled) { background-color: var(--color-action-destructive-hover); }
 
   .yz-input {
-    height: 32px;
+    height: 34px;
     width: 100%;
     min-width: 0;
     border-radius: 4px;
-    border: 1px solid var(--color-border-strong);
+    border: 1px solid var(--color-border-default);
     background-color: var(--color-surface-raised);
     padding: 0 var(--space-3);
     font-size: 13px;
-    line-height: 1.4;
+    line-height: 1.45;
     color: var(--color-text-primary);
-    transition-property: border-color, background-color;
-    transition-duration: 90ms;
+    transition-property: border-color, background-color, box-shadow;
+    transition-duration: 100ms;
+  }
+  .yz-input:hover:not(:disabled) { border-color: var(--color-border-strong); }
+  .yz-input:focus {
+    outline: none;
+    border-color: var(--color-border-focus);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-border-focus) 16%, transparent);
   }
   .yz-input::placeholder { color: var(--color-text-muted); }
   .yz-input:disabled { opacity: 0.55; cursor: not-allowed; background-color: var(--color-surface-sunken); }
@@ -357,12 +371,21 @@
     width: 100%;
     min-width: 0;
     border-radius: 4px;
-    border: 1px solid var(--color-border-strong);
+    border: 1px solid var(--color-border-default);
     background-color: var(--color-surface-raised);
-    padding: var(--space-2) var(--space-3);
+    padding: 10px 12px;
     font-size: 13px;
-    line-height: 1.6;
+    line-height: 1.65;
     color: var(--color-text-primary);
+    resize: none;
+    transition-property: border-color, background-color, box-shadow;
+    transition-duration: 100ms;
+  }
+  .yz-textarea:hover:not(:disabled) { border-color: var(--color-border-strong); }
+  .yz-textarea:focus {
+    outline: none;
+    border-color: var(--color-border-focus);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-border-focus) 16%, transparent);
   }
   .yz-textarea::placeholder { color: var(--color-text-muted); }
   .yz-textarea[aria-invalid="true"] { border-color: var(--color-status-danger-text); }
@@ -570,8 +593,15 @@ html[data-motion="reduced"] .yz-popover-popup[data-ending-style] {
   outline: 1px solid var(--color-border-focus) !important;
   outline-offset: -1px;
 }
+.paper-sheet textarea.yz-para-textarea:focus-visible,
+.paper-sheet textarea.yz-card-textarea:focus-visible,
+.paper-sheet input.yz-inline-input:focus-visible,
+.yz-para-textarea:focus-visible,
+.yz-card-textarea:focus-visible,
+.yz-inline-input:focus-visible,
 .chat-composer-input:focus-visible,
 .yz-cmd-input:focus-visible {
+  outline: none !important;
   outline-width: 0px !important;
 }
 

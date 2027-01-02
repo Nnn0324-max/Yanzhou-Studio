@@ -24,6 +24,18 @@ import { notify } from "../store/ui-feedback";
 import { tr } from "../lib/app-language";
 import { cn } from "../lib/utils";
 
+function formatShortModelName(modelLabel: string): string {
+  const cleaned = modelLabel.trim();
+  if (!cleaned) return tr("默认", "Default");
+  // 去掉冗余的供应商路径前缀，避免 "OpenCode · opencode/mimo-v2.6-flash-free" 重复且截断
+  const stripped = cleaned.replace(/^(opencode|deepseek-account|openai|anthropic|google|openrouter)\//i, "");
+  return stripped || cleaned;
+}
+
+function formatCompactEngineLabel(engineLabel: string): string {
+  return engineLabel.replace(/\s*[（(][^）)]+[）)]\s*/g, "").trim();
+}
+
 function statusMeta(status: EngineAvailability): {
   readonly label: string;
   readonly className: string;
@@ -89,18 +101,20 @@ export function ModelQuickTrigger({
   // 透传外部回调（可选）
   void onAfterSwitch;
 
-  const displayText = activeModelLabel && activeModelLabel !== "内核默认模型" && activeModelLabel !== "默认模型"
-    ? `${activeEngineLabel} · ${activeModelLabel}`
-    : `${activeEngineLabel} · ${activeModelLabel || tr("默认", "Default")}`;
+  const shortEngine = formatCompactEngineLabel(activeEngineLabel);
+  const shortModel = activeModelLabel && activeModelLabel !== "内核默认模型" && activeModelLabel !== "默认模型"
+    ? formatShortModelName(activeModelLabel)
+    : tr("默认模型", "Default");
+  const displayText = `${shortEngine} · ${shortModel}`;
 
   return (
     <button
       type="button"
       onClick={() => setOpen(true)}
       data-testid="model-quick-trigger"
-      title={`${displayText}（${tr("快捷键", "Shortcut")} Ctrl+Shift+M）`}
+      title={`${activeEngineLabel} · ${activeModelLabel || tr("默认", "Default")}（${tr("快捷键", "Shortcut")} Ctrl+Shift+M）`}
       className={cn(
-        "inline-flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-[4px] border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] text-foreground transition-colors hover:border-[var(--color-border-strong)] hover:bg-secondary/70",
+        "inline-flex min-w-0 max-w-[270px] items-center gap-1.5 rounded-[4px] border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] text-foreground transition-colors hover:border-[var(--color-border-strong)] hover:bg-secondary/70",
         compact ? "h-6 px-2 text-[11px]" : "h-7 px-2.5 text-xs",
         className,
       )}
@@ -207,6 +221,28 @@ export function ModelSwitcherModal({
     [filtered],
   );
 
+  const localGroups = useMemo(() => {
+    const groups = new Map<string, SwitchableModelOption[]>();
+    for (const opt of localOptions) {
+      const groupName = formatCompactEngineLabel(opt.engineLabel);
+      const bucket = groups.get(groupName) ?? [];
+      bucket.push(opt);
+      groups.set(groupName, bucket);
+    }
+    return [...groups.entries()];
+  }, [localOptions]);
+
+  const apiGroups = useMemo(() => {
+    const groups = new Map<string, SwitchableModelOption[]>();
+    for (const opt of apiOptions) {
+      const groupName = formatCompactEngineLabel(opt.engineLabel);
+      const bucket = groups.get(groupName) ?? [];
+      bucket.push(opt);
+      groups.set(groupName, bucket);
+    }
+    return [...groups.entries()];
+  }, [apiOptions]);
+
   if (!open) return null;
 
   const handleChoose = async (opt: SwitchableModelOption) => {
@@ -249,10 +285,11 @@ export function ModelSwitcherModal({
     }
   };
 
-  const renderRow = (opt: SwitchableModelOption, sectionPrefix: string) => {
+  const renderRow = (opt: SwitchableModelOption, sectionPrefix: string, showEnginePrefix = false) => {
     const isActive = opt.key === activeKey;
     const badge = statusMeta(opt.status);
     const disabled = opt.status === "unavailable" || switching;
+    const shortName = formatShortModelName(opt.modelLabel);
 
     return (
       <button
@@ -262,7 +299,7 @@ export function ModelSwitcherModal({
         onClick={() => void handleChoose(opt)}
         data-testid={`model-option-${opt.engineId}-${opt.modelId}`}
         className={cn(
-          "flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-2 text-left text-xs transition-colors",
+          "flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-xs transition-colors",
           isActive
             ? "bg-selected text-foreground ring-1 ring-inset ring-primary/35"
             : "hover:bg-secondary/75 text-foreground",
@@ -271,11 +308,15 @@ export function ModelSwitcherModal({
       >
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="font-medium truncate">{opt.engineLabel}</span>
-            <span className="text-muted-foreground">·</span>
-            <span className="truncate font-mono text-[12px] text-foreground">{opt.modelLabel}</span>
+            {showEnginePrefix && (
+              <>
+                <span className="shrink-0 font-medium text-muted-foreground">{formatCompactEngineLabel(opt.engineLabel)}</span>
+                <span className="text-muted-foreground/60">·</span>
+              </>
+            )}
+            <span className="truncate font-mono text-[12px] font-medium text-foreground">{shortName}</span>
             {opt.isFreeHint && (
-              <span className="rounded-[4px] bg-[var(--color-status-success-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-status-success-text)]">
+              <span className="shrink-0 rounded-[4px] bg-[var(--color-status-success-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-status-success-text)]">
                 {tr("免费", "Free")}
               </span>
             )}
@@ -285,12 +326,12 @@ export function ModelSwitcherModal({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           <span
             className={cn(
-              "inline-flex items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium",
+              "inline-flex w-[44px] items-center justify-center gap-0.5 rounded-[4px] py-0.5 text-[10px]",
               opt.supportsStreaming
-                ? "bg-[var(--color-status-info-surface)] text-[var(--color-status-info-text)]"
+                ? "text-ink-accent/85"
                 : "bg-well text-muted-foreground",
             )}
             title={opt.supportsStreaming ? tr("支持实时逐字流式输出", "Live streaming") : tr("不支持流式，完成后整段出现", "Non-streaming batch")}
@@ -298,10 +339,19 @@ export function ModelSwitcherModal({
             {opt.supportsStreaming ? <Zap size={10} aria-hidden="true" /> : <WifiOff size={10} aria-hidden="true" />}
             {opt.supportsStreaming ? tr("流式", "Stream") : tr("整段", "Batch")}
           </span>
-          <span className={cn("rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium", badge.className)}>
+          <span
+            className={cn(
+              "w-[44px] rounded-[4px] py-0.5 text-center text-[10px] font-medium",
+              opt.status === "available"
+                ? "text-[var(--color-complete)]"
+                : badge.className,
+            )}
+          >
             {badge.label}
           </span>
-          {isActive && <Check size={14} className="text-primary" aria-hidden="true" />}
+          <span className="flex w-4 shrink-0 items-center justify-center">
+            {isActive && <Check size={14} className="text-primary" aria-hidden="true" />}
+          </span>
         </div>
       </button>
     );
@@ -349,15 +399,16 @@ export function ModelSwitcherModal({
               {tr("高级（分角色路由）", "Advanced (Role routing)")}
             </button>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={() => void refresh(true)}
               disabled={loading}
-              title={tr("重新检测本机引擎与服务商", "Re-detect engines and providers")}
-              className="inline-flex size-7 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              title={tr("重新检测本地引擎与服务商", "Re-detect engines and providers")}
+              className="inline-flex h-7 items-center gap-1 rounded-[4px] px-2 text-[11px] text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
-              <RefreshCw size={13} className={loading ? "animate-spin" : ""} aria-hidden="true" />
+              <RefreshCw size={12} className={loading ? "animate-spin" : ""} aria-hidden="true" />
+              {tr("重新检测", "Refresh")}
             </button>
             <button
               type="button"
@@ -388,7 +439,6 @@ export function ModelSwitcherModal({
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[11px] text-muted-foreground">
                 <span>{tr("切换仅作用于下一次生成，不会打断当前任务。", "Switching applies to the next generation without interrupting active tasks.")}</span>
-                <kbd className="rounded-[4px] border border-[var(--color-border-subtle)] bg-well px-1.5 py-0.5 font-mono text-[10px]">Ctrl+Shift+M</kbd>
               </div>
             </div>
 
@@ -415,32 +465,42 @@ export function ModelSwitcherModal({
                         {tr("最近使用", "Recent")}
                       </div>
                       <div className="space-y-0.5">
-                        {recentOptions.map((opt) => renderRow(opt, "recent"))}
+                        {recentOptions.map((opt) => renderRow(opt, "recent", true))}
                       </div>
                     </section>
                   )}
 
-                  {localOptions.length > 0 && (
-                    <section>
-                      <div className="mb-1 flex items-center gap-1.5 px-2 text-[11px] font-medium text-muted-foreground">
+                  {localGroups.length > 0 && (
+                    <section className="space-y-2">
+                      <div className="flex items-center gap-1.5 px-2 text-[11px] font-medium text-muted-foreground">
                         <Sparkles size={11} aria-hidden="true" />
-                        {tr("本机 Agent 内核", "Local Agent Kernels")}
+                        {tr("本地已连接引擎", "Connected Local Engines")}
                       </div>
-                      <div className="space-y-0.5">
-                        {localOptions.map((opt) => renderRow(opt, "local"))}
-                      </div>
+                      {localGroups.map(([engineName, items]) => (
+                        <div key={engineName} className="space-y-0.5">
+                          <div className="px-2.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/85">
+                            {engineName}
+                          </div>
+                          {items.map((opt) => renderRow(opt, `local-${engineName}`, false))}
+                        </div>
+                      ))}
                     </section>
                   )}
 
-                  {apiOptions.length > 0 && (
-                    <section>
-                      <div className="mb-1 flex items-center gap-1.5 px-2 text-[11px] font-medium text-muted-foreground">
+                  {apiGroups.length > 0 && (
+                    <section className="space-y-2">
+                      <div className="flex items-center gap-1.5 px-2 text-[11px] font-medium text-muted-foreground">
                         <Wifi size={11} aria-hidden="true" />
                         {tr("已连接的 API 服务商", "Connected API Providers")}
                       </div>
-                      <div className="space-y-0.5">
-                        {apiOptions.map((opt) => renderRow(opt, "api"))}
-                      </div>
+                      {apiGroups.map(([providerName, items]) => (
+                        <div key={providerName} className="space-y-0.5">
+                          <div className="px-2.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/85">
+                            {providerName}
+                          </div>
+                          {items.map((opt) => renderRow(opt, `api-${providerName}`, false))}
+                        </div>
+                      ))}
                     </section>
                   )}
 
@@ -455,7 +515,10 @@ export function ModelSwitcherModal({
 
             {/* Footer */}
             <div className="flex items-center justify-between border-t border-[var(--color-border-subtle)] bg-rail/60 px-3 py-2 text-[11px] text-muted-foreground">
-              <span>{tr(`共 ${options.length} 个检测项`, `${options.length} detected options`)}</span>
+              <span>
+                {tr(`共 ${options.length} 个可用模型`, `${options.length} available models`)}
+                <span className="ml-2 hidden sm:inline text-muted-foreground/75">· {tr("Esc 关闭", "Esc to close")}</span>
+              </span>
               {onNavigateServices && (
                 <button
                   type="button"

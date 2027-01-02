@@ -9,7 +9,6 @@ import { useChatStore } from "../store/chat";
 import { useTaskCenterStore } from "../store/task-center";
 import { notify } from "../store/ui-feedback";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { FEEDBACK_MAILTO } from "./FeedbackLink";
 import {
   Dialog,
   DialogContent,
@@ -61,10 +60,9 @@ import {
   Rows3,
   Film,
   Languages,
-  Activity,
+  Feather,
   Library,
   Boxes,
-  Mail,
   List,
   PenTool,
   FileText,
@@ -397,7 +395,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
         open={deleteTarget !== null}
         title={tr("删除会话", "Delete Session")}
         message={tr(
-          `确认删除“${deleteTarget?.title ?? ""}”吗？该操作只删除这条会话，不影响书籍内容。`,
+          `确认删除“${deleteTarget?.title ?? ""}”吗？该操作只删除这条会话，不影响作品内容。`,
           `Delete "${deleteTarget?.title ?? ""}"? This only removes the session; the book content is not affected.`,
         )}
         confirmLabel={deleting ? tr("删除中…", "Deleting…") : tr("删除", "Delete")}
@@ -572,12 +570,12 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
             <Library size={17} aria-hidden="true" />
           </button>
           <button type="button" onClick={() => nav.toCreation()} className={iconBtn(activePage === "creation")} aria-label={activeTaskCount > 0 ? tr(`创作现场（${activeTaskCount} 个任务运行中）`, `Creation Studio (${activeTaskCount} running)`) : tr("创作现场", "Creation Studio")} title={tr("创作现场", "Creation Studio")} aria-current={activePage === "creation" ? "page" : undefined} data-action="nav-creation">
-            <Activity size={17} aria-hidden="true" />
+            <Feather size={17} aria-hidden="true" />
           </button>
           <button type="button" onClick={() => nav.toChat()} className={iconBtn(activePage === "chat")} aria-label={tr("对话记录", "Chat")} title={t("nav.history")} aria-current={activePage === "chat" ? "page" : undefined} data-action="nav-chat">
             <MessageSquare size={17} aria-hidden="true" />
           </button>
-          <button type="button" onClick={() => openNewBookCreate(nav)} className={iconBtn(activePage === "book-create")} aria-label={tr("新建作品", "New book")} title={tr("新建作品", "New book")} data-action="nav-new-book">
+          <button type="button" onClick={() => openNewBookCreate(nav)} className={iconBtn(activePage === "book-create" || activePage === "book-create-form")} aria-label={tr("新建作品", "New book")} title={tr("新建作品", "New book")} data-action="nav-new-book">
             <BookPlus size={17} aria-hidden="true" />
           </button>
           <button type="button" onClick={nav.toServices} className={iconBtn(activePage === "services")} aria-label={t("nav.config")} title={t("nav.config")} aria-current={activePage === "services" ? "page" : undefined} data-action="nav-models">
@@ -603,10 +601,6 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
           <button type="button" onClick={nav.toDoctor} className={iconBtn(activePage === "doctor")} aria-label={t("nav.doctor")} title={t("nav.doctor")}>
             <Stethoscope size={17} aria-hidden="true" />
           </button>
-          <a href={FEEDBACK_MAILTO} className={iconBtn(false)} aria-label={tr("问题反馈", "Feedback")} title={tr("问题反馈", "Feedback")}>
-            <Mail size={16} aria-hidden="true" />
-            <span className="sr-only">{tr("问题反馈", "Feedback")}</span>
-          </a>
         </div>
         {dialogs}
       </aside>
@@ -637,7 +631,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
           aria-current={activePage === "creation" ? "page" : undefined}
           data-action="nav-creation"
         >
-          <Activity size={15} className="shrink-0" aria-hidden="true" />
+          <Feather size={15} className="shrink-0" aria-hidden="true" />
           <span className="flex-1 truncate">{tr("创作现场", "Creation Studio")}</span>
           {activeTaskCount > 0 && (
             <span className="shrink-0 rounded-[4px] bg-selected px-1.5 text-xs font-medium tabular-nums text-ink-accent" aria-label={tr(`${activeTaskCount} 个任务运行中`, `${activeTaskCount} running`)}>
@@ -660,12 +654,18 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
         <div className="flex items-center gap-1 pt-0.5">
           <button
             type="button"
-            onClick={() => openNewBookCreate(nav)}
-            className="yz-btn yz-btn-primary h-8 flex-1 min-w-0 justify-start px-2.5"
+            onClick={() => nav.toBookCreateForm()}
+            aria-current={activePage === "book-create" || activePage === "book-create-form" ? "page" : undefined}
+            className={cn(
+              "yz-btn h-8 flex-1 min-w-0 justify-start px-2.5",
+              activePage === "book-create" || activePage === "book-create-form"
+                ? "bg-selected text-accent-foreground border-[var(--color-ai-unconfirmed-border)] font-semibold"
+                : "yz-btn-outline text-ink-accent hover:bg-selected/70",
+            )}
             data-action="nav-new-book"
           >
             <Plus size={15} aria-hidden="true" />
-            <span className="truncate">{tr("新建作品", "New Book")}</span>
+            <span className="truncate">{tr("新建作品", "New Work")}</span>
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger
@@ -929,14 +929,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
             <div className="mt-1 space-y-0.5">
               {projectChatSessions.map((session) => renderSessionRow(session, "project"))}
               {projectChatSessions.length === 0 && (
-                <button
-                  type="button"
-                  onClick={handleCreateProjectChatSession}
-                  className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1 text-left text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  <span>{tr("新建会话", "New session")}</span>
-                </button>
+                <p className="px-2 py-1 text-xs text-muted-foreground">{tr("还没有自由对话", "No general chats yet")}</p>
               )}
             </div>
           )}
@@ -969,25 +962,15 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
           <span className="flex-1 truncate">{t("nav.projectSettings")}</span>
         </button>
 
-        <div className="flex items-center gap-1 pt-0.5">
-          <button
-            type="button"
-            onClick={nav.toDoctor}
-            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-          >
-            <Stethoscope size={14} className="shrink-0" aria-hidden="true" />
-            <span className="truncate">{t("nav.doctor")}</span>
-          </button>
-          <a
-            href={FEEDBACK_MAILTO}
-            aria-label={tr("问题反馈", "Feedback")}
-            title={tr("问题反馈", "Feedback")}
-            className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-          >
-            <Mail size={14} aria-hidden="true" />
-            <span className="sr-only">{tr("问题反馈", "Feedback")}</span>
-          </a>
-        </div>
+        <button
+          type="button"
+          onClick={nav.toDoctor}
+          className={navRowClass(activePage === "doctor")}
+          aria-current={activePage === "doctor" ? "page" : undefined}
+        >
+          <Stethoscope size={15} className="shrink-0" aria-hidden="true" />
+          <span className="flex-1 truncate">{t("nav.doctor")}</span>
+        </button>
       </div>
 
       {dialogs}

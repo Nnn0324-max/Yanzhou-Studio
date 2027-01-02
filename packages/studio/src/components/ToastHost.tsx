@@ -3,10 +3,11 @@ import { AlertCircle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useUiFeedbackStore, type ToastItem } from "../store/ui-feedback";
 import { tr } from "../lib/app-language";
 
-const DEFAULT_DURATION_MS = 6000;
+const DEFAULT_DURATION_MS = 3500;
+const ERROR_DURATION_MS = 6500;
 
 function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly onDismiss: (id: string) => void }) {
-  const duration = toast.durationMs ?? (toast.kind === "progress" ? 0 : DEFAULT_DURATION_MS);
+  const duration = toast.durationMs ?? (toast.kind === "progress" ? 0 : toast.kind === "error" ? ERROR_DURATION_MS : DEFAULT_DURATION_MS);
   useEffect(() => {
     if (!duration || duration <= 0) return;
     const timer = window.setTimeout(() => onDismiss(toast.id), duration);
@@ -64,12 +65,12 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
   );
 }
 
-/** 全局提示容器：固定在顶栏下方右上角，不遮挡顶栏按钮，页面切换时保留后台任务完成提示。 */
+/** 全局提示容器：锚定在右下角状态栏上方，绝不遮挡顶栏与右侧 AI 面板标签。 */
 export function ToastHost() {
   const toasts = useUiFeedbackStore((state) => state.toasts);
   const dismiss = useUiFeedbackStore((state) => state.dismiss);
   return (
-    <div className="pointer-events-none fixed top-14 right-3 z-[80] flex w-[min(340px,calc(100vw-24px))] flex-col items-stretch gap-2">
+    <div className="pointer-events-none fixed bottom-10 right-4 z-[80] flex w-[min(340px,calc(100vw-24px))] flex-col items-stretch gap-2">
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={dismiss} />
       ))}

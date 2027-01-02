@@ -111,18 +111,17 @@ const ParagraphRow = memo(function ParagraphRow({
       <div
         data-paragraph-id={block.id}
         data-paragraph-state="streaming"
-        className="group relative rounded-[4px] px-3 py-2 yz-ai-unconfirmed transition-colors"
+        className="group relative rounded-[4px] px-4 py-2 yz-ai-unconfirmed transition-colors"
       >
         <div className="mb-1 flex items-center justify-between text-[11px] text-ink-accent">
           <span className="inline-flex items-center gap-1.5 font-medium">
             <Sparkles size={11} className="animate-pulse" aria-hidden="true" />
-            {tr("正在生成此段（只读）", "Streaming paragraph (read-only)")}
+            {tr("正在撰写此段…", "Streaming paragraph…")}
           </span>
-          {block.model && <span className="font-mono text-[10px] opacity-80">{block.model}</span>}
         </div>
         <p
           className={cn(
-            "whitespace-pre-wrap break-words text-[17px] leading-[1.9] text-foreground select-text",
+            "whitespace-pre-wrap break-words text-[17px] leading-[1.92] text-foreground select-text",
             fontClass,
           )}
         >
@@ -138,47 +137,44 @@ const ParagraphRow = memo(function ParagraphRow({
       data-paragraph-id={block.id}
       data-paragraph-state={block.editedByUser ? "user-edited" : block.source}
       className={cn(
-        "group relative rounded-[4px] px-3 py-1.5 transition-colors",
+        "group relative rounded-[4px] px-4 py-2 transition-colors",
         block.source === "ai-unconfirmed" && !block.editedByUser && "yz-ai-unconfirmed",
         block.editedByUser && "yz-user-edited bg-transparent",
-        isActive && "ring-1 ring-[var(--color-border-focus)]/35",
+        isActive && !block.editedByUser && block.source !== "ai-unconfirmed" && "bg-secondary/25",
       )}
     >
-      {/* 轻量段落状态标识（不喧宾夺主） */}
-      {(block.editedByUser || block.source === "ai-unconfirmed") && (
-        <div className="mb-0.5 flex items-center justify-between text-[10px] select-none">
-          <span
-            className={cn(
-              "inline-flex items-center gap-1 font-medium",
-              block.editedByUser
-                ? "text-[var(--color-complete)]"
-                : "text-ink-accent/80",
-            )}
-          >
-            {block.editedByUser ? (
-              <>
-                <Lock size={9} aria-hidden="true" />
-                {tr("已手动修改 · 自动步骤不覆盖", "Edited · protected")}
-              </>
-            ) : (
-              <>
-                {tr("AI 未确认稿", "AI draft")}
-                {block.model ? ` · ${block.model}` : ""}
-              </>
-            )}
+      {/* 轻量角标：仅在已手动修改或 hover/聚焦时轻显，位于左上微行避免遮压首行文字 */}
+      <div
+        className={cn(
+          "mb-0.5 flex items-center justify-between text-[10px] leading-4 select-none transition-opacity",
+          block.editedByUser
+            ? "opacity-80 group-hover:opacity-100"
+            : isActive
+              ? "opacity-75"
+              : "h-0 overflow-hidden opacity-0 group-hover:h-4 group-hover:opacity-85",
+        )}
+      >
+        {block.editedByUser ? (
+          <span className="inline-flex items-center gap-1 font-medium text-[var(--color-complete)]">
+            <Lock size={9} aria-hidden="true" />
+            {tr("已手动修改", "Edited")}
           </span>
-          <span className="tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
-            {tr(`第 ${index + 1} 段 · ${displayValue.trim().length} 字`, `P${index + 1} · ${displayValue.trim().length}`)}
+        ) : block.source === "ai-unconfirmed" ? (
+          <span className="font-medium text-ink-accent/80">
+            {tr("AI 待定稿", "AI draft")}
           </span>
-        </div>
-      )}
+        ) : <span />}
+        <span className="tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
+          {tr(`第 ${index + 1} 段 · ${displayValue.trim().length} 字`, `P${index + 1} · ${displayValue.trim().length}`)}
+        </span>
+      </div>
 
-      {/* Grid 影子层自动撑高，零 scrollHeight 抖动，完全保留原生 textarea 光标与中文 IME */}
+      {/* Grid 影子层自动撑高，零 scrollHeight 抖动，原地无框编辑，完全保留原生 textarea 光标与中文 IME */}
       <div className="grid">
         <div
           aria-hidden="true"
           className={cn(
-            "invisible col-start-1 row-start-1 whitespace-pre-wrap break-words py-0.5 text-[17px] leading-[1.9]",
+            "invisible col-start-1 row-start-1 whitespace-pre-wrap break-words py-0.5 text-[17px] leading-[1.92]",
             fontClass,
           )}
         >
@@ -245,7 +241,7 @@ const ParagraphRow = memo(function ParagraphRow({
             }
           }}
           className={cn(
-            "col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent py-0.5 text-[17px] leading-[1.9] text-foreground outline-none focus:ring-0",
+            "yz-para-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent py-0.5 text-[17px] leading-[1.92] text-foreground outline-none focus:ring-0",
             fontClass,
           )}
         />

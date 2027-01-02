@@ -412,41 +412,148 @@ export function Dashboard({
   );
 
   const overviewStrip = (allBooks.length > 0 || films.length > 0) && (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="library-overview">
-      {[
-        { label: tr("全部书籍", "Total Books"), value: allBooks.length },
-        { label: tr("累计章节", "Total Chapters"), value: statusCounts.totalChapters },
-        { label: tr("连载创作中", "Active Series"), value: statusCounts.active },
-        { label: tr("互动影游", "Interactive Films"), value: films.length },
-      ].map((tile) => (
-        <div
-          key={tile.label}
-          className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-3 shadow-[var(--shadow-sm)]"
-        >
-          <div className="text-xs font-medium text-muted-foreground">{tile.label}</div>
-          <div className="mt-1 text-[22px] font-semibold leading-tight tabular-nums text-foreground">
-            {tile.value.toLocaleString()}
-          </div>
-        </div>
-      ))}
+    <div
+      className="flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-2 text-xs text-muted-foreground"
+      data-testid="library-overview"
+    >
+      <span>
+        {tr("全部作品", "Works")}{" "}
+        <strong className="font-semibold tabular-nums text-foreground">{allBooks.length}</strong>
+      </span>
+      <span aria-hidden="true" className="text-[var(--color-border-default)]">·</span>
+      <span>
+        {tr("连载创作中", "Active")}{" "}
+        <strong className="font-semibold tabular-nums text-foreground">{statusCounts.active}</strong>
+      </span>
+      <span aria-hidden="true" className="text-[var(--color-border-default)]">·</span>
+      <span>
+        {tr("累计章节", "Chapters")}{" "}
+        <strong className="font-semibold tabular-nums text-foreground">{statusCounts.totalChapters.toLocaleString()}</strong>
+      </span>
+      {films.length > 0 && (
+        <>
+          <span aria-hidden="true" className="text-[var(--color-border-default)]">·</span>
+          <span>
+            {tr("互动影游", "Interactive Films")}{" "}
+            <strong className="font-semibold tabular-nums text-foreground">{films.length}</strong>
+          </span>
+        </>
+      )}
     </div>
   );
 
   if (!allBooks.length && films.length === 0) {
+    const starterPrompts = [
+      {
+        tag: "都市悬疑",
+        title: "退潮旧账本",
+        brief: "近未来雾港城，落魄账房在退潮码头捡到一本标注明日日期的蓝皮账本，里面写着明天失踪者的名字，下一页正是他自己。",
+      },
+      {
+        tag: "东方玄幻",
+        title: "残卷问道",
+        brief: "边城旧书肆学徒修补一卷无名残经时，发现每补完一页，城中就有一位早已失踪的剑修重现人间。",
+      },
+      {
+        tag: "历史权谋",
+        title: "盐铁密档",
+        brief: "大雪封城前夜，一名微末度支小吏在焚毁的盐引灰烬中拼出半张军粮暗账，牵出朝堂三派二十年旧局。",
+      },
+    ];
+    const startWithTemplate = (item: (typeof starterPrompts)[number]) => {
+      try {
+        window.localStorage.setItem(
+          "yanzhou:book-wizard-draft.v1",
+          JSON.stringify({
+            version: 1,
+            step: 1,
+            brief: item.brief,
+            title: "",
+            titleSuggestions: [],
+            genreTags: [item.tag],
+            customGenre: "",
+            platform: "tomato",
+            targetChapters: "200",
+            chapterWordCount: "3000",
+            fanficEnabled: false,
+            fanficCanonText: "",
+            settings: {
+              protagonist: { value: "", locked: false, visible: true },
+              supporting: { value: "", locked: false, visible: true },
+              worldRules: { value: "", locked: false, visible: true },
+              coreConflict: { value: "", locked: false, visible: true },
+            },
+            volumeOutline: "",
+            chapterIntents: [
+              { id: "ch-1", title: "第一章", intent: "" },
+              { id: "ch-2", title: "第二章", intent: "" },
+              { id: "ch-3", title: "第三章", intent: "" },
+            ],
+            createdBookId: null,
+            failedStep: null,
+            lastError: null,
+            updatedAt: Date.now(),
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
+      if (nav.toBookCreateForm) nav.toBookCreateForm();
+      else nav.toBookCreate();
+    };
+
     return (
-      <div className="space-y-4">
+      <div className="flex min-h-[calc(100vh-148px)] flex-col justify-center py-6">
         {libraryErrorBanner}
-        <div className="max-w-xl rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-6 py-8">
-          <h2 className="text-[18px] font-semibold text-foreground">{t("dash.noBooks")}</h2>
-          <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{t("dash.createFirst")}</p>
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button type="button" onClick={() => (nav.toBookCreateForm ? nav.toBookCreateForm() : nav.toBookCreate())} className="yz-btn yz-btn-primary">
-              <Plus size={15} aria-hidden="true" />
-              {t("nav.newBook")}
-            </button>
-            <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-outline">
-              {tr("对话创建", "Create via chat")}
-            </button>
+        <div className="mx-auto w-full max-w-[660px] space-y-6">
+          <div className="paper-sheet px-8 py-9 text-center">
+            <p className="text-xs font-medium tracking-wider text-ink-accent">
+              {tr("砚舟小说工作台", "YANZHOU WRITING STUDIO")}
+            </p>
+            <h1 className="mt-2 text-[22px] font-semibold text-foreground">
+              {tr("铺开第一张稿纸", "Start Your First Manuscript")}
+            </h1>
+            <p className="mx-auto mt-2 max-w-[460px] text-[13px] leading-6 text-muted-foreground">
+              {tr("只需写下一段故事立意，四步完成设定与大纲；生成正文的同时可随时阅读、微调与定稿。", "Begin with a short premise—build settings and outline in four clear steps, then draft and edit live.")}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => (nav.toBookCreateForm ? nav.toBookCreateForm() : nav.toBookCreate())}
+                className="yz-btn yz-btn-primary h-9 px-5"
+                data-action="create-book"
+              >
+                <Plus size={15} aria-hidden="true" />
+                {t("nav.newBook")}
+              </button>
+              <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-outline h-9 px-4">
+                {tr("对话共创", "Create via chat")}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="px-1 text-xs font-medium text-muted-foreground">
+              {tr("或从一个灵感起点试试：", "Or try a quick premise starter:")}
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-3">
+              {starterPrompts.map((item) => (
+                <button
+                  key={item.title}
+                  type="button"
+                  onClick={() => startWithTemplate(item)}
+                  className="group rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] p-3.5 text-left transition-colors hover:border-[var(--color-border-focus)] hover:bg-selected/35"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground group-hover:text-ink-accent">{item.title}</span>
+                    <span className="rounded-[4px] bg-secondary px-1.5 py-0.5 text-[10px] text-muted-foreground">{item.tag}</span>
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">
+                    {item.brief}
+                  </p>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -535,7 +642,7 @@ export function Dashboard({
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground"
             }`}
           >
-            {tr("书籍作品", "Books")}
+            {tr("小说作品", "Books")}
             <span className="ml-1.5 tabular-nums opacity-75">{allBooks.length}</span>
           </button>
           <button
@@ -664,38 +771,32 @@ export function Dashboard({
                               <span className="shrink-0 rounded-[4px] bg-selected px-1.5 text-xs text-accent-foreground">{book.fanficMode}</span>
                             )}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                             <span className="lg:hidden">{localizeGenre(book.genre, uiLang)}</span>
                             {resumeChapter && nav.toChapter && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => nav.toChapter?.(book.id, resumeChapter)}
-                                  className="font-medium text-ink-accent hover:underline underline-offset-2"
-                                >
-                                  {tr(`继续第 ${resumeChapter} 章`, `Continue Ch.${resumeChapter}`)}
-                                </button>
-                                <span aria-hidden="true">·</span>
-                              </>
+                              <button
+                                type="button"
+                                onClick={() => nav.toChapter?.(book.id, resumeChapter)}
+                                className="rounded-[4px] bg-selected px-1.5 py-0.5 font-medium text-ink-accent hover:underline underline-offset-2"
+                              >
+                                {tr(`继续第 ${resumeChapter} 章`, `Continue Ch.${resumeChapter}`)}
+                              </button>
                             )}
                             <button
                               type="button"
                               onClick={() => nav.toBookSettings(book.id)}
-                              className="hover:text-foreground hover:underline underline-offset-2"
+                              className="rounded-[4px] bg-secondary/60 px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                             >
                               {tr("章节目录", "Chapters")}
                             </button>
                             {nav.toTruth && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <button
-                                  type="button"
-                                  onClick={() => nav.toTruth?.(book.id)}
-                                  className="hover:text-foreground hover:underline underline-offset-2"
-                                >
-                                  {tr("设定文件", "Lore")}
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                onClick={() => nav.toTruth?.(book.id)}
+                                className="rounded-[4px] bg-secondary/60 px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                              >
+                                {tr("设定文件", "Lore")}
+                              </button>
                             )}
                           </div>
                         </div>
@@ -716,13 +817,19 @@ export function Dashboard({
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => void handleWriteNext(book.id, book.title)}
+                                onClick={() => {
+                                  if (book.chaptersWritten === 0 && nav.toChapter) {
+                                    nav.toChapter(book.id, 1);
+                                  } else {
+                                    void handleWriteNext(book.id, book.title);
+                                  }
+                                }}
                                 disabled={isWriting}
                                 className="yz-btn yz-btn-secondary h-7 px-2.5 text-xs"
                                 data-action="book-write-next"
                               >
                                 <Zap size={12} aria-hidden="true" />
-                                {t("dash.writeNext")}
+                                {book.chaptersWritten === 0 ? tr("开始写第 1 章", "Write Ch. 1") : t("dash.writeNext")}
                               </button>
                             )}
                             <button
@@ -730,9 +837,10 @@ export function Dashboard({
                               onClick={() => nav.toAnalytics(book.id)}
                               title={t("dash.stats")}
                               aria-label={t("dash.stats")}
-                              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[4px] px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                             >
-                              <BarChart2 size={14} aria-hidden="true" />
+                              <BarChart2 size={13} aria-hidden="true" />
+                              <span className="hidden xl:inline">{tr("统计", "Stats")}</span>
                             </button>
                             <BookMenu
                               bookId={book.id}

@@ -44,7 +44,7 @@ import { useI18n, type TFunction } from "./hooks/use-i18n";
 import { setAppLanguage, tr } from "./lib/app-language";
 import { postApi, putApi, useApi } from "./hooks/use-api";
 import { notify } from "./store/ui-feedback";
-import { Sun, Moon, Activity, PanelLeft, Search, Waves, ChevronDown } from "lucide-react";
+import { Sun, Moon, Activity, PanelLeft, Search, ChevronDown } from "lucide-react";
 import { FeedbackHeaderLink } from "./components/FeedbackLink";
 import {
   DropdownMenu,
@@ -148,7 +148,7 @@ function HeaderTaskChip({
     (state) => state.tasks.filter((task) => task.execution.status === "running" || task.execution.status === "processing").length,
   );
   const running = activeCount > 0;
-  if (onCreationPage && !running) {
+  if (!running || onCreationPage) {
     return null;
   }
   return (
@@ -290,6 +290,9 @@ export function App() {
       return false;
     }
   });
+  const [chapterSidebarExpanded, setChapterSidebarExpanded] = useState(false);
+  const isWritingRoute = route.page === "chapter";
+  const effectiveSidebarCollapsed = isWritingRoute ? !chapterSidebarExpanded : sidebarCollapsed;
   const [ready, setReady] = useState(false);
   const [langSwitching, setLangSwitching] = useState(false);
   const langSwitchingRef = useRef(false);
@@ -714,10 +717,16 @@ export function App() {
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
-              onClick={toggleSidebar}
-              aria-label={sidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
-              title={sidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
-              aria-pressed={sidebarCollapsed}
+              onClick={() => {
+                if (isWritingRoute) {
+                  setChapterSidebarExpanded((v) => !v);
+                } else {
+                  toggleSidebar();
+                }
+              }}
+              aria-label={effectiveSidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
+              title={effectiveSidebarCollapsed ? tr("展开导航栏", "Expand sidebar") : tr("收起导航栏", "Collapse sidebar")}
+              aria-pressed={effectiveSidebarCollapsed}
               data-action="toggle-sidebar"
               className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
             >
@@ -756,21 +765,6 @@ export function App() {
             <HeaderTaskChip onCreationPage={route.page === "creation"} onOpenCreation={() => nav.toCreation()} />
 
             <FeedbackHeaderLink />
-
-            <button
-              type="button"
-              onClick={toggleReduced}
-              aria-pressed={reducedMotion}
-              aria-label={tr("减少动态效果", "Reduce motion")}
-              title={tr("减少动态效果", "Reduce motion")}
-              data-action="toggle-motion"
-              className={cn(
-                "flex size-8 shrink-0 items-center justify-center rounded-md transition-colors",
-                reducedMotion ? "bg-selected text-accent-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-              )}
-            >
-              <Waves size={15} aria-hidden="true" />
-            </button>
 
             <div className="flex shrink-0 items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("界面语言", "Interface language")}>
               <button
@@ -814,7 +808,7 @@ export function App() {
 
         {/* Body: Sidebar + Workbench */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <Sidebar nav={nav} activePage={activePage} collapsed={sidebarCollapsed} t={t} />
+          <Sidebar nav={nav} activePage={activePage} collapsed={effectiveSidebarCollapsed} t={t} />
 
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
             {showBookContextBar && contextBookId ? (
@@ -856,7 +850,11 @@ export function App() {
           </div>
         </div>
 
-        <WorkbenchStatusBar sseConnected={sseStatus.connected} onOpenCreation={() => nav.toCreation()} />
+        <WorkbenchStatusBar
+          sseConnected={sseStatus.connected}
+          isWritingPage={isWritingRoute}
+          onOpenCreation={() => nav.toCreation()}
+        />
 
         <ModelSwitcherModal onNavigateServices={nav.toServices} />
         <CommandPalette

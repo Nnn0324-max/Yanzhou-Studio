@@ -25,6 +25,7 @@ import {
   confirmAllBlocksAsSaved,
   countBlocksMetrics,
   createParagraphId,
+  extractChapterProseFromPreview,
   finalizeStreamingBlocks,
   findEarlierEditedParagraphIndex,
   insertParagraphAfter,
@@ -535,7 +536,13 @@ export function ChapterReader({
           ? payload.content
           : "";
       if (nextText) {
-        flushStreamedText(nextText, true);
+        const extracted = extractChapterProseFromPreview(nextText);
+        if (extracted.isPlannerPhase) {
+          setGenPhaseLabel(tr("正在规划本章大纲与场景节奏…", "Planning chapter beats & pacing…"));
+        } else if (extracted.prose) {
+          setGenPhaseLabel(tr("正在流式撰写正文（已完成段落可直接修改）…", "Streaming prose (completed paragraphs editable)…"));
+          flushStreamedText(extracted.prose, true);
+        }
       }
       return;
     }
@@ -543,8 +550,15 @@ export function ChapterReader({
     if (message.event === "agent:phase" || message.event === "llm:progress") {
       const payload = message.data as { executionId?: string; label?: string; phase?: string; totalChars?: number } | null;
       if (activeTaskId && payload?.executionId && payload.executionId !== activeTaskId) return;
-      if (payload?.label) setGenPhaseLabel(payload.label);
-      else if (payload?.totalChars) setGenPhaseLabel(tr(`正在生成（已产出 ${payload.totalChars} 字）`, `Generating (${payload.totalChars} chars)`));
+      if (payload?.label) {
+        setGenPhaseLabel(
+          payload.label === "等待模型"
+            ? tr("正在构思与撰写正文（等待模型返回）…", "Drafting chapter prose…")
+            : payload.label,
+        );
+      } else if (payload?.totalChars) {
+        setGenPhaseLabel(tr(`正在生成（已产出 ${payload.totalChars} 字）`, `Generating (${payload.totalChars} chars)`));
+      }
       return;
     }
 
@@ -928,6 +942,9 @@ export function ChapterReader({
     setBlocks((prev) => {
       const preserved = finalizeStreamingBlocks(prev);
       flushDraftSave(preserved, titleRef.current, true);
+      if (findEarlierEditedParagraphIndex(preserved) >= 0) {
+        setShowRewriteTrailingBanner(true);
+      }
       return preserved;
     });
     notify({
@@ -1401,6 +1418,17 @@ export function ChapterReader({
     [suggestions],
   );
   const chapters = bookDetail?.chapters ?? [];
+  const nextNewChapterNumber = Math.max(bookDetail?.nextChapter ?? 1, chapterNumber + 1);
+  // 空白新章的 404（Chapter not found）属于正常初始状态，不展示红条报错
+  const displayError = !isGenerating
+    ? (genError || (error && !/chapter not found|404/i.test(error) ? error : null))
+    : null;
+  const activeParagraphPreview = useMemo(() => {
+    if (!activeCaret) return "";
+    const raw = blocks[activeCaret.index]?.text?.trim() ?? "";
+    if (!raw) return "";
+    return raw.length > 36 ? `${raw.slice(0, 36)}…` : raw;
+  }, [activeCaret, blocks]);
   const truthFilesList = useMemo(() => {
     const names = (truthIndex?.files ?? []).map((f) => f.name);
     if (names.length > 0) return names;
@@ -1427,7 +1455,7 @@ export function ChapterReader({
       {!focusMode && dirOpen && (
         <aside
           aria-label={tr("章节目录", "Chapter directory")}
-          className="flex w-[220px] shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-surface-sidebar)]"
+          className="flex w-[196px] shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-[var(--color-surface-sidebar)]"
         >
           <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--color-border-subtle)] px-3">
             <span className="truncate text-xs font-semibold text-foreground">
@@ -1485,11 +1513,11 @@ export function ChapterReader({
           <div className="border-t border-[var(--color-border-subtle)] p-2 space-y-1">
             <button
               type="button"
-              onClick={() => nav.toChapter?.(bookId, (bookDetail?.nextChapter ?? chapterNumber + 1))}
+              onClick={() => nav.toChapter?.(bookId, nextNewChapterNumber)}
               className="yz-btn yz-btn-outline h-7 w-full text-xs"
             >
               <Plus size={12} aria-hidden="true" />
-              {tr(`进入第 ${bookDetail?.nextChapter ?? chapterNumber + 1} 章`, `Next Chapter`)}
+              {tr(`新建第 ${nextNewChapterNumber} 章`, `New Ch. ${nextNewChapterNumber}`)}
             </button>
           </div>
         </aside>
@@ -1497,9 +1525,9 @@ export function ChapterReader({
 
       {/* Center Column: Editorial Manuscript Sheet (Stage 1 + Stage 4: 中间稿纸) */}
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Top Writing Toolbar */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
-          <div className="flex min-w-0 items-center gap-1.5">
+        {/* Top Writing Toolbar — Single-row crisp strip */}
+        <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3">
+          <div className="flex min-w-0 items-center gap-1">
             {!focusMode && !dirOpen && (
               <button
                 type="button"
@@ -1515,11 +1543,11 @@ export function ChapterReader({
               onClick={() => nav.toChapter?.(bookId, chapterNumber - 1)}
               disabled={chapterNumber <= 1 || !nav.toChapter}
               title={tr("上一章", "Previous chapter")}
-              className="yz-btn yz-btn-ghost h-7 px-1.5 text-xs"
+              className="yz-btn yz-btn-ghost h-7 px-1 text-xs"
             >
               <ChevronLeft size={14} aria-hidden="true" />
             </button>
-            <span className="text-xs font-semibold tabular-nums text-foreground">
+            <span className="whitespace-nowrap text-xs font-semibold tabular-nums text-foreground">
               {tr(`第 ${chapterNumber} 章`, `Ch. ${chapterNumber}`)}
             </span>
             <button
@@ -1527,18 +1555,18 @@ export function ChapterReader({
               onClick={() => nav.toChapter?.(bookId, chapterNumber + 1)}
               disabled={!nav.toChapter}
               title={tr("下一章", "Next chapter")}
-              className="yz-btn yz-btn-ghost h-7 px-1.5 text-xs"
+              className="yz-btn yz-btn-ghost h-7 px-1 text-xs"
             >
               <ChevronRight size={14} aria-hidden="true" />
             </button>
 
-            <span className="mx-1 h-4 w-px bg-[var(--color-border-subtle)]" aria-hidden="true" />
+            <span className="mx-1 hidden h-4 w-px bg-[var(--color-border-subtle)] sm:block" aria-hidden="true" />
 
-            {/* 常驻“引擎 · 模型”快捷按钮 (Stage 2) */}
-            <ModelQuickTrigger />
+            {/* 写作页常驻“引擎 · 模型”快捷按钮 (Stage 2) */}
+            <ModelQuickTrigger compact className="max-w-[245px]" />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {/* 唯一实心主按钮：生成/续写 或 停止 */}
             {isGenerating ? (
               <button
@@ -1546,7 +1574,7 @@ export function ChapterReader({
                 onClick={() => void handleStopGeneration()}
                 data-testid="chapter-stop-btn"
                 title={`${tr("停止生成并保留已写内容", "Stop and preserve text")} (Ctrl+.)`}
-                className="yz-btn yz-btn-danger h-7 px-3 text-xs"
+                className="yz-btn yz-btn-danger h-7 px-2.5 text-xs"
               >
                 <Square size={11} aria-hidden="true" />
                 {tr("停止", "Stop")}
@@ -1571,7 +1599,7 @@ export function ChapterReader({
               onClick={() => void handleRunReviewSuggestions()}
               disabled={auditing || blocks.length === 0}
               data-testid="chapter-review-btn"
-              className="yz-btn yz-btn-outline h-7 px-2.5 text-xs"
+              className="yz-btn yz-btn-outline h-7 px-2 text-xs"
             >
               {auditing ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} aria-hidden="true" />}
               {tr("审稿建议", "Review")}
@@ -1587,11 +1615,11 @@ export function ChapterReader({
               onClick={() => void handleWriteAlternateVersion()}
               disabled={Boolean(compareDraft?.generating) || blocks.length === 0}
               data-testid="chapter-compare-btn"
-              title={tr("用当前或切换后的模型再写一版并排对照", "Generate an alternate version to compare side-by-side")}
-              className="yz-btn yz-btn-outline h-7 px-2.5 text-xs"
+              title={tr("换模型再写一版并排对照", "Generate an alternate version to compare side-by-side")}
+              className="yz-btn yz-btn-outline h-7 px-2 text-xs"
             >
               <Columns2 size={12} aria-hidden="true" />
-              <span className="hidden xl:inline">{tr("换模型再写一版", "Compare model")}</span>
+              <span className="hidden 2xl:inline">{tr("换模型对照", "Compare")}</span>
             </button>
 
             <button
@@ -1599,7 +1627,7 @@ export function ChapterReader({
               onClick={() => void handleFinalizeChapter()}
               disabled={finalizing || blocks.length === 0}
               data-testid="chapter-finalize-btn"
-              className="yz-btn yz-btn-outline h-7 px-2.5 text-xs text-[var(--color-complete)]"
+              className="yz-btn h-7 border-[var(--color-complete)]/40 bg-[var(--color-status-success-surface)] px-2.5 text-xs font-medium text-[var(--color-complete)] hover:border-[var(--color-complete)]"
             >
               {finalizing ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} aria-hidden="true" />}
               {tr("定稿", "Finalize")}
@@ -1610,7 +1638,7 @@ export function ChapterReader({
               onClick={handleUndo}
               disabled={!undoHistoryRef.current.canUndo}
               title={tr("撤销我的修改 (Ctrl+Z，不撤销 AI 流式生成)", "Undo my edit (Ctrl+Z)")}
-              className="inline-flex size-7 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+              className="inline-flex size-7 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-35"
             >
               <Undo2 size={13} aria-hidden="true" />
             </button>
@@ -1666,36 +1694,15 @@ export function ChapterReader({
           ref={paperScrollRef}
           onScroll={handlePaperScroll}
           data-testid="chapter-scroll-container"
-          className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7"
+          className="flex-1 overflow-y-auto px-4 py-5 sm:px-7 sm:py-6"
         >
-          <div className={cn("mx-auto w-full", compareDraft ? "max-w-[1160px]" : "max-w-[800px]")}>
-            {/* Per-chapter loop: 本章意图 (一句话，可改可跳过) */}
-            <div className="mb-4 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
-              <span className="shrink-0 text-xs font-medium text-muted-foreground">
-                {tr("本章意图", "Chapter intent")}
-              </span>
-              <input
-                type="text"
-                value={chapterIntent}
-                onChange={(e) => setChapterIntent(e.target.value)}
-                onBlur={() => {
-                  if (chapterIntent.trim() !== (workspaceData?.brief ?? "").trim()) {
-                    void handleSaveIntent();
-                  }
-                }}
-                placeholder={tr("一句话写清本章要推进什么（可留空跳过）…", "One sentence for this chapter's goal (optional)…")}
-                data-testid="chapter-intent-input"
-                className="min-w-[180px] flex-1 border-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
-              />
-              {intentSaving && <Loader2 size={12} className="animate-spin text-muted-foreground" />}
-            </div>
-
-            {/* Non-streaming engine stage progress bar (Stage 1) */}
+          <div className={cn("mx-auto w-full", compareDraft ? "max-w-[1160px]" : "max-w-[780px]")}>
+            {/* Non-streaming / active engine stage progress bar (Stage 1) */}
             {isGenerating && (
               <div
                 role="status"
                 data-testid="generation-progress-banner"
-                className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-ai-unconfirmed-border)] bg-[var(--color-ai-unconfirmed-surface)] px-3 py-2 text-xs text-foreground"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--color-ai-unconfirmed-border)] bg-[var(--color-ai-unconfirmed-surface)] px-3 py-1.5 text-xs text-foreground"
               >
                 <div className="flex items-center gap-2">
                   <Loader2 size={13} className="animate-spin text-primary" aria-hidden="true" />
@@ -1706,23 +1713,22 @@ export function ChapterReader({
                   </span>
                 </div>
                 <div className="flex items-center gap-3 tabular-nums text-muted-foreground">
-                  <span>{currentModelDisplay}</span>
                   {genStartTime && <span>{formatElapsed(genElapsedNow - genStartTime)}</span>}
                 </div>
               </div>
             )}
 
             {/* Failure recovery banner: preserves generated text + "换模型重试" (Stage 2) */}
-            {(genError || error) && (
+            {displayError && (
               <div
                 role="alert"
                 data-testid="generation-error-banner"
-                className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-danger-text/30 bg-[var(--color-status-danger-surface)] px-3 py-2.5 text-xs text-danger-text"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-danger-text/30 bg-[var(--color-status-danger-surface)] px-3 py-2 text-xs text-danger-text"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
                   <span className="break-anywhere">
-                    {genError || error}
+                    {displayError}
                     {blocks.length > 0 ? tr("（已生成的内容已保留在稿纸中）", " (Generated text preserved.)") : ""}
                   </span>
                 </div>
@@ -1852,7 +1858,7 @@ export function ChapterReader({
             {/* Main Manuscript Sheet (or Side-by-side 2-model compare view) */}
             <div className={cn("grid gap-4", compareDraft ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1")}>
               <div className="paper-sheet px-6 py-7 sm:px-10 sm:py-9">
-                <header className="mb-6 border-b border-[var(--color-border-subtle)] pb-4">
+                <header className="mb-5 border-b border-[var(--color-border-subtle)] pb-4 space-y-2.5">
                   <input
                     type="text"
                     value={chapterTitle}
@@ -1861,9 +1867,29 @@ export function ChapterReader({
                       scheduleDraftSave(blocksRef.current, e.target.value);
                     }}
                     aria-label={tr("章节标题", "Chapter title")}
-                    className="w-full border-0 bg-transparent text-[22px] font-semibold leading-[1.35] text-foreground outline-none focus:ring-0"
+                    className="yz-inline-input w-full border-0 bg-transparent text-[22px] font-semibold leading-[1.35] text-foreground outline-none focus:ring-0"
                   />
-                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+                  {/* 本章意图：融入稿纸页眉，不再另起外框叠罗汉 */}
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="shrink-0 rounded-[4px] bg-secondary/75 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      {tr("本章意图", "Intent")}
+                    </span>
+                    <input
+                      type="text"
+                      value={chapterIntent}
+                      onChange={(e) => setChapterIntent(e.target.value)}
+                      onBlur={() => {
+                        if (chapterIntent.trim() !== (workspaceData?.brief ?? "").trim()) {
+                          void handleSaveIntent();
+                        }
+                      }}
+                      placeholder={tr("一句话写清本章要推进什么（可留空跳过）…", "One sentence for this chapter's goal (optional)…")}
+                      data-testid="chapter-intent-input"
+                      className="yz-inline-input min-w-0 flex-1 border-0 bg-transparent text-xs text-muted-foreground outline-none focus:text-foreground placeholder:text-muted-foreground/75"
+                    />
+                    {intentSaving && <Loader2 size={12} className="animate-spin text-muted-foreground" />}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
                     <span>{metrics.totalChars.toLocaleString()} {tr("字", "chars")}</span>
                     <span>{metrics.paragraphCount} {tr("段", "paras")}</span>
                     <span>{tr(`约 ${estimatedReadMinutes} 分钟`, `${estimatedReadMinutes}m read`)}</span>
@@ -1963,13 +1989,13 @@ export function ChapterReader({
           </div>
         </div>
 
-        {/* Floating "回到最新" pill when scrolled up during generation (Stage 1) */}
+        {/* Floating "回到最新" pill — bottom-centered, high-contrast, never overlaps right-side text */}
         {!followLatest && isGenerating && (
           <button
             type="button"
             onClick={jumpToLatest}
             data-testid="jump-to-latest-btn"
-            className="absolute bottom-4 right-5 z-20 inline-flex items-center gap-1.5 rounded-[4px] border border-primary/30 bg-[var(--color-surface-overlay)] px-3 py-1.5 text-xs font-medium text-primary shadow-[var(--shadow-popover)] hover:bg-selected"
+            className="absolute bottom-5 left-1/2 z-20 -translate-x-1/2 inline-flex items-center gap-1.5 rounded-[4px] bg-[var(--color-surface-inverse)] px-3.5 py-1.5 text-xs font-medium text-[var(--color-text-on-inverse)] shadow-[var(--shadow-dialog)] hover:opacity-90"
           >
             <ArrowDown size={13} aria-hidden="true" />
             {tr("回到最新", "Back to latest")}
@@ -2033,14 +2059,19 @@ export function ChapterReader({
               {aiTab === "assist" && (
                 <>
                   <div className="rounded-[4px] border border-[var(--color-border-subtle)] bg-rail/50 p-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-foreground">
+                    <div className="space-y-0.5 text-xs">
+                      <div className="font-medium text-foreground">
                         {selection
                           ? tr(`已选中第 ${selection.paragraphIndex + 1} 段（${selection.text.length} 字）`, `Selected P${selection.paragraphIndex + 1}`)
                           : activeCaret
                             ? tr(`当前光标：第 ${activeCaret.index + 1} 段`, `Cursor at P${activeCaret.index + 1}`)
                             : tr("点击左侧任意段落即可改写或续写", "Click any paragraph to edit or continue")}
-                      </span>
+                      </div>
+                      {activeParagraphPreview && !selection && (
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          “{activeParagraphPreview}”
+                        </p>
+                      )}
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
                       {REWRITE_MODES.map((m) => (

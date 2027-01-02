@@ -270,6 +270,71 @@ export function mergeStreamIntoBlocks(
 }
 
 /**
+ * 过滤掉后端 draft 流水线在 planner 阶段通过 task:preview 推送的内部备忘录（`# 第 N 章 memo` / `## 本章目标` / `## 输出要求` 等），
+ * 只在真正正文开始流出后返回纯净章节正文。
+ */
+export function extractChapterProseFromPreview(raw: string): {
+  readonly isPlannerPhase: boolean;
+  readonly prose: string;
+} {
+  const normalized = raw.replace(/\r\n/g, "\n").trimStart();
+  if (!normalized) return { isPlannerPhase: false, prose: "" };
+
+  const hasPlannerMemo =
+    /^#\s*第\s*\d+\s*章\s*memo\b/i.test(normalized) ||
+    /^##\s*(?:本章目标|关联线索|场景与篇幅预算|不要做|输出要求)/m.test(normalized);
+
+  if (!hasPlannerMemo) {
+    return { isPlannerPhase: false, prose: normalized };
+  }
+
+  // 情形 1：writer 以真实章节标题 `# 第 N 章 ...`（非 memo）开篇
+  const chapterHeadingMatch = /\n(#\s*第\s*\d+\s*章(?!\s*memo\b)[^\n]*[\s\S]*)$/i.exec(normalized);
+  if (chapterHeadingMatch?.[1]) {
+    return { isPlannerPhase: false, prose: chapterHeadingMatch[1].trim() };
+  }
+
+  // 情形 2：writer 直接输出正文段落（紧跟在 memo 的 `## 输出要求` / `## 不要做` 等列表之后，兼容单换行与双换行）
+  const lines = normalized.split("\n");
+  let lastMemoHeadingLine = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (/^#{1,3}\s*(?:第\s*\d+\s*章\s*memo|本章目标|关联线索|场景与篇幅预算|日常|不要做|输出要求|伏笔|节奏|角色)/i.test(trimmed)) {
+      lastMemoHeadingLine = i;
+    }
+  }
+
+  if (lastMemoHeadingLine < 0) {
+    return { isPlannerPhase: true, prose: "" };
+  }
+
+  // 从最后一个 memo 标题之后逐行跳过空行、列表要点与 markdown 自检表格，遇到第一行叙述正文即视为正文开始
+  let proseStartLine = -1;
+  for (let i = lastMemoHeadingLine + 1; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    const isListOrMeta =
+      /^#{1,6}\s/.test(trimmed) ||
+      /^[-*•—]\s/.test(trimmed) ||
+      /^\d+[.、)]\s/.test(trimmed) ||
+      /^场景\s*\d+/.test(trimmed) ||
+      /^\|.*\|$/.test(trimmed) ||
+      /^\|?[-:|\s]+[-:]+[-:|\s]*\|?$/.test(trimmed);
+    if (!isListOrMeta) {
+      proseStartLine = i;
+      break;
+    }
+  }
+
+  if (proseStartLine < 0) {
+    return { isPlannerPhase: true, prose: "" };
+  }
+
+  const prose = lines.slice(proseStartLine).join("\n").trim();
+  return prose ? { isPlannerPhase: false, prose } : { isPlannerPhase: true, prose: "" };
+}
+
+/**
  * 结束流式状态（完成或停止）：把所有段落的 streaming 设为 false，保留所有已生成内容。
  */
 export function finalizeStreamingBlocks(
