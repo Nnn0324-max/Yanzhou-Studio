@@ -11,6 +11,15 @@ export interface LocalAgentKernelCapability {
 
 export interface LocalAgentCapabilities {
   readonly streaming?: "delta" | "message" | "final" | "unknown";
+  readonly streamingMode?: "delta" | "message" | "final" | "unknown";
+  readonly supportsStreaming?: boolean;
+  readonly supportsUsage?: boolean;
+  readonly supportsQuota?: boolean;
+  readonly supportsReasoningEffort?: boolean;
+  readonly supportsSessionReuse?: boolean;
+  readonly supportsCancellation?: boolean;
+  readonly supportsModelSelection?: boolean;
+  readonly supportsContextUsage?: boolean;
   readonly reasoningEffort?: LocalAgentKernelCapability;
   readonly usage?: "kernel" | "estimated" | "unknown";
   readonly quota?: "kernel" | "unsupported" | "not_provided";
@@ -101,6 +110,7 @@ export interface LocalAgentStatus {
   readonly model?: string;
   readonly available?: boolean;
   readonly version?: string;
+  readonly reasoningEffort?: LocalAgentKernelCapability;
   readonly reasoningOptions?: ReadonlyArray<string>;
   readonly reasoningDefault?: string;
   readonly models?: ReadonlyArray<LocalAgentModelInfo | string>;
@@ -164,6 +174,7 @@ export interface LocalAgentDetailedResult {
 export interface LocalAgentRunOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  readonly model?: string;
   readonly maxTokens?: number;
   readonly reasoningEffort?: string;
   readonly sessionKey?: string;
@@ -183,7 +194,7 @@ export interface LocalAgent {
   probeCapabilities?(input?: { readonly preset?: string; readonly mode?: string; readonly model?: string }): Promise<LocalAgentCapabilities>;
   getQuota?(options?: { readonly refresh?: boolean }): Promise<LocalAgentQuota>;
   getDiagnostics?(): Promise<LocalAgentDiagnostics> | LocalAgentDiagnostics;
-  run(prompt: string, options?: { readonly signal?: AbortSignal; readonly reasoningEffort?: string; readonly onEvent?: (event: LocalAgentRunEvent) => void; readonly maxTokens?: number }): Promise<string>;
+  run(prompt: string, options?: { readonly signal?: AbortSignal; readonly model?: string; readonly reasoningEffort?: string; readonly onEvent?: (event: LocalAgentRunEvent) => void; readonly maxTokens?: number }): Promise<string>;
   runDetailed?(prompt: string, options?: LocalAgentRunOptions): Promise<LocalAgentDetailedResult>;
   test?(input?: Record<string, unknown>): Promise<LocalAgentTestResult>;
   dispose?(): void;

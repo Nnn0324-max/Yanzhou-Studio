@@ -40,7 +40,7 @@ export interface ModelStatusPayload {
   readonly capabilities: ModelStatusCapabilities;
   readonly reasoningOptions?: ReadonlyArray<string>;
   readonly reasoningDefault?: string;
-  readonly models?: ReadonlyArray<string>;
+  readonly models?: ReadonlyArray<string | { readonly id: string; readonly name?: string; readonly displayName?: string }>;
   readonly contextWindow?: number;
   readonly quota?: RunQuotaSnapshot;
   readonly lastTiming?: {

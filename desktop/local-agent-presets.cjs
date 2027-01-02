@@ -61,6 +61,7 @@ const RECOMMENDED_MODE = {
 /** 实测/官方列出的常见模型；仅作 UI 候选提示，留空表示使用内核默认模型。 */
 const MODELS = {
   dsh: ["deepseek-account/deepseek-flash", "deepseek-account/deepseek-v4-pro"],
+  codex: ["gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3", "o4-mini"],
   antigravity: [
     "gemini-4-neon",
     "gemini-4-carbon",
@@ -71,6 +72,8 @@ const MODELS = {
     "claude-opus-5-5",
     "claude-sonnet-5-5",
   ],
+  claude: ["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
+  gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
 };
 
 const NOTES = {

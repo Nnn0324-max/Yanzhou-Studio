@@ -162,8 +162,11 @@ import {
   LOCAL_AGENT_SERVICE_ID,
   isLocalAgentServiceId,
   type LocalAgent,
+  type LocalAgentCapabilities,
   type LocalAgentDiagnostics,
+  type LocalAgentKernelCapability,
   type LocalAgentKernelInfo,
+  type LocalAgentModelInfo,
   type LocalAgentStatus,
 } from "./local-agent.js";
 import {
@@ -2705,16 +2708,70 @@ async function probeServiceCapabilities(args: {
 
 // --- Local agent model service helpers ---
 
-function localAgentModelEntries(status: LocalAgentStatus | null | undefined): Array<{ id: string; name: string }> {
+function localAgentModelEntries(
+  status: LocalAgentStatus | null | undefined,
+  extraModels?: ReadonlyArray<LocalAgentModelInfo | string>,
+): Array<{ id: string; name: string }> {
   const models: Array<{ id: string; name: string }> = [
     { id: LOCAL_AGENT_DEFAULT_MODEL, name: "自动（当前本机内核）" },
   ];
+  const seen = new Set<string>([LOCAL_AGENT_DEFAULT_MODEL]);
+  const pushModel = (raw: LocalAgentModelInfo | string | undefined) => {
+    if (!raw) return;
+    const id = (typeof raw === "string" ? raw : raw.id)?.trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const label = typeof raw === "string"
+      ? id
+      : (raw.displayName?.trim() || raw.name?.trim() || id);
+    models.push({ id, name: label });
+  };
+  if (typeof status?.model === "string" && status.model.trim() && status.model.trim() !== "auto") {
+    pushModel(status.model.trim());
+  }
+  if (Array.isArray(status?.models)) {
+    for (const item of status.models) pushModel(item);
+  }
+  if (Array.isArray(extraModels)) {
+    for (const item of extraModels) pushModel(item);
+  }
   const preset = status?.preset?.trim();
-  if (preset && preset !== "auto" && preset !== "custom" && !models.some((model) => model.id === preset)) {
+  if (models.length === 1 && preset && preset !== "auto" && preset !== "custom" && !seen.has(preset)) {
     models.push({ id: preset, name: `${status?.label ?? preset}（本机）` });
   }
   return models;
 }
+
+function inferApiModelReasoningCapability(model: string): {
+  readonly supported: boolean;
+  readonly options: ReadonlyArray<string>;
+  readonly default?: string;
+  readonly note: string;
+} {
+  const id = model.trim().toLowerCase();
+  if (!id) {
+    return { supported: false, options: [], note: "当前模型通道未提供思考强度参数" };
+  }
+  if (/(?:^|[/:_-])(?:gpt-5|o1|o3|o4|codex)/i.test(id)) {
+    return {
+      supported: true,
+      options: ["minimal", "low", "medium", "high", "xhigh"],
+      default: "medium",
+      note: "支持调节推理深度（reasoning_effort）",
+    };
+  }
+  if (/(?:reasoner|deepseek-r1|claude-3[.-]7|claude-(?:opus|sonnet)-(?:4|5)|gemini-(?:2\.5|3|4)|qwq|qwen3|thinking)/i.test(id)) {
+    return {
+      supported: true,
+      options: ["low", "medium", "high"],
+      default: "medium",
+      note: "支持调节思考强度",
+    };
+  }
+  return { supported: false, options: [], note: "当前模型通道未提供思考强度参数" };
+}
+
+const LOCAL_AGENT_PRESET_IDS = new Set(["dsh", "opencode", "codex", "antigravity", "claude", "gemini", "custom"]);
 
 function isLocalAgentReady(status: LocalAgentStatus | null | undefined): boolean {
   return Boolean(status?.configured && status?.available !== false);
@@ -2804,7 +2861,12 @@ function localAgentServiceProbeResult(
   };
 }
 
-function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined, root: string): void {
+function registerLocalAgentRoutes(
+  app: Hono,
+  localAgent: LocalAgent | undefined,
+  root: string,
+  onConfigured?: () => void,
+): void {
   if (!localAgent) return;
 
   app.get("/api/v1/local-agent", async (c) => {
@@ -2847,6 +2909,7 @@ function registerLocalAgentRoutes(app: Hono, localAgent: LocalAgent | undefined,
           throw activateError;
         }
       }
+      onConfigured?.();
       const status = await localAgentStatusSafe(localAgent);
       return c.json({ ...result, configured: true, activated: activate, status });
     } catch (error) {
@@ -3081,8 +3144,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           onEvent?.(event as never);
         };
         try {
+          const requestedModel = typeof model === "string" ? model.trim() : "";
+          const effectiveModel = requestedModel && requestedModel !== LOCAL_AGENT_DEFAULT_MODEL && !LOCAL_AGENT_PRESET_IDS.has(requestedModel)
+            ? requestedModel
+            : undefined;
           if (typeof agent.runDetailed === "function") {
-            const { timing, ...rest } = await agent.runDetailed(prompt, { signal, maxTokens, reasoningEffort, sessionKey, onEvent: emit });
+            const { timing, ...rest } = await agent.runDetailed(prompt, {
+              signal,
+              ...(effectiveModel ? { model: effectiveModel } : {}),
+              maxTokens,
+              reasoningEffort,
+              sessionKey,
+              onEvent: emit,
+            });
             return {
               ...rest,
               ...(timing
@@ -3099,7 +3173,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             };
           }
           // 兼容旧桌面端（v1.2.x）：只有 run(prompt,{signal})。
-          const content = await agent.run(prompt, { signal, ...(reasoningEffort ? { reasoningEffort } : {}) });
+          const content = await agent.run(prompt, {
+            signal,
+            ...(effectiveModel ? { model: effectiveModel } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
+          });
           return { content };
         } catch (error) {
           recordLog({
@@ -3453,7 +3531,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   // --- Books ---
 
-  registerLocalAgentRoutes(app, overrides.localAgent, root);
+  const localAgentProbeCache = new Map<string, { readonly result: Record<string, unknown> | null; readonly at: number }>();
+  const localAgentProbeInFlight = new Map<string, Promise<Record<string, unknown> | null>>();
+  registerLocalAgentRoutes(app, overrides.localAgent, root, () => {
+    localAgentProbeCache.clear();
+    localAgentProbeInFlight.clear();
+  });
 
   const sanitizeQuota = (raw: unknown): Record<string, unknown> => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -3531,6 +3614,48 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     });
   });
 
+  const probeLocalAgentCapabilitiesOnce = async (
+    status: LocalAgentStatus,
+    modelHint: string,
+    forceRefresh: boolean,
+  ): Promise<Record<string, unknown> | null> => {
+    if (!overrides.localAgent?.probeCapabilities) return null;
+    if (!status.configured || status.available === false) return null;
+    if (!forceRefresh && status.mode !== "app-server" && status.mode !== "acp") return null;
+    const key = `${status.preset ?? ""}::${status.mode ?? ""}::${modelHint || status.model || ""}`;
+    const cached = localAgentProbeCache.get(key);
+    if (!forceRefresh && cached && Date.now() - cached.at < 5 * 60_000) {
+      return cached.result;
+    }
+    if (!forceRefresh && localAgentProbeInFlight.has(key)) {
+      return localAgentProbeInFlight.get(key)!;
+    }
+    const promise = (async () => {
+      try {
+        const probePromise = Promise.resolve(overrides.localAgent!.probeCapabilities!({
+          preset: status.preset,
+          mode: status.mode,
+          model: modelHint || status.model,
+        })) as Promise<Record<string, unknown> | null>;
+        const timeoutPromise = new Promise<null>((resolve) => {
+          const t = setTimeout(() => resolve(null), 6_000);
+          t.unref?.();
+        });
+        const res = await Promise.race([probePromise, timeoutPromise]);
+        const normalized = res && typeof res === "object" ? res : null;
+        localAgentProbeCache.set(key, { result: normalized, at: Date.now() });
+        return normalized;
+      } catch {
+        localAgentProbeCache.set(key, { result: null, at: Date.now() });
+        return null;
+      } finally {
+        localAgentProbeInFlight.delete(key);
+      }
+    })();
+    localAgentProbeInFlight.set(key, promise);
+    return promise;
+  };
+
   app.get("/api/v1/model-status", async (c) => {
     try {
       const refresh = c.req.query("refresh") === "1";
@@ -3543,15 +3668,19 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const services = normalizeServiceConfig(llm.services);
         const entry = services.find((item) => serviceConfigKey(item) === service);
         const streamEnabled = entry?.stream ?? (typeof llm.stream === "boolean" ? llm.stream : false);
+        const reasoningCap = inferApiModelReasoningCapability(model);
         return c.json({
           service,
           model,
           isLocalAgent: false,
           kernel: null,
           activeMode: streamEnabled ? "stream" : "non-stream",
+          reasoningOptions: reasoningCap.options,
+          reasoningDefault: reasoningCap.default ?? null,
           capabilities: {
             streaming: streamEnabled ? "delta" : "final",
-            reasoningEffort: { supported: false, options: [], note: "当前模型通道未提供思考强度参数" },
+            supportsReasoningEffort: reasoningCap.supported,
+            reasoningEffort: reasoningCap,
             usage: "kernel",
             quota: "not_provided",
           },
@@ -3563,7 +3692,24 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // 轻量轮询不重复触发 discover（Windows 下会启动 reg.exe）；仅 refresh=1 时重新扫描。
       const kernels = refresh ? await localAgentDiscoverSafe(overrides.localAgent, true) : [];
       const kernel = kernels.find((item) => item.id === status.preset) ?? null;
-      let rawQuota: unknown = status.quota;
+      const existingReasoningOptions = status.reasoningOptions ?? status.reasoningEffort?.options ?? [];
+      const needsAutoProbe = existingReasoningOptions.length === 0
+        && (status.mode === "app-server" || status.mode === "acp");
+      const probedRaw = (refresh || needsAutoProbe)
+        ? await probeLocalAgentCapabilitiesOnce(status, model && model !== "auto" ? model : "", refresh)
+        : null;
+      const probedNestedCaps = (probedRaw?.capabilities && typeof probedRaw.capabilities === "object"
+        ? probedRaw.capabilities
+        : undefined) as LocalAgentCapabilities | undefined;
+      const probedReasoning = (probedRaw?.reasoningEffort && typeof probedRaw.reasoningEffort === "object"
+        ? probedRaw.reasoningEffort
+        : probedNestedCaps?.reasoningEffort) as LocalAgentKernelCapability | undefined;
+      const probedModels = Array.isArray(probedRaw?.models)
+        ? (probedRaw.models as ReadonlyArray<LocalAgentModelInfo | string>)
+        : undefined;
+      const effectiveCaps = probedNestedCaps ?? status.capabilities;
+
+      let rawQuota: unknown = probedRaw?.quota ?? status.quota;
       if (!rawQuota && typeof overrides.localAgent?.getQuota === "function") {
         try {
           rawQuota = await Promise.resolve(overrides.localAgent.getQuota(refresh ? { refresh: true } : undefined));
@@ -3571,27 +3717,36 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           rawQuota = undefined;
         }
       }
-      let probedCaps: LocalAgentStatus["capabilities"] | undefined = status.capabilities;
-      if (refresh && typeof overrides.localAgent?.probeCapabilities === "function") {
-        try {
-          probedCaps = await Promise.resolve(overrides.localAgent.probeCapabilities({
-            preset: status.preset,
-            mode: status.mode,
-            model: model || status.model,
-          }));
-        } catch {
-          probedCaps = status.capabilities;
-        }
-      }
-      const reasoningOptions = status.reasoningOptions
-        ?? probedCaps?.reasoningEffort?.options
+
+      const reasoningOptions = (probedReasoning?.options?.length ? probedReasoning.options : undefined)
+        ?? (status.reasoningOptions?.length ? status.reasoningOptions : undefined)
+        ?? (status.reasoningEffort?.options?.length ? status.reasoningEffort.options : undefined)
+        ?? (effectiveCaps?.reasoningEffort?.options?.length ? effectiveCaps.reasoningEffort.options : undefined)
         ?? kernel?.reasoningOptions
         ?? kernel?.reasoningEffort?.options
         ?? [];
-      const reasoningDefault = status.reasoningDefault
-        ?? probedCaps?.reasoningEffort?.default
+      const reasoningDefault = probedReasoning?.default
+        ?? status.reasoningDefault
+        ?? status.reasoningEffort?.default
+        ?? effectiveCaps?.reasoningEffort?.default
         ?? kernel?.reasoningDefault;
-      const models = status.models ?? probedCaps?.models ?? kernel?.models ?? [];
+      const supportsReasoning = Boolean(
+        reasoningOptions.length > 0
+        || probedReasoning?.supported
+        || status.reasoningEffort?.supported
+        || effectiveCaps?.supportsReasoningEffort,
+      );
+      const reasoningEffortObj: LocalAgentKernelCapability = {
+        supported: supportsReasoning,
+        options: reasoningOptions,
+        ...(reasoningDefault ? { default: reasoningDefault } : {}),
+        ...(probedReasoning?.note ?? status.reasoningEffort?.note
+          ? { note: probedReasoning?.note ?? status.reasoningEffort?.note }
+          : { note: supportsReasoning ? undefined : "内核未提供" }),
+      };
+      const models = probedModels?.length
+        ? probedModels
+        : (status.models?.length ? status.models : (kernel?.models ?? []));
       return c.json({
         service,
         model: model || status.model || "auto",
@@ -3611,15 +3766,11 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
           model: status.model,
         },
         capabilities: {
-          streaming: probedCaps?.streaming ?? kernel?.streaming ?? "unknown",
-          reasoningEffort: probedCaps?.reasoningEffort ?? kernel?.reasoningEffort ?? {
-            supported: reasoningOptions.length > 0,
-            options: reasoningOptions,
-            ...(reasoningDefault ? { default: reasoningDefault } : {}),
-            note: reasoningOptions.length > 0 ? undefined : "内核未提供",
-          },
-          usage: probedCaps?.usage ?? kernel?.usage ?? "unknown",
-          quota: probedCaps?.quota ?? kernel?.quota ?? "not_provided",
+          streaming: effectiveCaps?.streaming ?? effectiveCaps?.streamingMode ?? kernel?.streaming ?? "unknown",
+          supportsReasoningEffort: supportsReasoning,
+          reasoningEffort: reasoningEffortObj,
+          usage: effectiveCaps?.usage ?? (effectiveCaps?.supportsUsage ? "kernel" : undefined) ?? kernel?.usage ?? "unknown",
+          quota: effectiveCaps?.quota ?? (effectiveCaps?.supportsQuota ? "kernel" : undefined) ?? kernel?.quota ?? "not_provided",
         },
         quota: sanitizeQuota(rawQuota),
         checkedAt: Date.now(),
@@ -5943,10 +6094,16 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     if (overrides.localAgent) {
       const agentStatus = await localAgentStatusSafe(overrides.localAgent);
       if (isLocalAgentReady(agentStatus)) {
+        const probed = (!agentStatus.models?.length && (agentStatus.mode === "app-server" || agentStatus.mode === "acp"))
+          ? await probeLocalAgentCapabilitiesOnce(agentStatus, "", false)
+          : null;
+        const extraModels = Array.isArray(probed?.models)
+          ? (probed.models as ReadonlyArray<LocalAgentModelInfo | string>)
+          : undefined;
         groups.unshift({
           service: LOCAL_AGENT_SERVICE_ID,
-          label: LOCAL_AGENT_LABEL,
-          models: localAgentModelEntries(agentStatus),
+          label: agentStatus.label ? `${LOCAL_AGENT_LABEL} · ${agentStatus.label}` : LOCAL_AGENT_LABEL,
+          models: localAgentModelEntries(agentStatus, extraModels),
         });
       }
     }

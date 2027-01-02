@@ -67,6 +67,7 @@ import {
   Mail,
   List,
   PenTool,
+  FileText,
 } from "lucide-react";
 
 const SESSION_KIND_ICONS: Record<string, typeof MessageSquare> = {
@@ -398,7 +399,8 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
       <div
         key={session.sessionId}
         className={cn(
-          "group/session flex min-w-0 items-center rounded-md",
+          "group/session relative flex min-w-0 items-center rounded-md",
+          mode === "book" && "before:pointer-events-none before:absolute before:-left-2.5 before:top-1/2 before:h-px before:w-2 before:bg-[var(--color-border-default)]",
           isActiveSession ? "bg-selected" : "hover:bg-secondary/70",
         )}
       >
@@ -413,12 +415,14 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
         >
           {mode === "project" ? (
             <SessionKindIcon kind={session.sessionKind} className="shrink-0 text-muted-foreground" />
-          ) : null}
+          ) : (
+            <MessageSquare size={11} className={cn("shrink-0", isActiveSession ? "text-ink-accent" : "text-muted-foreground/70")} aria-hidden="true" />
+          )}
           <span className="truncate flex-1 min-w-0">{label}</span>
           {session.isStreaming ? (
             <Loader2 size={12} className="shrink-0 animate-spin text-ink-accent" aria-label={tr("生成中", "Streaming")} />
           ) : (
-            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatRelativeTime(session.sessionId)}</span>
+            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground/80">{formatRelativeTime(session.sessionId)}</span>
           )}
         </button>
 
@@ -678,7 +682,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
       </nav>
 
       {/* Middle scrollable project tree */}
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 py-2 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 py-2.5 space-y-3">
         {/* Books */}
         <section aria-label={tr("我的作品", "My Books")}>
           <div className="flex items-center gap-1 px-1 py-0.5">
@@ -686,32 +690,42 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
               type="button"
               onClick={() => setMyBooksExpanded((v) => !v)}
               aria-expanded={myBooksExpanded}
-              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground hover:text-foreground transition-colors"
             >
-              <ChevronRight size={13} className={cn("shrink-0 transition-transform duration-100", myBooksExpanded && "rotate-90")} aria-hidden="true" />
+              <ChevronRight size={12} className={cn("shrink-0 transition-transform duration-100", myBooksExpanded && "rotate-90")} aria-hidden="true" />
               <span className="truncate">{tr("我的作品", "My Books")}</span>
-              <span className="tabular-nums font-normal">{books.length > 0 ? books.length : ""}</span>
+              {books.length > 0 && (
+                <span className="ml-0.5 rounded bg-secondary px-1 text-[10px] font-normal tabular-nums text-muted-foreground">{books.length}</span>
+              )}
             </button>
             <button
               type="button"
               onClick={() => openNewBookCreate(nav)}
               aria-label={tr("新建长篇作品", "New novel")}
               title={tr("新建长篇作品", "New novel")}
-              className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+              className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
             >
               <Plus size={13} aria-hidden="true" />
             </button>
           </div>
 
           {myBooksExpanded && (
-            <div className="mt-1 space-y-0.5">
+            <div className="mt-1 space-y-1">
               {books.map((book) => {
                 const bookSessions = sessionsByBook[book.id] ?? [];
-                const isActiveBook = activePage === `book:${book.id}`;
+                const isActiveBookChat = activePage === `book:${book.id}`;
+                const isActiveBookChapters = activePage === `book-settings:${book.id}` || activePage.startsWith(`chapter:${book.id}:`);
+                const isActiveBookTruth = activePage === `truth:${book.id}`;
+                const isInBookSubtree = isActiveBookChat || isActiveBookChapters || isActiveBookTruth || activePage === `analytics:${book.id}`;
                 const isExpanded = expandedBooks.has(book.id);
                 return (
                   <div key={book.id} className="min-w-0">
-                    <div className={cn("group/book flex min-w-0 items-center rounded-md", isActiveBook ? "bg-selected/70" : "hover:bg-secondary/60")}>
+                    <div
+                      className={cn(
+                        "group/book flex min-w-0 items-center rounded-md pr-1 transition-colors",
+                        isInBookSubtree ? "bg-selected/75" : "hover:bg-secondary/70",
+                      )}
+                    >
                       <button
                         type="button"
                         aria-label={isExpanded ? tr(`折叠 ${book.title}`, `Collapse ${book.title}`) : tr(`展开 ${book.title}`, `Expand ${book.title}`)}
@@ -726,33 +740,78 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
                         onClick={() => openBook(book.id)}
                         title={book.title}
                         className={cn(
-                          "flex min-w-0 flex-1 items-center gap-1.5 rounded py-1.5 pr-2 text-left text-[13px] leading-5 transition-colors",
-                          isActiveBook ? "text-accent-foreground font-medium" : "text-foreground/90 hover:text-foreground",
+                          "flex min-w-0 flex-1 items-center gap-1.5 rounded py-1.5 pr-1 text-left text-[13px] leading-5 transition-colors",
+                          isInBookSubtree ? "text-accent-foreground font-semibold" : "text-foreground font-medium",
                         )}
                       >
-                        <BookOpen size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <BookOpen size={13} className={cn("shrink-0", isInBookSubtree ? "text-ink-accent" : "text-muted-foreground")} aria-hidden="true" />
                         <span className="truncate flex-1 min-w-0">{book.title}</span>
+                        {book.chaptersWritten > 0 && (
+                          <span className="shrink-0 text-[11px] font-normal tabular-nums text-muted-foreground group-hover/book:hidden">
+                            {tr(`${book.chaptersWritten}章`, `${book.chaptersWritten}ch`)}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void handleCreateSession(book.id);
+                        }}
+                        aria-label={tr(`为《${book.title}》新建会话`, `New session for ${book.title}`)}
+                        title={tr("新建本书对话", "New book session")}
+                        className="hidden size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground group-hover/book:flex focus-visible:flex"
+                      >
+                        <Plus size={12} aria-hidden="true" />
                       </button>
                     </div>
 
                     {isExpanded && (
-                      <div className="mt-0.5 ml-3 space-y-0.5 border-l border-[var(--color-border-subtle)] pl-1.5">
-                        <button
-                          type="button"
-                          onClick={() => nav.toBookSettings(book.id)}
-                          className="flex w-full min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
-                        >
-                          <List size={12} className="shrink-0" aria-hidden="true" />
-                          <span className="truncate">{tr("章节目录", "Chapters")}</span>
-                        </button>
-                        {bookSessions.map((session) => renderSessionRow(session, "book", book.id))}
+                      <div className="mt-1 ml-[11px] space-y-1 border-l border-[var(--color-border-default)] pl-2.5 pb-0.5">
+                        {/* Book structural sub-links */}
+                        <div className="relative flex items-center gap-1 before:pointer-events-none before:absolute before:-left-2.5 before:top-1/2 before:h-px before:w-2 before:bg-[var(--color-border-default)]">
+                          <button
+                            type="button"
+                            onClick={() => nav.toBookSettings(book.id)}
+                            className={cn(
+                              "flex min-w-0 flex-1 items-center gap-1 rounded px-2 py-1 text-left text-[11px] transition-colors",
+                              isActiveBookChapters
+                                ? "bg-selected font-medium text-accent-foreground"
+                                : "bg-secondary/50 text-muted-foreground hover:bg-secondary hover:text-foreground",
+                            )}
+                          >
+                            <List size={11} className="shrink-0" aria-hidden="true" />
+                            <span className="truncate">{tr("章节目录", "Chapters")}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => nav.toTruth(book.id)}
+                            className={cn(
+                              "flex shrink-0 items-center gap-1 rounded px-2 py-1 text-left text-[11px] transition-colors",
+                              isActiveBookTruth
+                                ? "bg-selected font-medium text-accent-foreground"
+                                : "bg-secondary/50 text-muted-foreground hover:bg-secondary hover:text-foreground",
+                            )}
+                          >
+                            <FileText size={11} className="shrink-0" aria-hidden="true" />
+                            <span>{tr("设定", "Lore")}</span>
+                          </button>
+                        </div>
+
+                        {/* Book chat sessions */}
+                        {bookSessions.length > 0 && (
+                          <div className="space-y-0.5">
+                            {bookSessions.map((session) => renderSessionRow(session, "book", book.id))}
+                          </div>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => void handleCreateSession(book.id)}
-                          className="flex w-full min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+                          className="relative flex w-full min-w-0 items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] text-muted-foreground/85 hover:bg-secondary hover:text-foreground transition-colors before:pointer-events-none before:absolute before:-left-2.5 before:top-1/2 before:h-px before:w-2 before:bg-[var(--color-border-default)]"
                         >
-                          <Plus size={12} aria-hidden="true" />
-                          <span>{tr("新建会话", "New session")}</span>
+                          <Plus size={11} aria-hidden="true" />
+                          <span>{tr("新建本书会话", "New session")}</span>
                         </button>
                       </div>
                     )}
@@ -768,42 +827,51 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
         </section>
 
         {/* Interactive films — kept expanded by default so film-projects-section and film-project-* are visible immediately */}
-        <section data-testid="film-projects-section" aria-label={t("nav.createInteractiveFilm")}>
+        <section data-testid="film-projects-section" aria-label={t("nav.createInteractiveFilm")} className="border-t border-[var(--color-border-subtle)] pt-2.5">
           <div className="flex items-center gap-1 px-1 py-0.5">
             <button
               type="button"
               onClick={() => setFilmsExpanded((v) => !v)}
               aria-expanded={filmsExpanded}
-              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground hover:text-foreground transition-colors"
             >
-              <ChevronRight size={13} className={cn("shrink-0 transition-transform duration-100", filmsExpanded && "rotate-90")} aria-hidden="true" />
+              <ChevronRight size={12} className={cn("shrink-0 transition-transform duration-100", filmsExpanded && "rotate-90")} aria-hidden="true" />
               <span className="truncate">{t("nav.createInteractiveFilm")}</span>
+              {films.length > 0 && (
+                <span className="ml-0.5 rounded bg-secondary px-1 text-[10px] font-normal tabular-nums text-muted-foreground">{films.length}</span>
+              )}
             </button>
             <button
               type="button"
               onClick={() => runCreationMode("interactive-film", nav, onChatModeStarted)}
               aria-label={tr("新建互动影游", "New interactive film")}
               title={tr("新建互动影游", "New interactive film")}
-              className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+              className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
             >
               <Plus size={13} aria-hidden="true" />
             </button>
           </div>
           {filmsExpanded && (
             <div className="mt-1 space-y-0.5">
-              {films.map((film) => (
-                <button
-                  key={film.projectId}
-                  type="button"
-                  data-testid={`film-project-${film.projectId}`}
-                  onClick={() => nav.toFilmStudio(film.projectId)}
-                  title={film.title}
-                  className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-secondary"
-                >
-                  <Film size={13} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">{film.title}</span>
-                </button>
-              ))}
+              {films.map((film) => {
+                const isActiveFilm = activePage === `film-studio:${film.projectId}` || activePage === `film:${film.projectId}` || activePage === `flow:${film.projectId}`;
+                return (
+                  <button
+                    key={film.projectId}
+                    type="button"
+                    data-testid={`film-project-${film.projectId}`}
+                    onClick={() => nav.toFilmStudio(film.projectId)}
+                    title={film.title}
+                    className={cn(
+                      "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors",
+                      isActiveFilm ? "bg-selected font-medium text-accent-foreground" : "text-foreground/90 hover:bg-secondary hover:text-foreground",
+                    )}
+                  >
+                    <Film size={13} className={cn("shrink-0", isActiveFilm ? "text-ink-accent" : "text-muted-foreground")} aria-hidden="true" />
+                    <span className="truncate">{film.title}</span>
+                  </button>
+                );
+              })}
               {films.length === 0 && (
                 <p className="px-2 py-1 text-xs text-muted-foreground">{tr("还没有互动影游项目", "No interactive film projects yet")}</p>
               )}
@@ -811,24 +879,27 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
           )}
         </section>
 
-        {/* Project chat sessions */}
-        <section aria-label={t("nav.history")}>
+        {/* Independent project chat sessions (separated clearly from per-book sessions) */}
+        <section aria-label={t("nav.history")} className="border-t border-[var(--color-border-subtle)] pt-2.5">
           <div className="flex items-center gap-1 px-1 py-0.5">
             <button
               type="button"
               onClick={() => setProjectChatExpanded((v) => !v)}
               aria-expanded={projectChatExpanded}
-              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+              className="flex flex-1 min-w-0 items-center gap-1 rounded py-0.5 text-left text-[11px] font-semibold tracking-wide text-muted-foreground hover:text-foreground transition-colors"
             >
-              <ChevronRight size={13} className={cn("shrink-0 transition-transform duration-100", projectChatExpanded && "rotate-90")} aria-hidden="true" />
-              <span className="truncate">{t("nav.history")}</span>
+              <ChevronRight size={12} className={cn("shrink-0 transition-transform duration-100", projectChatExpanded && "rotate-90")} aria-hidden="true" />
+              <span className="truncate">{tr("自由对话", "General chats")}</span>
+              {projectChatSessions.length > 0 && (
+                <span className="ml-0.5 rounded bg-secondary px-1 text-[10px] font-normal tabular-nums text-muted-foreground">{projectChatSessions.length}</span>
+              )}
             </button>
             <button
               type="button"
               onClick={handleCreateProjectChatSession}
               aria-label={tr("新建会话", "New session")}
               title={tr("新建会话", "New session")}
-              className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+              className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
             >
               <Plus size={13} aria-hidden="true" />
             </button>

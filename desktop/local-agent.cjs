@@ -26,7 +26,7 @@ const QUOTA_QUERY_TTL_MS = 60_000;
 const QUOTA_QUERY_ERROR_TTL_MS = 15_000;
 const QUOTA_QUERY_TIMEOUT_MS = 8_000;
 const RECENT_LATENCY_LIMIT = 20;
-const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.5.0-rc.2" };
+const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.6.0" };
 const TRUNCATION_REASONS = new Set(["max_tokens", "max_output_tokens", "length", "output_limit", "token_limit", "max_length"]);
 
 async function fileExists(path) {
@@ -1635,6 +1635,14 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
         ? config.label
         : presets.LABELS[config.preset] || config.preset || presets.LABELS.custom;
     const cached = getCachedCapabilities(config.preset, config.mode, config.model);
+    const presetModels = Array.isArray(presets.MODELS?.[config.preset]) ? presets.MODELS[config.preset] : [];
+    const mergedModels = [...new Set([
+      ...(Array.isArray(cached.models) ? cached.models : []),
+      ...(typeof config.model === "string" && config.model.trim() ? [config.model.trim()] : []),
+      ...presetModels,
+    ])];
+    const reasoningOptions = Array.isArray(cached.reasoningEffort?.options) ? cached.reasoningEffort.options : [];
+    const reasoningDefault = cached.reasoningEffort?.default;
     return {
       configured: true,
       mode: config.mode,
@@ -1645,7 +1653,9 @@ function createLocalAgent(dataHome, chooseProgram, confirm, stop) {
       available: await fileExists(config.command),
       capabilities: cached.capabilities,
       reasoningEffort: cached.reasoningEffort,
-      ...(cached.models ? { models: cached.models } : {}),
+      ...(reasoningOptions.length > 0 ? { reasoningOptions } : {}),
+      ...(reasoningDefault ? { reasoningDefault } : {}),
+      ...(mergedModels.length > 0 ? { models: mergedModels } : {}),
       ...(cached.modelDetails ? { modelDetails: cached.modelDetails } : {}),
       ...(cached.quota ? { quota: cached.quota } : {}),
     };

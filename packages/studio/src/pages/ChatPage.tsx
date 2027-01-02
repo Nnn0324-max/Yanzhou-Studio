@@ -46,7 +46,7 @@ import {
 } from "lucide-react";
 import { Shimmer } from "../components/ai-elements/shimmer";
 import { ModelStatusBar, formatKernelDisplay, type ModelStatusPayload } from "../components/ModelStatusBar";
-import { useReasoningEffortStore } from "../hooks/use-reasoning-effort";
+import { useReasoningEffortStore, REASONING_EFFORT_LABELS } from "../hooks/use-reasoning-effort";
 import { notify } from "../store/ui-feedback";
 import {
   Message,
@@ -353,6 +353,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   const focusSession = useChatStore((s) => s.focusSession);
   const setSessionPlayMode = useChatStore((s) => s.setSessionPlayMode);
   const reasoningEffort = useReasoningEffortStore((s) => s.value);
+  const setReasoningEffort = useReasoningEffortStore((s) => s.setValue);
   const requestReasoningEffort = reasoningEffort && reasoningEffort !== "auto" ? reasoningEffort : undefined;
 
   // CP-01: 按会话/页面键隔离草稿输入，避免切换书籍时未发送文本串到另一本书。
@@ -473,17 +474,74 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
     return "no-models" as const;
   }, [services, servicesLoading, bankModelsLoading, customModelsLoading, modelsByService]);
 
-  const groupedModels = useMemo(() => {
-    return services
-      .filter((s) => s.connected && (modelsByService[s.service]?.length ?? 0) > 0)
-      .map((s) => ({ service: s.service, label: s.label, models: modelsByService[s.service]! }));
-  }, [services, modelsByService]);
+  const modelStatusUrl = useMemo(() => {
+    if (!selectedService) return "";
+    const params = new URLSearchParams();
+    params.set("service", selectedService);
+    if (selectedModel && selectedModel !== "auto") params.set("model", selectedModel);
+    return `/model-status?${params.toString()}`;
+  }, [selectedService, selectedModel]);
 
-  const { data: localAgentModelStatus } = useApi<ModelStatusPayload>(
-    selectedService === "local-agent"
-      ? `/model-status?service=local-agent${selectedModel && selectedModel !== "auto" ? `&model=${encodeURIComponent(selectedModel)}` : ""}`
-      : "",
-  );
+  const { data: activeModelStatus, refetch: refetchModelStatus } = useApi<ModelStatusPayload>(modelStatusUrl);
+  const localAgentModelStatus = selectedService === "local-agent" ? activeModelStatus : null;
+
+  const groupedModels = useMemo(() => {
+    const base = services
+      .filter((s) => s.connected && (modelsByService[s.service]?.length ?? 0) > 0)
+      .map((s) => {
+        if (s.service !== "local-agent") {
+          return { service: s.service, label: s.label, models: modelsByService[s.service]! };
+        }
+        const merged: Array<{ id: string; name?: string }> = [...(modelsByService[s.service] ?? [])];
+        const seen = new Set(merged.map((m) => m.id));
+        const liveModels = localAgentModelStatus?.models ?? [];
+        for (const raw of liveModels) {
+          const id = (typeof raw === "string" ? raw : (raw as { id?: string })?.id)?.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          const name = typeof raw === "string" ? id : ((raw as { displayName?: string; name?: string })?.displayName || (raw as { name?: string })?.name || id);
+          merged.push({ id, name });
+        }
+        if (selectedService === "local-agent" && selectedModel && selectedModel !== "auto" && !seen.has(selectedModel)) {
+          merged.push({ id: selectedModel, name: selectedModel });
+        }
+        const kernelLabel = localAgentModelStatus?.kernel?.label?.trim();
+        return {
+          service: s.service,
+          label: kernelLabel ? `${s.label} · ${kernelLabel}` : s.label,
+          models: merged,
+        };
+      });
+    return base;
+  }, [services, modelsByService, localAgentModelStatus, selectedService, selectedModel]);
+
+  const composerReasoningOptions = useMemo(() => {
+    const raw = activeModelStatus?.reasoningOptions
+      ?? activeModelStatus?.capabilities?.reasoningEffort?.options
+      ?? [];
+    const filtered = raw.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    const supported = Boolean(
+      filtered.length > 0
+      || activeModelStatus?.capabilities?.supportsReasoningEffort
+      || activeModelStatus?.capabilities?.reasoningEffort?.supported,
+    );
+    if (!supported) return { supported: false, options: [] as string[], defaultValue: undefined as string | undefined };
+    const options: string[] = ["auto"];
+    for (const opt of filtered.length > 0 ? filtered : ["low", "medium", "high"]) {
+      if (!options.includes(opt)) options.push(opt);
+    }
+    const defaultValue = activeModelStatus?.reasoningDefault
+      ?? activeModelStatus?.capabilities?.reasoningEffort?.default
+      ?? undefined;
+    return { supported: true, options, defaultValue };
+  }, [activeModelStatus]);
+
+  useEffect(() => {
+    if (!activeModelStatus || reasoningEffort === "auto") return;
+    if (composerReasoningOptions.supported && composerReasoningOptions.options.length > 1 && !composerReasoningOptions.options.includes(reasoningEffort)) {
+      setReasoningEffort("auto");
+    }
+  }, [activeModelStatus, composerReasoningOptions, reasoningEffort, setReasoningEffort]);
 
   const selectedModelLabel = useMemo(() => {
     if (!selectedModel) return isZh ? "选择模型" : "Select model";
@@ -1295,7 +1353,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                   <span className="text-xs text-muted-foreground">{isZh ? "加载模型..." : "Loading models..."}</span>
                 ) : modelPickerStatus === "ready" ? (
                   <DropdownMenu>
-                    <DropdownMenuTrigger className="flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground">
+                    <DropdownMenuTrigger
+                      data-testid="chat-model-picker"
+                      className="flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border border-[var(--color-border-subtle)] bg-background px-2 text-xs text-muted-foreground transition-colors hover:border-[var(--color-border-default)] hover:bg-secondary hover:text-foreground"
+                    >
                       <span className="max-w-[240px] truncate font-medium text-foreground" title={selectedModelLabel}>
                         {selectedModelLabel}
                       </span>
@@ -1305,6 +1366,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                       groupedModels={groupedModels}
                       selectedModel={selectedModel}
                       selectedService={selectedService}
+                      allowCustomLocalModel={groupedModels.some((g) => g.service === "local-agent")}
                       onSelect={setSelectedModel}
                       onManage={() => nav.toServices()}
                     />
@@ -1318,6 +1380,42 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                     {isZh ? "配置模型" : "Set up models"}
                   </button>
                 )}
+
+                {composerReasoningOptions.supported ? (
+                  <label className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--color-border-subtle)] bg-background px-2 text-xs text-muted-foreground transition-colors hover:border-[var(--color-border-default)]">
+                    <span className="shrink-0">{isZh ? "思考" : "Effort"}</span>
+                    <select
+                      data-testid="reasoning-effort-select"
+                      aria-label={isZh ? "思考强度" : "Reasoning effort"}
+                      value={composerReasoningOptions.options.includes(reasoningEffort) ? reasoningEffort : "auto"}
+                      onChange={(event) => setReasoningEffort(event.target.value)}
+                      className="max-w-[132px] cursor-pointer bg-transparent text-xs font-medium text-foreground focus:outline-none"
+                    >
+                      {composerReasoningOptions.options.map((opt) => (
+                        <option key={opt} value={opt} className="bg-popover text-foreground">
+                          {opt === "auto"
+                            ? (composerReasoningOptions.defaultValue && composerReasoningOptions.defaultValue !== "auto"
+                              ? (isZh ? `自动（${REASONING_EFFORT_LABELS[composerReasoningOptions.defaultValue]?.zh ?? composerReasoningOptions.defaultValue}）` : `Auto (${composerReasoningOptions.defaultValue})`)
+                              : (isZh ? "自动" : "Auto"))
+                            : (isZh ? (REASONING_EFFORT_LABELS[opt]?.zh ?? opt) : (REASONING_EFFORT_LABELS[opt]?.en ?? opt))}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : selectedService === "local-agent" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (modelStatusUrl) {
+                        void fetchJson<ModelStatusPayload>(`${modelStatusUrl}&refresh=1`).then(() => refetchModelStatus({ force: true })).catch(() => undefined);
+                      }
+                    }}
+                    title={isZh ? "当前内核未声明思考强度选项，点击重新探测" : "Kernel has not reported reasoning effort options; click to re-probe"}
+                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+                  >
+                    <span>{isZh ? "思考：内核默认" : "Effort: default"}</span>
+                  </button>
+                ) : null}
 
                 <div className="ml-auto flex items-center gap-1.5">
                   {currentSessionKind === "play" && (
@@ -1412,6 +1510,7 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
               service={selectedService}
               model={selectedModel}
               sseConnected={sse.connected}
+              showReasoningSelector={false}
               className="px-1"
             />
 
@@ -1444,30 +1543,44 @@ function ModelPickerContent({
   groupedModels,
   selectedModel,
   selectedService,
+  allowCustomLocalModel = false,
   onSelect,
   onManage,
 }: {
   groupedModels: ReadonlyArray<{ service: string; label: string; models: ReadonlyArray<{ id: string; name?: string }> }>;
   selectedModel: string | null;
   selectedService: string | null;
+  allowCustomLocalModel?: boolean;
   onSelect: (model: string, service: string) => void;
   onManage: () => void;
 }) {
   const [search, setSearch] = useState("");
   const filtered = useMemo(() => filterModelGroups(groupedModels, search), [groupedModels, search]);
+  const trimmedSearch = search.trim();
+  const hasExactMatch = trimmedSearch
+    ? groupedModels.some((g) => g.models.some((m) => m.id.toLowerCase() === trimmedSearch.toLowerCase()))
+    : true;
 
   return (
-    <DropdownMenuContent side="top" align="start" className="flex max-h-80 w-64 flex-col p-1">
+    <DropdownMenuContent side="top" align="start" className="flex max-h-80 w-72 flex-col p-1">
       <div className="border-b border-[var(--color-border-subtle)] px-2 py-1.5">
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索模型..."
+          placeholder={allowCustomLocalModel ? "搜索或输入模型 ID..." : "搜索模型..."}
           aria-label="搜索模型"
           className="w-full bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
           onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return;
+            e.stopPropagation();
+            if (e.key === "Enter" && allowCustomLocalModel && trimmedSearch && !hasExactMatch) {
+              e.preventDefault();
+              onSelect(trimmedSearch, "local-agent");
+              setSearch("");
+            }
+          }}
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -1492,7 +1605,19 @@ function ModelPickerContent({
             })}
           </div>
         ))}
-        {filtered.length === 0 && (
+        {allowCustomLocalModel && trimmedSearch && !hasExactMatch && (
+          <div className="border-t border-[var(--color-border-subtle)] pt-1">
+            <DropdownMenuItem
+              onClick={() => {
+                onSelect(trimmedSearch, "local-agent");
+                setSearch("");
+              }}
+            >
+              <span className="truncate text-xs text-ink-accent">使用本机内核模型：{trimmedSearch}</span>
+            </DropdownMenuItem>
+          </div>
+        )}
+        {filtered.length === 0 && !(allowCustomLocalModel && trimmedSearch) && (
           <div className="px-3 py-4 text-center text-xs text-muted-foreground">
             无匹配模型
           </div>
@@ -1500,7 +1625,7 @@ function ModelPickerContent({
       </div>
       <div className="border-t border-[var(--color-border-subtle)]">
         <DropdownMenuItem onClick={onManage} className="text-accent-foreground">
-          管理服务商
+          管理服务商与本机内核
         </DropdownMenuItem>
       </div>
     </DropdownMenuContent>
