@@ -2,6 +2,31 @@
 
 [English](CHANGELOG.en.md) | 中文
 
+## 砚舟小说工作台 v1.7.0（2027-01-02）
+
+> 本版本正式推出**全功能本地 Agent MCP 服务**（同时支持 Streamable HTTP 与独立 Stdio 双接入），并一次性补齐对话一站式内核/模型切换、章节专注模式与划词 AI 改写、上游 30 秒剧情图缓存修复、创作现场历史清理、Diff 一键全采纳与全站视觉排印升级。
+
+### 新增
+- **全功能本地 Agent MCP 服务（Model Context Protocol, JSON-RPC 2.0 `2025-03-26` / `2024-11-05`）**：
+  - **双传输通道**：内置 Streamable HTTP 端点（`POST /api/v1/mcp`、`GET /api/v1/mcp/info`）与独立零依赖 Stdio 服务（`desktop/mcp-server.cjs`，可脱离 GUI 直接由外部客户端拉起）。
+  - **14 个标准 Tools**：覆盖作品库查询（`yanzhou_list_books` / `yanzhou_get_book`）、章节读写与 SHA-256 冲突保护（`yanzhou_read_chapter` / `yanzhou_save_chapter`）、真相设定读写与严格路径防越界（`yanzhou_list_truth_files` / `yanzhou_read_truth_file` / `yanzhou_save_truth_file`）、任务监控（`yanzhou_list_tasks` / `yanzhou_get_task`）以及本机 Agent 全链路（`yanzhou_local_agent_discover` / `status` / `configure` / `quota` / `run`，支持指定 `model` 与 `reasoningEffort`，脱敏绝不泄露凭据）。
+  - **Resources 与 Prompts**：暴露 `yanzhou://books`、`yanzhou://local-agent/status`、`yanzhou://tasks` 静态资源与 3 类动态资源模板，及 `polish-chapter` / `continue-chapter` / `check-consistency` 3 个写作提示词模板。
+  - **项目设置「MCP 服务」管理中心**（`McpServerCard`）：一键复制 Claude Desktop / Cursor / OpenCode / Antigravity 标准配置 JSON，支持在线一键自检 MCP（验证握手、工具总数与响应延迟）并展开浏览全部能力清单。
+- **章节编辑器「专注模式」与「划词 AI 改写」**：
+  - 新增全屏沉浸式专注模式（支持 `Esc` 退出）及实时字数 / 预计阅读时长 / 上次保存时间状态条。
+  - 编辑态划词选中任意段落即可唤出内联改写条（`润色文笔` / `细腻扩写` / `精简节奏` / `强化冲突` / 自定义要求），通过 `POST /api/v1/books/:id/chapters/:num/ai-rewrite` 返回候选稿并一键替换或放弃，完整走草稿队列与冲突保护。
+- **创作现场历史清理与 Diff 一键全采纳**：
+  - 新增 `POST /api/v1/tasks/clear-finished` 与 `DELETE /api/v1/tasks/:id`（严格保护运行中任务不被误删），支持一键清理历史任务或删除单条记录；多块差异对比新增「全部采纳」。
+- **对话页一站式切换本机内核与记忆所选模型**：
+  - 对话模型下拉支持直接切换其他已检测本机内核（无需跳转设置页）并将所选模型持久化至本地存储。
+  - Antigravity 官方 `agy usage --json` 现完整保留双额度池（Gemini 池 + Claude/GPT 池）并在状态条悬浮提示中一并呈现。
+
+### 优化与修复
+- **彻底修复上游 30 秒缓存不刷新 Bug**：修复 `StoryGraphTree` 与 `FlowView` 保存/新增节点后未失效缓存并强制拉取的问题（同步刷新 `flushPendingInvalidations()` + `refetch({ force: true })`）。
+- **侧栏与作品库升级**：侧栏展开书籍树状态持久化到 `localStorage` 并放宽至 `248px`；作品库顶部新增 4 项概览统计条，并支持切换查看「书籍作品 / 互动影游」。
+- **全站视觉与排印比例升级**：精修浅/深色令牌（经对比度复核全文本 ≥ 5.39:1）、顶栏提升至 `52px`、主标题升级至 `24px`、`max-w-[1260px]` 居中留白与细腻卡片阴影层次。
+
+---
 ## 砚舟小说工作台 v1.6.0（2027-01-02）
 
 > 本版本是继 `v1.5.0-rc.2` 之后的体验整合正式版：彻底打通**对话页模型选择与思考强度调节**，重塑**「我的作品」与「创作现场」清晰树形父子层级**，并保留全部模型配置减负、对话主战场扩容与官方只读 CLI 额度能力。

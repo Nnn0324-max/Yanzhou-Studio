@@ -519,7 +519,7 @@ export function App() {
   const renderPage = (resident: ResidentPage, isActive: boolean) => {
     const pageRoute = resident.route;
     const fill = "flex h-full min-h-0 w-full min-w-0 overflow-hidden";
-    const flowPad = "mx-auto w-full max-w-[1360px] px-4 py-4 sm:px-6 sm:py-5";
+    const flowPad = "mx-auto w-full max-w-[1260px] px-5 py-5 md:px-8 md:py-7 lg:px-10";
 
     switch (pageRoute.page) {
       case "dashboard":
@@ -549,15 +549,15 @@ export function App() {
       case "book-settings":
         return <div className={flowPad}><BookDetail bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
       case "chapter":
-        return <div className="mx-auto w-full max-w-[1200px] px-4 py-4 sm:px-6 sm:py-5"><ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} active={isActive} /></div>;
+        return <div className="mx-auto w-full max-w-[1200px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} active={isActive} /></div>;
       case "analytics":
         return <div className={flowPad}><Analytics bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} /></div>;
       case "services":
-        return <div className="mx-auto w-full max-w-[1320px] px-4 py-4 sm:px-6 sm:py-5"><ServiceListPage nav={nav} /></div>;
+        return <div className="mx-auto w-full max-w-[1260px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><ServiceListPage nav={nav} /></div>;
       case "project-settings":
         return <div className={flowPad}><ProjectSettings nav={nav} theme={theme} t={t} /></div>;
       case "service-detail":
-        return <div className="mx-auto w-full max-w-[1240px] px-4 py-4 sm:px-6 sm:py-5"><ServiceDetailPage serviceId={pageRoute.serviceId} nav={nav} /></div>;
+        return <div className="mx-auto w-full max-w-[1200px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><ServiceDetailPage serviceId={pageRoute.serviceId} nav={nav} /></div>;
       case "truth":
         return <div className={flowPad}><TruthFiles bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} /></div>;
       case "daemon":
@@ -569,7 +569,7 @@ export function App() {
           </div>
         );
       case "logs":
-        return <div className="mx-auto w-full max-w-[1520px] px-4 py-4 sm:px-6 sm:py-5"><LogViewer nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} {...(pageRoute.taskId ? { taskId: pageRoute.taskId } : {})} /></div>;
+        return <div className="mx-auto w-full max-w-[1480px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><LogViewer nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} {...(pageRoute.taskId ? { taskId: pageRoute.taskId } : {})} /></div>;
       case "diagnostics":
         return <div className={flowPad}><DiagnosticsPage nav={nav} active={isActive} /></div>;
       case "genres":
@@ -577,17 +577,17 @@ export function App() {
       case "style":
         return <div className={flowPad}><StyleManager nav={nav} theme={theme} t={t} /></div>;
       case "translation":
-        return <div className="mx-auto w-full max-w-[1440px] px-4 py-4 sm:px-6 sm:py-5"><TranslationManager nav={nav} theme={theme} t={t} /></div>;
+        return <div className="mx-auto w-full max-w-[1400px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><TranslationManager nav={nav} theme={theme} t={t} /></div>;
       case "import":
         return <div className={flowPad}><ImportManager nav={nav} theme={theme} t={t} initialTab={pageRoute.tab} /></div>;
       case "radar":
         return <div className={flowPad}><RadarView nav={nav} theme={theme} t={t} /></div>;
       case "doctor":
-        return <div className="mx-auto w-full max-w-[1100px] px-4 py-4 sm:px-6 sm:py-5"><DoctorView nav={nav} theme={theme} t={t} /></div>;
+        return <div className="mx-auto w-full max-w-[1100px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><DoctorView nav={nav} theme={theme} t={t} /></div>;
       case "play":
-        return <div className="mx-auto w-full max-w-[980px] px-4 py-4 sm:px-6 sm:py-5"><StoryPlayer projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
+        return <div className="mx-auto w-full max-w-[980px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><StoryPlayer projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
       case "film":
-        return <div className="mx-auto w-full max-w-[1240px] px-4 py-4 sm:px-6 sm:py-5"><StoryGraphTree projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
+        return <div className="mx-auto w-full max-w-[1240px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><StoryGraphTree projectId={pageRoute.projectId} nav={nav} theme={theme} t={t} /></div>;
       case "film-author":
         return <div className={fill}><ChatPage activeBookId={pageRoute.projectId} mode="interactive-film-authoring" nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
       case "film-studio":
@@ -686,9 +686,9 @@ export function App() {
   return (
     <ErrorBoundary scope="app">
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground font-sans">
-        {/* Top Bar (48px) */}
-        <header className="flex h-12 shrink-0 min-w-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-2.5 sm:px-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+        {/* Top Bar (52px) */}
+        <header className="flex h-[52px] shrink-0 min-w-0 items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 lg:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             <button
               type="button"
               onClick={toggleSidebar}
@@ -708,7 +708,7 @@ export function App() {
               className="flex h-8 shrink-0 items-center gap-2 rounded-md px-1.5 text-left transition-colors hover:bg-secondary/70"
             >
               <InkosLogo className="h-5 w-5 shrink-0 text-ink-accent" />
-              <span className="whitespace-nowrap text-[14px] font-semibold text-foreground">砚舟小说工作台</span>
+              <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.01em] text-foreground">砚舟小说工作台</span>
             </button>
 
             <span aria-hidden="true" className="mx-1 hidden h-4 w-px shrink-0 bg-[var(--color-border-default)] sm:block" />

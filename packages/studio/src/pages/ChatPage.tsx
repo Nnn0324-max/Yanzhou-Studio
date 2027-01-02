@@ -2,7 +2,7 @@ import { useCallback, useRef, useEffect, useMemo, useState } from "react";
 import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import type { SSEMessage } from "../hooks/use-sse";
-import { fetchJson, postApi, useApi } from "../hooks/use-api";
+import { fetchJson, invalidateApiPaths, postApi, useApi } from "../hooks/use-api";
 import type { ChatAttachmentPayload } from "../store/chat/types";
 import { chatSelectors, useChatStore } from "../store/chat";
 import type { ChatSessionKind } from "../store/chat";
@@ -82,6 +82,42 @@ interface Nav {
   toFilmStudio: (projectId: string) => void;
   toBookCreateForm?: () => void;
   toCreation?: () => void;
+}
+
+const CHAT_MODEL_STORAGE_KEY = "yanzhou:ui:chat-model-selection.v1";
+
+function readStoredChatModelSelection(): ChatPageModelPreference | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(CHAT_MODEL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { model?: unknown; service?: unknown };
+    if (typeof parsed.service === "string" && parsed.service.trim() && typeof parsed.model === "string" && parsed.model.trim()) {
+      return { service: parsed.service.trim(), model: parsed.model.trim() };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeStoredChatModelSelection(model: string, service: string): void {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(CHAT_MODEL_STORAGE_KEY, JSON.stringify({ model, service }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface LocalAgentQuickInfo {
+  readonly status?: { readonly preset?: string; readonly label?: string; readonly mode?: string };
+  readonly kernels?: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly available: boolean;
+    readonly recommendedMode?: string;
+  }>;
 }
 
 const BOOK_CREATE_STARTERS = [
@@ -483,7 +519,56 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
   }, [selectedService, selectedModel]);
 
   const { data: activeModelStatus, refetch: refetchModelStatus } = useApi<ModelStatusPayload>(modelStatusUrl);
+  const { data: localAgentQuickInfo, refetch: refetchLocalAgentInfo } = useApi<LocalAgentQuickInfo>(
+    services.some((s) => s.service === "local-agent") ? "/local-agent" : "",
+  );
+  const [switchingKernelId, setSwitchingKernelId] = useState<string | null>(null);
   const localAgentModelStatus = selectedService === "local-agent" ? activeModelStatus : null;
+  const availableSwitchableKernels = useMemo(() => {
+    const activePreset = localAgentQuickInfo?.status?.preset ?? localAgentModelStatus?.kernel?.id;
+    return (localAgentQuickInfo?.kernels ?? []).filter((k) => k.available && k.id !== "custom" && k.id !== activePreset);
+  }, [localAgentQuickInfo, localAgentModelStatus?.kernel?.id]);
+
+  const handleSelectModel = useCallback((model: string, service: string) => {
+    setSelectedModel(model, service);
+    writeStoredChatModelSelection(model, service);
+  }, [setSelectedModel]);
+
+  const handleSwitchLocalKernel = useCallback(async (kernelId: string, mode?: string) => {
+    if (switchingKernelId) return;
+    setSwitchingKernelId(kernelId);
+    try {
+      await fetchJson("/local-agent", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preset: kernelId, ...(mode ? { mode } : {}), activate: true }),
+      });
+      invalidateApiPaths([
+        "/api/v1/services",
+        "/api/v1/services/config",
+        "/api/v1/services/models",
+        "/api/v1/local-agent",
+        "/api/v1/model-status",
+      ]);
+      const svc = useServiceStore.getState();
+      await Promise.all([
+        svc.refreshServices(),
+        svc.fetchBankModels(),
+        refetchLocalAgentInfo({ force: true }),
+      ]);
+      handleSelectModel("auto", "local-agent");
+      void refetchModelStatus({ force: true });
+      notify({ kind: "success", title: isZh ? `已切换本机内核至 ${kernelId}` : `Switched local kernel to ${kernelId}` });
+    } catch (error) {
+      notify({
+        kind: "error",
+        title: isZh ? "切换本机内核失败" : "Failed to switch local kernel",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setSwitchingKernelId(null);
+    }
+  }, [handleSelectModel, isZh, refetchLocalAgentInfo, refetchModelStatus, switchingKernelId]);
 
   const groupedModels = useMemo(() => {
     const base = services
@@ -561,14 +646,15 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
     return group ? `${group.label} · ${modelLabel}` : modelLabel;
   }, [groupedModels, selectedModel, selectedService, localAgentModelStatus, isZh]);
 
-  // Auto-select from saved service config first, then fall back to the first available model.
+  // Auto-select from locally remembered choice first, then saved service config, then first available model.
   useEffect(() => {
     if (!serviceConfigLoaded) return;
+    const storedPref = readStoredChatModelSelection();
     const nextSelection = pickModelSelection(
       groupedModels,
       selectedModel,
       selectedService,
-      configuredModelSelection,
+      storedPref ?? configuredModelSelection,
     );
     if (nextSelection) {
       setSelectedModel(nextSelection.model, nextSelection.service);
@@ -1043,35 +1129,35 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
           </div>
         ) : messages.length === 0 && !loading ? (
           mode === "book-create" ? (
-            <div className="flex h-full items-center justify-center px-4 py-4">
-              <div className="w-full max-w-2xl text-center">
-                <h2 className="text-[20px] font-semibold leading-[1.3] text-foreground">{isZh ? "从一个想法开始" : "Start with an idea"}</h2>
-                <p className="mx-auto mt-2 max-w-lg text-[13px] leading-6 text-muted-foreground">
+            <div className="flex h-full items-center justify-center px-6 py-8">
+              <div className="w-full max-w-[760px] text-center">
+                <h2 className="text-[26px] font-semibold tracking-[-0.02em] leading-[1.25] text-foreground">{isZh ? "从一个想法开始" : "Start with an idea"}</h2>
+                <p className="mx-auto mt-3 max-w-xl text-[14px] leading-6 text-muted-foreground">
                   {isZh
                     ? "告诉我题材、主角和核心冲突。我会先整理成一张确认卡，由你确认后再开始创作。"
                     : "Tell me the genre, protagonist and core conflict. I will prepare a confirmation card before any writing starts."}
                 </p>
-                <div data-testid="book-create-starters" className="mt-5 grid w-full gap-2.5 text-left sm:grid-cols-3">
+                <div data-testid="book-create-starters" className="mt-7 grid w-full gap-3.5 text-left sm:grid-cols-3">
                   {BOOK_CREATE_STARTERS.map((starter) => (
                     <button
                       key={starter.key}
                       type="button"
                       onClick={() => setInput(isZh ? starter.promptZh : starter.promptEn)}
-                      className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-3 text-left transition-colors hover:bg-secondary"
+                      className="rounded-xl border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] p-4 text-left shadow-[var(--shadow-sm)] transition-all hover:border-[var(--color-border-strong)] hover:bg-secondary/50"
                     >
-                      <div className="text-[13px] font-medium text-foreground">{isZh ? starter.titleZh : starter.titleEn}</div>
-                      <div className="mt-1 text-xs leading-5 text-muted-foreground">{isZh ? starter.descZh : starter.descEn}</div>
+                      <div className="text-[14px] font-semibold text-foreground">{isZh ? starter.titleZh : starter.titleEn}</div>
+                      <div className="mt-1.5 text-xs leading-5 text-muted-foreground">{isZh ? starter.descZh : starter.descEn}</div>
                     </button>
                   ))}
                 </div>
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
                   <span>{isZh ? "点击灵感仅填入输入框，修改后再发送" : "Cards only fill the input; edit before sending"}</span>
                   {nav.toBookCreateForm && (
                     <button
                       type="button"
                       data-testid="book-create-form-link-empty"
                       onClick={nav.toBookCreateForm}
-                      className="text-ink-accent hover:underline underline-offset-4"
+                      className="font-medium text-ink-accent hover:underline underline-offset-4"
                     >
                       {isZh ? "改用表单精确创建" : "Use structured form"}
                     </button>
@@ -1080,12 +1166,12 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col items-center justify-center px-4 text-center select-none">
-              <p className="max-w-md text-[13px] leading-6 text-muted-foreground">{emptyGuidance}</p>
+            <div className="flex h-full flex-col items-center justify-center px-6 text-center select-none">
+              <p className="max-w-lg text-[14px] leading-7 text-muted-foreground">{emptyGuidance}</p>
             </div>
           )
         ) : (
-          <div className="mx-auto w-full max-w-[960px] space-y-4">
+          <div className="mx-auto w-full max-w-[980px] space-y-5">
             {messages.map((msg, i) => (
               <div key={`${msg.timestamp}-${i}`}>
                 {msg.role === "user" ? (
@@ -1223,9 +1309,9 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
       ) : null}
 
       {needsPlayModeChoice ? null : (
-        <div className={`shrink-0 border-t border-[var(--color-border-subtle)] bg-background px-4 pb-3 pt-2 ${worldPanelInsetClass}`}>
-          <div className="mx-auto w-full max-w-[960px] space-y-1.5">
-            <div className="relative rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface-raised)] transition-colors focus-within:border-[var(--color-border-focus)] focus-within:ring-1 focus-within:ring-[var(--color-border-focus)]">
+        <div className={`shrink-0 border-t border-[var(--color-border-subtle)] bg-background px-5 pb-4 pt-3 ${worldPanelInsetClass}`}>
+          <div className="mx-auto w-full max-w-[980px] space-y-2">
+            <div className="relative rounded-2xl border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] shadow-[0_4px_20px_-6px_rgb(10_24_36/0.08)] transition-all focus-within:border-[var(--color-border-focus)] focus-within:ring-1 focus-within:ring-[var(--color-border-focus)]">
               {skillPanelOpen ? (
                 <SkillPickerPanel
                   isZh={isZh}
@@ -1367,7 +1453,10 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                       selectedModel={selectedModel}
                       selectedService={selectedService}
                       allowCustomLocalModel={groupedModels.some((g) => g.service === "local-agent")}
-                      onSelect={setSelectedModel}
+                      switchableKernels={availableSwitchableKernels}
+                      switchingKernelId={switchingKernelId}
+                      onSwitchKernel={(id, mode) => void handleSwitchLocalKernel(id, mode)}
+                      onSelect={handleSelectModel}
                       onManage={() => nav.toServices()}
                     />
                   </DropdownMenu>
@@ -1544,6 +1633,9 @@ function ModelPickerContent({
   selectedModel,
   selectedService,
   allowCustomLocalModel = false,
+  switchableKernels = [],
+  switchingKernelId = null,
+  onSwitchKernel,
   onSelect,
   onManage,
 }: {
@@ -1551,6 +1643,9 @@ function ModelPickerContent({
   selectedModel: string | null;
   selectedService: string | null;
   allowCustomLocalModel?: boolean;
+  switchableKernels?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly recommendedMode?: string }>;
+  switchingKernelId?: string | null;
+  onSwitchKernel?: (kernelId: string, mode?: string) => void;
   onSelect: (model: string, service: string) => void;
   onManage: () => void;
 }) {
@@ -1562,7 +1657,7 @@ function ModelPickerContent({
     : true;
 
   return (
-    <DropdownMenuContent side="top" align="start" className="flex max-h-80 w-72 flex-col p-1">
+    <DropdownMenuContent side="top" align="start" className="flex max-h-96 w-80 flex-col p-1.5">
       <div className="border-b border-[var(--color-border-subtle)] px-2 py-1.5">
         <input
           type="text"
@@ -1605,6 +1700,27 @@ function ModelPickerContent({
             })}
           </div>
         ))}
+        {!trimmedSearch && switchableKernels.length > 0 && onSwitchKernel && (
+          <div className="mt-1 border-t border-[var(--color-border-subtle)] pt-1">
+            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+              快速切换其他本机内核
+            </div>
+            {switchableKernels.map((kernel) => (
+              <DropdownMenuItem
+                key={`switch-kernel:${kernel.id}`}
+                disabled={switchingKernelId !== null}
+                onClick={() => onSwitchKernel(kernel.id, kernel.recommendedMode)}
+              >
+                <span className="flex flex-1 items-center justify-between gap-2 text-xs">
+                  <span className="truncate">{kernel.label}</span>
+                  <span className="shrink-0 text-[11px] text-ink-accent">
+                    {switchingKernelId === kernel.id ? "切换中…" : "切换"}
+                  </span>
+                </span>
+              </DropdownMenuItem>
+            ))}
+          </div>
+        )}
         {allowCustomLocalModel && trimmedSearch && !hasExactMatch && (
           <div className="border-t border-[var(--color-border-subtle)] pt-1">
             <DropdownMenuItem

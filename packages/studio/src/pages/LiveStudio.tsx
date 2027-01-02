@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import { Streamdown } from "streamdown";
@@ -268,6 +269,32 @@ function ArtifactDiffView({
     }
   };
 
+  const applyAllHunks = async () => {
+    if (!canApply || !bookId || !artifact.chapterNumber || applyingId) return;
+    setApplyingId("__all__");
+    try {
+      const current = await fetchJson<{ content: string; sha256?: string }>(
+        `/books/${encodeURIComponent(bookId)}/chapters/${artifact.chapterNumber}`,
+      );
+      const nextContent = artifact.afterContent ?? artifact.content ?? "";
+      await putApi(`/books/${encodeURIComponent(bookId)}/chapters/${artifact.chapterNumber}`, {
+        content: nextContent,
+        ...(current.sha256 ? { expectedHash: current.sha256 } : {}),
+      });
+      const nextApplied: Record<string, boolean> = {};
+      for (const hunk of hunks) nextApplied[hunk.id] = true;
+      setAppliedHunks(nextApplied);
+      notify({ kind: "success", title: "已采纳全部修改", detail: `已写入第 ${artifact.chapterNumber} 章。` });
+      onApplied();
+    } catch (error) {
+      notify({ kind: "error", title: "采纳全部修改失败", detail: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setApplyingId(null);
+    }
+  };
+
+  const allApplied = hunks.length > 0 && hunks.every((hunk) => appliedHunks[hunk.id] === true);
+
   if (unchanged) {
     return (
       <div className="rounded-md border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-6 text-xs text-muted-foreground">
@@ -278,6 +305,25 @@ function ArtifactDiffView({
 
   return (
     <div className="space-y-3">
+      {canApply && hunks.length > 1 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] px-3 py-2 text-xs">
+          <span className="tabular-nums text-muted-foreground">共 {hunks.length} 处差异</span>
+          <button
+            type="button"
+            disabled={allApplied || applyingId !== null}
+            onClick={() => void applyAllHunks()}
+            data-action="diff-apply-all"
+            className={allApplied
+              ? "yz-btn h-6 rounded px-2.5 text-xs bg-[var(--color-status-success-surface)] text-[var(--color-status-success-text)] cursor-default"
+              : "yz-btn yz-btn-primary h-6 rounded px-2.5 text-xs"}
+          >
+            {applyingId === "__all__"
+              ? <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+              : allApplied ? <Check size={12} aria-hidden="true" /> : null}
+            {allApplied ? "已全部采纳" : "全部采纳"}
+          </button>
+        </div>
+      )}
       {hunks.map((hunk, idx) => {
         const isApplied = appliedHunks[hunk.id] === true;
         return (
@@ -359,6 +405,8 @@ export function LiveStudio({
   const [categoryFilter, setCategoryFilter] = useState<ArtifactCategory>("all");
   const [followLatest, setFollowLatest] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [showRawArtifact, setShowRawArtifact] = useState(false);
   const [taskFilter, setTaskFilter] = useState<"all" | "running" | "done" | "failed">("all");
@@ -648,6 +696,38 @@ export function LiveStudio({
     });
   }, [filteredTasks]);
 
+  const handleClearFinished = async () => {
+    if (clearingHistory) return;
+    setClearingHistory(true);
+    try {
+      const result = await fetchJson<{ cleared: number }>("/tasks/clear-finished", { method: "POST" });
+      await refreshTasks();
+      notify({
+        kind: "success",
+        title: "已清理历史任务",
+        detail: result?.cleared !== undefined ? `共清理 ${result.cleared} 条已结束任务记录。` : "已结束的任务记录已清理。",
+      });
+    } catch (error) {
+      notify({ kind: "error", title: "清理历史失败", detail: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setClearingHistory(false);
+    }
+  };
+
+  const handleDeleteTask = async (taskId: string, label: string) => {
+    if (deletingTaskId) return;
+    setDeletingTaskId(taskId);
+    try {
+      await fetchJson(`/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+      await refreshTasks();
+      notify({ kind: "success", title: "已删除任务记录", detail: label });
+    } catch (error) {
+      notify({ kind: "error", title: "删除任务失败", detail: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setDeletingTaskId(null);
+    }
+  };
+
   const toggleWorkGroup = (key: string) => {
     setCollapsedWorks((prev) => {
       const next = new Set(prev);
@@ -751,7 +831,7 @@ export function LiveStudio({
     return (
       <div
         key={task.execution.id}
-        className="relative min-w-0 before:pointer-events-none before:absolute before:-left-2.5 before:top-3.5 before:h-px before:w-2 before:bg-[var(--color-border-default)]"
+        className="group/task relative min-w-0 before:pointer-events-none before:absolute before:-left-2.5 before:top-3.5 before:h-px before:w-2 before:bg-[var(--color-border-default)]"
       >
         <button
           type="button"
@@ -772,13 +852,33 @@ export function LiveStudio({
               {isRunningTask && <Loader2 size={11} className="shrink-0 animate-spin text-ink-accent" aria-hidden="true" />}
               <span className="truncate">{task.execution.label}</span>
             </span>
-            <StatusBadge tone={taskStatusTone(task.execution.status)} className="shrink-0 text-[10px]">{meta.label}</StatusBadge>
+            <span className="flex shrink-0 items-center gap-1">
+              <StatusBadge tone={taskStatusTone(task.execution.status)} className="shrink-0 text-[10px]">{meta.label}</StatusBadge>
+              {!isRunningTask && <span className="hidden w-5 group-hover/task:inline-block group-focus-within/task:inline-block" aria-hidden="true" />}
+            </span>
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
             <span className="truncate">{task.phase ?? task.execution.phase ?? meta.label}</span>
             <span className="shrink-0 tabular-nums">{relativeTime(task.execution.lastActivityAt ?? task.updatedAt)}</span>
           </div>
         </button>
+        {!isRunningTask && (
+          <button
+            type="button"
+            disabled={deletingTaskId === task.execution.id}
+            aria-label={`删除任务记录：${task.execution.label}`}
+            title="删除任务记录"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleDeleteTask(task.execution.id, task.execution.label);
+            }}
+            className="absolute right-1.5 top-1.5 flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/10 hover:text-danger-text focus-visible:opacity-100 group-hover/task:opacity-100 group-focus-within/task:opacity-100 disabled:opacity-50"
+          >
+            {deletingTaskId === task.execution.id
+              ? <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+              : <Trash2 size={11} aria-hidden="true" />}
+          </button>
+        )}
 
         {/* Grandchild hierarchy: stages & artifacts directly attached under the active task */}
         {isSelected && (stageList.length > 0 || allArtifacts.length > 0) && (
@@ -955,31 +1055,45 @@ export function LiveStudio({
             narrowTab === "tasks" ? "block" : "hidden lg:block"
           }`}
         >
-          {/* Status filter pills */}
-          <div className="mb-2.5 flex items-center gap-1 text-[11px]">
-            {(
-              [
-                { id: "all", label: "全部", count: tasks.length },
-                { id: "running", label: "进行中", count: groups.running.length },
-                { id: "done", label: "完成", count: groups.done.length },
-                { id: "failed", label: "异常", count: groups.failed.length },
-              ] as const
-            ).map((item) => (
+          {/* Status filter pills + history cleanup */}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  { id: "all", label: "全部", count: tasks.length },
+                  { id: "running", label: "进行中", count: groups.running.length },
+                  { id: "done", label: "完成", count: groups.done.length },
+                  { id: "failed", label: "异常", count: groups.failed.length },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={taskFilter === item.id}
+                  onClick={() => setTaskFilter(item.id)}
+                  className={`rounded px-1.5 py-0.5 transition-colors ${
+                    taskFilter === item.id
+                      ? "bg-selected font-medium text-accent-foreground"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  }`}
+                >
+                  {item.label}
+                  {item.count > 0 && <span className="ml-0.5 tabular-nums opacity-75">{item.count}</span>}
+                </button>
+              ))}
+            </div>
+            {groups.done.length + groups.failed.length > 0 && (
               <button
-                key={item.id}
                 type="button"
-                aria-pressed={taskFilter === item.id}
-                onClick={() => setTaskFilter(item.id)}
-                className={`rounded px-1.5 py-0.5 transition-colors ${
-                  taskFilter === item.id
-                    ? "bg-selected font-medium text-accent-foreground"
-                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
-                }`}
+                disabled={clearingHistory}
+                onClick={() => void handleClearFinished()}
+                data-action="tasks-clear-finished"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
               >
-                {item.label}
-                {item.count > 0 && <span className="ml-0.5 tabular-nums opacity-75">{item.count}</span>}
+                {clearingHistory && <Loader2 size={10} className="animate-spin" aria-hidden="true" />}
+                清理历史
               </button>
-            ))}
+            )}
           </div>
 
           {loading && tasks.length === 0 && (

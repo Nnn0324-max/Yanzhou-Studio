@@ -128,6 +128,17 @@ function formatQuotaSummary(quota?: RunQuotaSnapshot | null): { text: string; to
       p?.resetTip ? `${formatWindowLabel(quota.primary?.windowMinutes) || "主窗口"} 重置：${p.resetTip}` : "",
       s?.resetTip ? `${formatWindowLabel(quota.secondary?.windowMinutes) || "次窗口"} 重置：${s.resetTip}` : "",
     ].filter(Boolean);
+    if (Array.isArray(quota.pools) && quota.pools.length > 1) {
+      const poolLines = quota.pools.map((pool) => {
+        const pp = formatQuotaWindow(pool.primary ?? undefined, "5h");
+        const ps = formatQuotaWindow(pool.secondary ?? undefined, "7d");
+        const segs = [pp?.text, ps?.text].filter(Boolean).join(" / ");
+        return segs ? `${pool.name}：${segs}` : "";
+      }).filter(Boolean);
+      if (poolLines.length > 0) {
+        tips.push(...poolLines);
+      }
+    }
     if (parts.length > 0) {
       return {
         text: parts.join(" · "),

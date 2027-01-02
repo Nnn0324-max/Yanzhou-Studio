@@ -14,7 +14,7 @@ import {
   type ReactFlowProps,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useApi, fetchJson } from "../hooks/use-api";
+import { useApi, fetchJson, invalidateApiPaths, flushPendingInvalidations } from "../hooks/use-api";
 import { useColors } from "../hooks/use-colors";
 import { tr } from "../lib/app-language";
 import type { Theme } from "../hooks/use-theme";
@@ -197,7 +197,13 @@ export default function FlowView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      await refetch();
+      invalidateApiPaths([
+        `/api/v1/projects/${encodeURIComponent(projectId)}/story-graph`,
+        `/api/v1/projects/${projectId}/story-graph`,
+        `/projects/${projectId}/story-graph`,
+      ]);
+      flushPendingInvalidations();
+      await refetch({ force: true });
     } catch (e) {
       setEditError(e instanceof Error ? e.message : String(e));
     }

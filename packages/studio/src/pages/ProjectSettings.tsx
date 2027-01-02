@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, Bot, FileText, FolderUp, MessageSquare, Radar, RotateCcw, Search, Settings2, Plus, Trash2 } from "lucide-react";
+import { Bell, Bot, FileText, FolderUp, MessageSquare, Radar, RotateCcw, Search, Settings2, Plus, Trash2, Terminal } from "lucide-react";
+import { McpServerCard } from "../components/McpServerCard";
 import { fetchJson, postApi, putApi, useApi } from "../hooks/use-api";
 import { usePreferencesStore } from "../store/preferences";
 import type { Theme } from "../hooks/use-theme";
@@ -198,6 +199,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
   };
 
   const tocItems: ReadonlyArray<{ id: string; label: string }> = [
+    { id: "settings-sec-mcp", label: isZh ? "MCP 服务" : "MCP Server" },
     { id: "settings-sec-chat", label: t("settings.chatUi") },
     { id: "settings-sec-skills", label: "Agent Skills" },
     { id: "settings-sec-prompts", label: isZh ? "提示词" : "Prompt packs" },
@@ -705,6 +707,18 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
             {saving === "notify" ? t("config.saving") : t("config.save")}
           </button>
         </div>
+      </SettingsCard>
+
+      {/* MCP Server */}
+      <SettingsCard
+        id="settings-sec-mcp"
+        title={isZh ? "本地 Agent MCP 服务" : "Local Agent MCP Server"}
+        description={isZh
+          ? "以标准 Model Context Protocol（Streamable HTTP + 独立 Stdio）对外暴露作品库、章节读写、真相设定、创作现场与本机 Agent 内核调用能力。"
+          : "Expose books, chapters, truth files, tasks, and local agent kernels over standard MCP (Streamable HTTP + standalone Stdio)."}
+        icon={<Terminal size={18} />}
+      >
+        <McpServerCard />
       </SettingsCard>
 
       {/* AIGC detection */}

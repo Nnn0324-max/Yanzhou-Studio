@@ -169,6 +169,7 @@ import {
   type LocalAgentModelInfo,
   type LocalAgentStatus,
 } from "./local-agent.js";
+import { registerMcpRoutes } from "./mcp-server.js";
 import {
   deleteStudioTaskSnapshot,
   findStudioTaskSnapshot,
@@ -3537,6 +3538,25 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     localAgentProbeCache.clear();
     localAgentProbeInFlight.clear();
   });
+  registerMcpRoutes(app, {
+    root,
+    localAgent: overrides.localAgent,
+    onLocalAgentConfigured: () => {
+      localAgentProbeCache.clear();
+      localAgentProbeInFlight.clear();
+    },
+    onBookMutated: (bookId) => {
+      bookSummaryCache.invalidate(bookId);
+    },
+    logger: (entry) => {
+      recordLog({
+        level: entry.level,
+        module: "mcp",
+        source: "agent",
+        message: entry.message,
+      });
+    },
+  });
 
   const sanitizeQuota = (raw: unknown): Record<string, unknown> => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -4115,6 +4135,44 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: { code: "TASK_LIST_FAILED", message: `读取任务列表失败：${message}` } }, 500);
+    }
+  });
+
+  app.post("/api/v1/tasks/clear-finished", async (c) => {
+    try {
+      const { snapshots } = await listStudioTaskSnapshots(root);
+      let cleared = 0;
+      for (const snapshot of snapshots) {
+        const task = await reconcileTaskSnapshot(snapshot);
+        if (isActiveStudioTaskStatus(task.execution.status) && isTaskLive(task.execution.id)) {
+          continue;
+        }
+        await deleteStudioTaskSnapshot(root, task.execution.id);
+        cleared += 1;
+      }
+      broadcast("task:update", { cleared, at: Date.now() });
+      return c.json({ ok: true, cleared });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_CLEAR_FAILED", message: `清理历史任务失败：${message}` } }, 500);
+    }
+  });
+
+  app.delete("/api/v1/tasks/:id", async (c) => {
+    const id = c.req.param("id");
+    try {
+      const found = await findStudioTaskSnapshot(root, id);
+      if (!found) return c.json({ error: { code: "TASK_NOT_FOUND", message: "任务不存在或已删除。" } }, 404);
+      const task = await reconcileTaskSnapshot(found);
+      if (isActiveStudioTaskStatus(task.execution.status) && isTaskLive(task.execution.id)) {
+        return c.json({ error: { code: "TASK_RUNNING", message: "任务仍在运行中，请先停止后再删除。" } }, 409);
+      }
+      await deleteStudioTaskSnapshot(root, task.execution.id);
+      broadcast("task:update", { taskId: task.execution.id, deleted: true, at: Date.now() });
+      return c.json({ ok: true, deleted: true, taskId: task.execution.id });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: { code: "TASK_DELETE_FAILED", message: `删除任务失败：${message}` } }, 500);
     }
   });
 
@@ -5086,6 +5144,66 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: String(e) }, 500);
     } finally {
       await releaseLock();
+    }
+  });
+
+  app.post("/api/v1/books/:id/chapters/:num/ai-rewrite", async (c) => {
+    const id = c.req.param("id");
+    const num = parseInt(c.req.param("num"), 10);
+    if (!isSafeBookId(id) || !Number.isInteger(num) || num <= 0) {
+      return c.json({ error: "无效的作品或章节编号。" }, 400);
+    }
+    const body = await c.req.json<{
+      selectedText?: unknown;
+      mode?: unknown;
+      instruction?: unknown;
+      contextBefore?: unknown;
+      contextAfter?: unknown;
+    }>().catch(() => ({} as Record<string, unknown>));
+    const selectedText = typeof body.selectedText === "string" ? body.selectedText.trim() : "";
+    if (!selectedText) {
+      return c.json({ error: "请先选中需要改写的段落文本。" }, 400);
+    }
+    const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "polish";
+    const customInstruction = typeof body.instruction === "string" ? body.instruction.trim() : "";
+    const contextBefore = typeof body.contextBefore === "string" ? body.contextBefore.slice(-600) : "";
+    const contextAfter = typeof body.contextAfter === "string" ? body.contextAfter.slice(0, 600) : "";
+
+    const modeDirectives: Record<string, string> = {
+      polish: "润色文笔：保留原意与剧情信息，增强节奏感、画面感与中文小说文学质感，消除生硬与重复表达。",
+      expand: "细腻扩写：保持人物性格与前后衔接，补充动作细节、感官描写或心理张力，使场景更丰满自然。",
+      tighten: "精简节奏：删除冗词与拖沓叙述，保持关键信息与情绪张力，让句式更利落紧凑。",
+      conflict: "强化冲突：拉高人物对抗、悬念或情绪张力，突出潜台词与戏剧转折，不偏离原有设定。",
+    };
+    const directive = customInstruction || modeDirectives[mode] || modeDirectives.polish!;
+
+    try {
+      const currentConfig = await loadProjectConfig(root, { consumer: "studio", requireApiKey: false });
+      const client = createLLMClient(currentConfig.llm);
+      const model = currentConfig.llm.model || currentConfig.llm.defaultModel || "auto";
+      const systemPrompt = [
+        "你是一位经验丰富的中文小说资深编辑。用户会提供章节中的一段选中文本及少量前后文。",
+        "请严格按照修改要求直接改写【选中文本】本身。",
+        "输出要求：只输出改写后的正文段落，不要包含解释、前缀、引号包裹或 Markdown 围栏。",
+      ].join("\n");
+      const userPrompt = [
+        `修改要求：${directive}`,
+        contextBefore ? `\n【上文衔接（仅供参考，勿重复输出）】\n${contextBefore}` : "",
+        `\n【待改写文本】\n${selectedText}`,
+        contextAfter ? `\n【下文衔接（仅供参考，勿重复输出）】\n${contextAfter}` : "",
+      ].filter(Boolean).join("\n");
+
+      const result = await chatCompletion(client, model, [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ], { temperature: 0.7, maxTokens: 2048 });
+      const rewritten = result.content.trim();
+      if (!rewritten) {
+        return c.json({ error: "模型未返回有效的改写内容。" }, 502);
+      }
+      return c.json({ ok: true, rewritten, model });
+    } catch (error) {
+      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
     }
   });
 

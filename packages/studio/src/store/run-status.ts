@@ -35,16 +35,23 @@ export const RUN_PHASE_LABEL: Record<RunPhaseKey, { readonly zh: string; readonl
   error: { zh: "执行失败", en: "Failed" },
 };
 
+export interface RunQuotaPool {
+  readonly name: string;
+  readonly primary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number } | null;
+  readonly secondary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number } | null;
+}
+
 export interface RunQuotaSnapshot {
   readonly supported: boolean;
   readonly reason?: string;
   readonly plan?: string;
   readonly primary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
   readonly secondary?: { readonly usedPercent?: number; readonly remainingPercent?: number; readonly windowMinutes?: number; readonly resetsAt?: string | number };
-  readonly remaining?: number;
+  readonly pools?: ReadonlyArray<RunQuotaPool>;
+  readonly remaining?: number | string;
   readonly unit?: string;
   readonly resetsAt?: string;
-  readonly updatedAt?: string;
+  readonly updatedAt?: string | number;
 }
 
 export interface RunMeta {

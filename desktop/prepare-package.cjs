@@ -131,7 +131,7 @@ const editionMeta = {
   updateBaseUrl: channel === "auto" ? updateBaseUrl : "",
 };
 fs.writeFileSync(path.join(stage, "edition.json"), JSON.stringify(editionMeta, null, 2));
-for (const file of ["main.cjs", "local-agent.cjs", "local-agent-presets.cjs", "updater.cjs", "preload-updater.cjs", "updater-ui.html", "快速上手.txt", "icon.ico"]) {
+for (const file of ["main.cjs", "local-agent.cjs", "local-agent-presets.cjs", "mcp-server.cjs", "updater.cjs", "preload-updater.cjs", "updater-ui.html", "快速上手.txt", "icon.ico"]) {
   fs.copyFileSync(path.join(__dirname, file), path.join(stage, file));
 }
 fs.copyFileSync(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));

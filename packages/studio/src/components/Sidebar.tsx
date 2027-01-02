@@ -101,7 +101,9 @@ interface SidebarProps {
   readonly t: TFunction;
 }
 
-const ROW_BASE = "flex w-full min-w-0 h-8 items-center gap-2 rounded-md px-2 text-[13px] leading-5 text-left select-none transition-colors";
+const EXPANDED_BOOKS_STORAGE_KEY = "yanzhou:ui:expanded-books";
+
+const ROW_BASE = "flex w-full min-w-0 h-9 items-center gap-2 rounded-md px-2.5 text-[13.5px] leading-5 text-left select-none transition-colors";
 const ROW_IDLE = "text-[var(--color-text-secondary)] hover:bg-secondary hover:text-foreground";
 const ROW_ACTIVE = "bg-selected text-accent-foreground font-medium hover:bg-selected hover:text-accent-foreground";
 
@@ -129,13 +131,32 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
   const [renaming, setRenaming] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ sessionId: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(new Set());
+  const [expandedBooks, setExpandedBooks] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(EXPANDED_BOOKS_STORAGE_KEY);
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return new Set(parsed.filter((item): item is string => typeof item === "string"));
+      }
+      return new Set();
+    } catch {
+      return new Set();
+    }
+  });
   const [projectChatExpanded, setProjectChatExpanded] = useState(true);
   const [myBooksExpanded, setMyBooksExpanded] = useState(true);
   const [filmsExpanded, setFilmsExpanded] = useState(true);
 
   const expandedBooksRef = useRef(expandedBooks);
   expandedBooksRef.current = expandedBooks;
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(EXPANDED_BOOKS_STORAGE_KEY, JSON.stringify([...expandedBooks]));
+    } catch {
+      // Ignore storage failures.
+    }
+  }, [expandedBooks]);
   const projectChatExpandedRef = useRef(projectChatExpanded);
   projectChatExpandedRef.current = projectChatExpanded;
   const renamingRef = useRef(false);
@@ -544,7 +565,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
     return (
       <aside
         aria-label={tr("主导航", "Primary navigation")}
-        className="flex h-full w-[60px] shrink-0 flex-col items-center border-r border-[var(--color-border-subtle)] bg-rail py-2 select-none"
+        className="flex h-full w-[64px] shrink-0 flex-col items-center border-r border-[var(--color-border-subtle)] bg-rail py-2 select-none"
       >
         <nav aria-label={tr("主要功能", "Main functions")} className="flex flex-col items-center gap-1">
           <button type="button" onClick={nav.toDashboard} className={iconBtn(activePage === "dashboard")} aria-label={tr("作品库", "Library")} title={tr("作品库", "Library")} aria-current={activePage === "dashboard" ? "page" : undefined} data-action="nav-library">
@@ -594,7 +615,7 @@ function SidebarInner({ nav, activePage, collapsed = false, t }: SidebarProps) {
 
   return (
     <aside
-      className="flex h-full w-[232px] shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-rail overflow-hidden select-none"
+      className="flex h-full w-[248px] shrink-0 flex-col border-r border-[var(--color-border-subtle)] bg-rail overflow-hidden select-none"
     >
       {/* Primary task navigation (always visible above the fold) */}
       <nav aria-label={tr("主导航", "Primary navigation")} className="shrink-0 space-y-0.5 px-2 pt-2 pb-2 border-b border-[var(--color-border-subtle)]">

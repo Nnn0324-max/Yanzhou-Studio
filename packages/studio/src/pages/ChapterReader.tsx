@@ -15,13 +15,19 @@ import { SkeletonRows } from "../components/primitives";
 import { cn } from "../lib/utils";
 import {
   AlertTriangle,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
   Eye,
   List,
+  Loader2,
+  Maximize2,
+  Minimize2,
   Pencil,
   Save,
+  Sparkles,
+  X,
 } from "lucide-react";
 
 interface ChapterData {
@@ -45,6 +51,19 @@ interface Nav {
 
 const DRAFT_DEBOUNCE_MS = 600;
 const MAX_KEEPALIVE_BYTES = 60 * 1024;
+
+type RewriteMode = "polish" | "expand" | "tighten" | "conflict";
+
+const REWRITE_MODES: ReadonlyArray<{ readonly id: RewriteMode; readonly label: string; readonly labelEn: string }> = [
+  { id: "polish", label: "润色文笔", labelEn: "Polish" },
+  { id: "expand", label: "细腻扩写", labelEn: "Expand" },
+  { id: "tighten", label: "精简节奏", labelEn: "Tighten" },
+  { id: "conflict", label: "强化冲突", labelEn: "Conflict" },
+];
+
+function formatSavedTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
 
 async function computeSha256Hex(text: string): Promise<string | undefined> {
   try {
@@ -101,6 +120,20 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
   const desktop = typeof document !== "undefined" && document.documentElement.dataset.desktop === "true";
   const draftUrl = `/desktop/drafts/${encodedBookId}/${chapterNumber}`;
   const [draftStatus, setDraftStatus] = useState("");
+  const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [selection, setSelection] = useState<{ start: number; end: number; text: string } | null>(null);
+  const [rewriteInstruction, setRewriteInstruction] = useState("");
+  const [rewritingMode, setRewritingMode] = useState<RewriteMode | null>(null);
+  const [rewriteError, setRewriteError] = useState<string | null>(null);
+  const [rewriteResult, setRewriteResult] = useState<{
+    rewritten: string;
+    model?: string;
+    start: number;
+    end: number;
+    originalText: string;
+    mode: RewriteMode;
+  } | null>(null);
   const [readingFont, setReadingFont] = useState<"sans" | "serif">(() => {
     try {
       return window.localStorage.getItem("yanzhou:ui:reading-font") === "serif" ? "serif" : "sans";
@@ -133,6 +166,16 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
   const savingRef = useRef(false);
   const mountedRef = useRef(true);
   const editSessionRef = useRef(0);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setSelection(null);
+    setRewriteResult(null);
+    setRewriteError(null);
+    setRewriteInstruction("");
+    setRewritingMode(null);
+    setLastSavedAt(null);
+  }, [bookId, chapterNumber]);
 
   useEffect(() => {
     // 编辑中冻结基准原文与基准哈希，避免后台刷新破坏草稿对比和冲突检测。
@@ -167,16 +210,18 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
             setDraftStatusSafe(content === editContentRef.current ? "已恢复为原文，草稿已清除" : "草稿已自动保存");
           }
         } else {
+          const savedAt = Date.now();
           await fetchJson(draftUrl, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               content,
               ...(baseSha256 ? { baseSha256 } : {}),
-              savedAt: Date.now(),
+              savedAt,
             }),
           });
           if (mountedRef.current && editSessionRef.current === session && editingRef.current) {
+            setLastSavedAt(savedAt);
             setDraftStatusSafe("草稿已自动保存");
           }
         }
@@ -274,6 +319,15 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
     revisionRef.current = 0;
     editingRef.current = true;
     setEditContent(nextContent);
+    if (restored?.savedAt && Number.isFinite(restored.savedAt)) {
+      setLastSavedAt(restored.savedAt);
+    }
+    setSelection(null);
+    setRewriteResult(null);
+    setRewriteError(null);
+    setRewriteInstruction("");
+    setRewritingMode(null);
+
     if (hasConflict && restoredText !== null) {
       setDraftConflict({
         latestContent,
@@ -297,6 +351,11 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
     }
     setEditing(false);
     setEditContent("");
+    setSelection(null);
+    setRewriteResult(null);
+    setRewriteError(null);
+    setRewriteInstruction("");
+    setRewritingMode(null);
     setDraftConflict(null);
     setShowConflictDiff(false);
     setSaveConflict(null);
@@ -367,6 +426,7 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
       if (session !== editSessionRef.current) return;
       originalContentRef.current = contentToSave;
       baseHashRef.current = savedPayload.sha256 ?? (await computeSha256Hex(contentToSave));
+      setLastSavedAt(Date.now());
       setDraftConflict(null);
       setShowConflictDiff(false);
 
@@ -385,6 +445,11 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
         }
         setEditing(false);
         setEditContent("");
+        setSelection(null);
+        setRewriteResult(null);
+        setRewriteError(null);
+        setRewriteInstruction("");
+        setRewritingMode(null);
         editContentRef.current = "";
         setDraftStatusSafe("");
         notify({ kind: "success", title: `第 ${chapterNumber} 章已保存`, detail: "章节已写入作品文件。" });
@@ -468,6 +533,95 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
     }
   };
 
+  const handleEditorSelectionChange = useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    if (end > start) {
+      const selected = el.value.slice(start, end);
+      if (selected.replace(/\s+/g, "").length >= 4) {
+        setSelection({ start, end, text: selected });
+        return;
+      }
+    }
+    if (!rewritingMode) {
+      setSelection(null);
+    }
+  }, [rewritingMode]);
+
+  const handleAiRewrite = async (mode: RewriteMode) => {
+    if (!selection || rewritingMode) return;
+    const snapshot = { ...selection };
+    const currentText = editContentRef.current;
+    const contextBefore = currentText.slice(Math.max(0, snapshot.start - 300), snapshot.start);
+    const contextAfter = currentText.slice(snapshot.end, Math.min(currentText.length, snapshot.end + 300));
+    setRewritingMode(mode);
+    setRewriteError(null);
+    setRewriteResult(null);
+    try {
+      const result = await postApi<{ rewritten: string; model?: string }>(
+        `/books/${encodedBookId}/chapters/${chapterNumber}/ai-rewrite`,
+        {
+          selectedText: snapshot.text,
+          mode,
+          ...(rewriteInstruction.trim() ? { instruction: rewriteInstruction.trim() } : {}),
+          contextBefore,
+          contextAfter,
+        },
+      );
+      if (!mountedRef.current) return;
+      if (!result?.rewritten?.trim()) {
+        throw new Error(tr("模型未返回有效的改写内容", "Model returned empty rewrite result"));
+      }
+      setRewriteResult({
+        rewritten: result.rewritten,
+        model: result.model,
+        start: snapshot.start,
+        end: snapshot.end,
+        originalText: snapshot.text,
+        mode,
+      });
+    } catch (e) {
+      if (!mountedRef.current) return;
+      const message = e instanceof Error ? e.message : tr("AI 改写请求失败", "AI rewrite failed");
+      setRewriteError(message);
+      notify({ kind: "error", title: tr("划词改写失败", "AI rewrite failed"), detail: message });
+    } finally {
+      if (mountedRef.current) setRewritingMode(null);
+    }
+  };
+
+  const handleApplyRewrite = () => {
+    if (!rewriteResult) return;
+    const current = editContentRef.current;
+    let nextContent: string;
+    if (current.slice(rewriteResult.start, rewriteResult.end) === rewriteResult.originalText) {
+      nextContent = `${current.slice(0, rewriteResult.start)}${rewriteResult.rewritten}${current.slice(rewriteResult.end)}`;
+    } else {
+      const fallbackIdx = current.indexOf(rewriteResult.originalText);
+      if (fallbackIdx < 0) {
+        setRewriteError(tr("选中段落已变更，无法自动替换，请重新选中后再试。", "Selected text changed and cannot be auto-replaced. Please re-select."));
+        return;
+      }
+      nextContent = `${current.slice(0, fallbackIdx)}${rewriteResult.rewritten}${current.slice(fallbackIdx + rewriteResult.originalText.length)}`;
+    }
+    editContentRef.current = nextContent;
+    revisionRef.current += 1;
+    setEditContent(nextContent);
+    scheduleDraftSave();
+    setRewriteResult(null);
+    setRewriteError(null);
+    setSelection(null);
+    notify({ kind: "success", title: tr("已替换选中段落", "Selection replaced") });
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleDiscardRewrite = () => {
+    setRewriteResult(null);
+    setRewriteError(null);
+  };
+
   const onChapterChanged = useCallback(() => {
     void refetch({ force: true });
   }, [refetch]);
@@ -476,6 +630,11 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
     if (!active) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape" && focusMode && !e.defaultPrevented && !document.querySelector('[role="dialog"]')) {
+        e.preventDefault();
+        setFocusMode(false);
+        return;
+      }
       if (editing && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
         if (!saving) void handleSave(false);
@@ -495,7 +654,15 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, editing, saving, bookId, chapterNumber, nav, handleSave]);
+  }, [active, editing, saving, focusMode, bookId, chapterNumber, nav, handleSave]);
+
+  const activeManuscriptText = editing ? editContent : parsed.body;
+  const displayedCharCount = activeManuscriptText.length;
+  const cjkCharCount = useMemo(
+    () => (activeManuscriptText.match(/[\u4e00-\u9fff]/g) ?? []).length,
+    [activeManuscriptText],
+  );
+  const estimatedReadMinutes = Math.max(1, Math.ceil(displayedCharCount / 450));
 
   if (loading && !data) {
     return (
@@ -509,153 +676,282 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
   if (error) return <div role="alert" className="yz-notice yz-notice-danger">Error: {error}</div>;
   if (!data) return null;
 
-  const displayedCharCount = editing ? editContent.length : parsed.body.length;
   const fontClass = readingFont === "serif" ? "reading-font-serif" : "reading-font-sans";
+  const showInlineAiBar = editing && (Boolean(selection) || Boolean(rewritingMode) || Boolean(rewriteResult) || Boolean(rewriteError));
 
   return (
-    <div className="w-full space-y-3">
-      {/* Compact reader/editor toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => nav.toChapter?.(bookId, chapterNumber - 1)}
-            disabled={chapterNumber <= 1 || !nav.toChapter}
-            className="yz-btn yz-btn-outline h-7 px-2 text-xs"
-            aria-label={tr("上一章", "Previous chapter")}
-            title={tr("上一章 ([ 快捷键)", "Previous chapter ([ shortcut)")}
-          >
-            <ChevronLeft size={13} aria-hidden="true" />
-            <span className="hidden sm:inline">{tr("上一章", "Prev")}</span>
-          </button>
-          <span className="px-1.5 text-xs tabular-nums text-muted-foreground">
-            {tr(`第 ${chapterNumber} 章`, `Chapter ${chapterNumber}`)}
-          </span>
-          <button
-            type="button"
-            onClick={() => nav.toChapter?.(bookId, chapterNumber + 1)}
-            disabled={!nav.toChapter}
-            className="yz-btn yz-btn-outline h-7 px-2 text-xs"
-            aria-label={tr("下一章", "Next chapter")}
-            title={tr("下一章 (] 快捷键)", "Next chapter (] shortcut)")}
-          >
-            <span className="hidden sm:inline">{tr("下一章", "Next")}</span>
-            <ChevronRight size={13} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={() => nav.toBook(bookId)}
-            className="yz-btn yz-btn-ghost h-7 px-2 text-xs"
-          >
-            <List size={13} aria-hidden="true" />
-            <span className="hidden md:inline">{t("reader.backToList")}</span>
-          </button>
+    <div
+      className={cn(
+        focusMode
+          ? "fixed inset-0 z-40 flex flex-col overflow-hidden bg-background"
+          : "w-full space-y-3",
+      )}
+      data-focus-mode={focusMode ? "true" : undefined}
+    >
+      {/* Focus mode floating top bar */}
+      {focusMode ? (
+        <div className="shrink-0 border-b border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-4 py-2.5 sm:px-6">
+          <div className="mx-auto flex max-w-[78ch] flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {tr(`第 ${chapterNumber} 章`, `Ch. ${chapterNumber}`)}
+              </span>
+              <span className="truncate text-[14px] font-semibold text-foreground">{parsed.title}</span>
+              <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground sm:inline">
+                {displayedCharCount.toLocaleString()} {t("reader.characters")} · {tr(`约 ${estimatedReadMinutes} 分钟`, `${estimatedReadMinutes} min`)}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <div className="mr-1 inline-flex items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("正文字体", "Reading font")}>
+                <button
+                  type="button"
+                  onClick={() => switchReadingFont("sans")}
+                  aria-pressed={readingFont === "sans"}
+                  className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "sans" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+                >
+                  {tr("黑体", "Sans")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchReadingFont("serif")}
+                  aria-pressed={readingFont === "serif"}
+                  className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "serif" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+                >
+                  {tr("宋体", "Serif")}
+                </button>
+              </div>
+              {editing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleSave(false)}
+                    disabled={saving}
+                    data-testid="chapter-save"
+                    data-action="chapter-save"
+                    className="yz-btn yz-btn-primary h-7"
+                  >
+                    <Save size={13} aria-hidden="true" />
+                    {saving ? t("book.saving") : t("book.save")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelEdit()}
+                    disabled={saving}
+                    title={tr("退出编辑并恢复为已保存正文", "Exit editing and restore saved text")}
+                    className="yz-btn yz-btn-outline h-7"
+                  >
+                    <Eye size={13} aria-hidden="true" />
+                    {t("reader.preview")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleStartEdit()}
+                  data-action="chapter-edit"
+                  className="yz-btn yz-btn-secondary h-7"
+                >
+                  <Pencil size={13} aria-hidden="true" />
+                  {t("reader.edit")}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFocusMode(false)}
+                aria-label={tr("退出专注模式", "Exit focus mode")}
+                title={tr("退出专注模式 (Esc)", "Exit focus mode (Esc)")}
+                data-action="chapter-focus-toggle"
+                className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+              >
+                <Minimize2 size={13} aria-hidden="true" />
+                <span>{tr("退出专注", "Exit")}</span>
+              </button>
+            </div>
+          </div>
         </div>
+      ) : (
+        <>
+          {/* Compact reader/editor toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => nav.toChapter?.(bookId, chapterNumber - 1)}
+                disabled={chapterNumber <= 1 || !nav.toChapter}
+                className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+                aria-label={tr("上一章", "Previous chapter")}
+                title={tr("上一章 ([ 快捷键)", "Previous chapter ([ shortcut)")}
+              >
+                <ChevronLeft size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">{tr("上一章", "Prev")}</span>
+              </button>
+              <span className="px-1.5 text-xs tabular-nums text-muted-foreground">
+                {tr(`第 ${chapterNumber} 章`, `Chapter ${chapterNumber}`)}
+              </span>
+              <button
+                type="button"
+                onClick={() => nav.toChapter?.(bookId, chapterNumber + 1)}
+                disabled={!nav.toChapter}
+                className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+                aria-label={tr("下一章", "Next chapter")}
+                title={tr("下一章 (] 快捷键)", "Next chapter (] shortcut)")}
+              >
+                <span className="hidden sm:inline">{tr("下一章", "Next")}</span>
+                <ChevronRight size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => nav.toBook(bookId)}
+                className="yz-btn yz-btn-ghost h-7 px-2 text-xs"
+              >
+                <List size={13} aria-hidden="true" />
+                <span className="hidden md:inline">{t("reader.backToList")}</span>
+              </button>
+            </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="mr-1 inline-flex items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("正文字体", "Reading font")}>
-            <button
-              type="button"
-              onClick={() => switchReadingFont("sans")}
-              aria-pressed={readingFont === "sans"}
-              className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "sans" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
-            >
-              {tr("黑体", "Sans")}
-            </button>
-            <button
-              type="button"
-              onClick={() => switchReadingFont("serif")}
-              aria-pressed={readingFont === "serif"}
-              className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "serif" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
-            >
-              {tr("宋体", "Serif")}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="mr-1 inline-flex items-center rounded-md border border-[var(--color-border-subtle)] p-0.5" role="group" aria-label={tr("正文字体", "Reading font")}>
+                <button
+                  type="button"
+                  onClick={() => switchReadingFont("sans")}
+                  aria-pressed={readingFont === "sans"}
+                  className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "sans" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+                >
+                  {tr("黑体", "Sans")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchReadingFont("serif")}
+                  aria-pressed={readingFont === "serif"}
+                  className={cn("h-6 rounded-[4px] px-1.5 text-xs transition-colors", readingFont === "serif" ? "bg-selected text-accent-foreground font-medium" : "text-muted-foreground hover:text-foreground")}
+                >
+                  {tr("宋体", "Serif")}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFocusMode(true)}
+                aria-label={tr("进入专注模式", "Enter focus mode")}
+                title={tr("进入专注模式", "Enter focus mode")}
+                data-action="chapter-focus-toggle"
+                className="yz-btn yz-btn-outline h-7 px-2 text-xs"
+              >
+                <Maximize2 size={13} aria-hidden="true" />
+                <span className="hidden sm:inline">{tr("专注", "Focus")}</span>
+              </button>
+
+              {editing ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleSave(false)}
+                    disabled={saving}
+                    data-testid="chapter-save"
+                    data-action="chapter-save"
+                    className="yz-btn yz-btn-primary h-7"
+                  >
+                    <Save size={13} aria-hidden="true" />
+                    {saving ? t("book.saving") : t("book.save")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCancelEdit()}
+                    disabled={saving}
+                    title={tr("退出编辑并恢复为已保存正文", "Exit editing and restore saved text")}
+                    className="yz-btn yz-btn-outline h-7"
+                  >
+                    <Eye size={13} aria-hidden="true" />
+                    {t("reader.preview")}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleStartEdit()}
+                  data-action="chapter-edit"
+                  className="yz-btn yz-btn-secondary h-7"
+                >
+                  <Pencil size={13} aria-hidden="true" />
+                  {t("reader.edit")}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleApprove()}
+                className="yz-btn yz-btn-outline h-7 text-[var(--color-status-success-text)]"
+              >
+                {t("reader.approve")}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReject()}
+                className="yz-btn yz-btn-outline h-7 text-danger-text"
+              >
+                {t("reader.reject")}
+              </button>
+            </div>
           </div>
 
-          {editing ? (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleSave(false)}
-                disabled={saving}
-                data-testid="chapter-save"
-                data-action="chapter-save"
-                className="yz-btn yz-btn-primary h-7"
-              >
-                <Save size={13} aria-hidden="true" />
-                {saving ? t("book.saving") : t("book.save")}
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleCancelEdit()}
-                disabled={saving}
-                title={tr("退出编辑并恢复为已保存正文", "Exit editing and restore saved text")}
-                className="yz-btn yz-btn-outline h-7"
-              >
-                <Eye size={13} aria-hidden="true" />
-                {t("reader.preview")}
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleStartEdit()}
-              data-action="chapter-edit"
-              className="yz-btn yz-btn-secondary h-7"
-            >
-              <Pencil size={13} aria-hidden="true" />
-              {t("reader.edit")}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void handleApprove()}
-            className="yz-btn yz-btn-outline h-7 text-[var(--color-status-success-text)]"
-          >
-            {t("reader.approve")}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleReject()}
-            className="yz-btn yz-btn-outline h-7 text-danger-text"
-          >
-            {t("reader.reject")}
-          </button>
-        </div>
-      </div>
-
-      {/* Collapsible chapter workspace (brief, inspiration, versions, delete) */}
-      <details className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground select-none hover:text-foreground">
-          <span>{t("reader.workspace")}</span>
-          <span className="inline-flex items-center gap-1 font-normal">
-            {tr("简报 / 灵感 / 版本 / 删章", "Brief / Inspiration / Versions")}
-            <ChevronDown size={13} aria-hidden="true" />
-          </span>
-        </summary>
-        <div className="border-t border-[var(--color-border-subtle)] p-3">
-          <ChapterWorkspacePanel
-            key={`${chapterNumber}-${workspaceRevision}`}
-            bookId={bookId}
-            chapterNumber={chapterNumber}
-            t={t}
-            onChapterChanged={onChapterChanged}
-            onChapterDeleted={() => nav.toBook(bookId)}
-          />
-        </div>
-      </details>
+          {/* Collapsible chapter workspace (brief, inspiration, versions, delete) */}
+          <details className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-surface-raised)]">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-muted-foreground select-none hover:text-foreground">
+              <span>{t("reader.workspace")}</span>
+              <span className="inline-flex items-center gap-1 font-normal">
+                {tr("简报 / 灵感 / 版本 / 删章", "Brief / Inspiration / Versions")}
+                <ChevronDown size={13} aria-hidden="true" />
+              </span>
+            </summary>
+            <div className="border-t border-[var(--color-border-subtle)] p-3">
+              <ChapterWorkspacePanel
+                key={`${chapterNumber}-${workspaceRevision}`}
+                bookId={bookId}
+                chapterNumber={chapterNumber}
+                t={t}
+                onChapterChanged={onChapterChanged}
+                onChapterDeleted={() => nav.toBook(bookId)}
+              />
+            </div>
+          </details>
+        </>
+      )}
 
       {/* Manuscript sheet — keeps .paper-sheet container contract */}
-      <div className="paper-sheet overflow-hidden">
-        <div className="mx-auto max-w-[48rem] px-5 py-6 sm:px-10 sm:py-8">
-          <header className="mb-5 border-b border-[var(--color-border-subtle)] pb-4">
-            <h1 className="break-words text-[22px] font-semibold leading-[1.35] text-foreground">{parsed.title}</h1>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
-              <span>{displayedCharCount.toLocaleString()} {t("reader.characters")}</span>
-              <span>{Math.ceil(displayedCharCount / 500)} {t("reader.minRead")}</span>
-            </div>
-          </header>
+      <div className={cn(focusMode && "flex-1 min-h-0 overflow-y-auto px-4 py-6 sm:px-8 sm:py-10")}>
+        <div className={cn("paper-sheet overflow-hidden", focusMode && "mx-auto max-w-[78ch] shadow-[var(--shadow-sm)]")}>
+          <div className={cn("mx-auto", focusMode ? "max-w-[78ch] px-6 py-8 sm:px-12 sm:py-12" : "max-w-[48rem] px-5 py-6 sm:px-10 sm:py-8")}>
+            <header className="mb-5 border-b border-[var(--color-border-subtle)] pb-4">
+              <h1 className={cn("break-words font-semibold leading-[1.35] text-foreground", focusMode ? "text-[26px]" : "text-[22px]")}>
+                {parsed.title}
+              </h1>
+              {/* Manuscript live stats bar */}
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                <span>
+                  {displayedCharCount.toLocaleString()} {t("reader.characters")}
+                  {cjkCharCount > 0 && cjkCharCount !== displayedCharCount && (
+                    <span className="ml-1 opacity-80">({tr(`汉字 ${cjkCharCount.toLocaleString()}`, `${cjkCharCount.toLocaleString()} CJK`)})</span>
+                  )}
+                </span>
+                <span>{tr(`约 ${estimatedReadMinutes} 分钟`, `${estimatedReadMinutes} min read`)}</span>
+                {editing && (
+                  <span className={cn(
+                    draftStatus.includes("失败") || draftStatus.includes("超过") || draftStatus.includes("冲突")
+                      ? "text-danger-text"
+                      : "text-muted-foreground",
+                  )}>
+                    {saving
+                      ? tr("正在保存章节…", "Saving chapter…")
+                      : lastSavedAt
+                        ? tr(`上次保存 ${formatSavedTime(lastSavedAt)}`, `Saved ${formatSavedTime(lastSavedAt)}`)
+                        : draftStatus || (desktop ? tr("自动保存已就绪", "Autosave ready") : tr("编辑中", "Editing"))}
+                  </span>
+                )}
+                {!editing && lastSavedAt && (
+                  <span>{tr(`上次保存 ${formatSavedTime(lastSavedAt)}`, `Saved ${formatSavedTime(lastSavedAt)}`)}</span>
+                )}
+              </div>
+            </header>
 
           {editing && (draftConflict || saveConflict) && (
             <div
@@ -727,23 +1023,134 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
           )}
 
           {editing ? (
-            <textarea
-              value={editContent}
-              onChange={(e) => {
-                const value = e.target.value;
-                editContentRef.current = value;
-                revisionRef.current += 1;
-                setEditContent(value);
-                scheduleDraftSave();
-              }}
-              aria-label={tr(`第 ${chapterNumber} 章正文编辑`, `Chapter ${chapterNumber} editor`)}
-              className={cn(
-                "yz-editor-textarea w-full min-h-[62vh] resize-y rounded-md border border-[var(--color-border-subtle)] bg-transparent p-4 text-[17px] leading-[1.85] text-foreground",
-                fontClass,
+            <div className="space-y-2">
+              {showInlineAiBar && (
+                <div className="rounded-lg border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] p-2.5 shadow-[var(--shadow-sm)] space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-accent mr-1">
+                      <Sparkles size={13} aria-hidden="true" />
+                      {tr("划词改写", "AI Rewrite")}
+                    </span>
+                    {selection && (
+                      <span className="text-[11px] tabular-nums text-muted-foreground mr-1">
+                        {tr(`已选 ${selection.text.length} 字`, `${selection.text.length} chars`)}
+                      </span>
+                    )}
+                    {REWRITE_MODES.map((item) => {
+                      const activeMode = rewritingMode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          disabled={!selection || rewritingMode !== null}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => void handleAiRewrite(item.id)}
+                          data-action={`chapter-ai-rewrite-${item.id}`}
+                          className={cn(
+                            "yz-btn h-6 px-2 text-xs",
+                            activeMode ? "bg-selected text-accent-foreground" : "yz-btn-secondary",
+                          )}
+                        >
+                          {activeMode && <Loader2 size={11} className="animate-spin" aria-hidden="true" />}
+                          {tr(item.label, item.labelEn)}
+                        </button>
+                      );
+                    })}
+                    <input
+                      type="text"
+                      value={rewriteInstruction}
+                      onChange={(e) => setRewriteInstruction(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === "Enter" && selection && !rewritingMode) {
+                          e.preventDefault();
+                          void handleAiRewrite("polish");
+                        }
+                      }}
+                      placeholder={tr("补充指令（可选）", "Instruction (optional)")}
+                      aria-label={tr("改写补充指令", "Rewrite instruction")}
+                      className="yz-input h-6 min-w-[140px] flex-1 px-2 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelection(null);
+                        setRewriteResult(null);
+                        setRewriteError(null);
+                      }}
+                      aria-label={tr("收起改写条", "Close rewrite bar")}
+                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {rewriteError && (
+                    <div role="alert" className="yz-notice yz-notice-danger py-1.5 text-xs">
+                      {rewriteError}
+                    </div>
+                  )}
+
+                  {rewriteResult && (
+                    <div className="space-y-2 rounded-md border border-[var(--color-border-subtle)] bg-well/60 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-foreground">
+                          {tr("改写预览", "Rewrite preview")}
+                          {rewriteResult.model && (
+                            <span className="ml-2 font-normal text-[11px] text-muted-foreground">{rewriteResult.model}</span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleApplyRewrite}
+                            data-action="chapter-ai-rewrite-apply"
+                            className="yz-btn yz-btn-primary h-6 px-2.5 text-xs"
+                          >
+                            <Check size={12} aria-hidden="true" />
+                            {tr("替换选中段落", "Replace selection")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleDiscardRewrite}
+                            data-action="chapter-ai-rewrite-discard"
+                            className="yz-btn yz-btn-outline h-6 px-2 text-xs"
+                          >
+                            {tr("放弃", "Discard")}
+                          </button>
+                        </div>
+                      </div>
+                      <p className={cn("whitespace-pre-wrap break-words text-[15px] leading-[1.8] text-foreground", fontClass)}>
+                        {rewriteResult.rewritten}
+                      </p>
+                    </div>
+                  )}
+                </div>
               )}
-              autoFocus
-              spellCheck={false}
-            />
+
+              <textarea
+                ref={textareaRef}
+                value={editContent}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  editContentRef.current = value;
+                  revisionRef.current += 1;
+                  setEditContent(value);
+                  scheduleDraftSave();
+                }}
+                onSelect={handleEditorSelectionChange}
+                onMouseUp={handleEditorSelectionChange}
+                onKeyUp={handleEditorSelectionChange}
+                aria-label={tr(`第 ${chapterNumber} 章正文编辑`, `Chapter ${chapterNumber} editor`)}
+                className={cn(
+                  "yz-editor-textarea w-full resize-y rounded-md border border-[var(--color-border-subtle)] bg-transparent p-4 text-[17px] leading-[1.85] text-foreground",
+                  focusMode ? "min-h-[70vh]" : "min-h-[62vh]",
+                  fontClass,
+                )}
+                autoFocus
+                spellCheck={false}
+              />
+            </div>
           ) : (
             <article className={cn("max-w-none", fontClass)}>
               {parsed.paragraphs.map((para, i) => (
@@ -785,6 +1192,7 @@ export function ChapterReader({ bookId, chapterNumber, nav, theme: _theme, t, ac
               <ChevronRight size={13} aria-hidden="true" />
             </button>
           </footer>
+        </div>
         </div>
       </div>
     </div>

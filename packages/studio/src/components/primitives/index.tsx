@@ -15,15 +15,15 @@ export function PageHeader({
   readonly className?: string;
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2", className)}>
+    <div className={cn("flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3 border-b border-[var(--color-border-subtle)] pb-4 mb-2", className)}>
       <div className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h1 className="truncate text-[20px] font-semibold leading-[1.3] tracking-[-0.01em] text-foreground">{title}</h1>
+        <h1 className="truncate text-[22px] sm:text-[24px] font-semibold leading-[1.25] tracking-[-0.015em] text-foreground">{title}</h1>
         {count !== undefined && count !== null && count !== "" ? (
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{count}</span>
         ) : null}
         {meta ? <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">{meta}</div> : null}
       </div>
-      {actions ? <div className="flex min-w-0 flex-wrap items-center gap-2 shrink-0">{actions}</div> : null}
+      {actions ? <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 shrink-0">{actions}</div> : null}
     </div>
   );
 }
@@ -48,7 +48,7 @@ export function Section({
       {title || actions || hint ? (
         <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2">
           <div className="min-w-0">
-            {title ? <h2 id={headingId} className="text-[15px] font-semibold leading-[1.4] text-foreground">{title}</h2> : null}
+            {title ? <h2 id={headingId} className="text-[17px] font-semibold leading-[1.35] tracking-[-0.01em] text-foreground">{title}</h2> : null}
             {hint ? <p className="mt-1 text-xs leading-5 text-muted-foreground">{hint}</p> : null}
           </div>
           {actions ? <div className="flex items-center gap-2">{actions}</div> : null}

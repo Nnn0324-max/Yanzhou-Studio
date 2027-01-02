@@ -26,7 +26,7 @@ const QUOTA_QUERY_TTL_MS = 60_000;
 const QUOTA_QUERY_ERROR_TTL_MS = 15_000;
 const QUOTA_QUERY_TIMEOUT_MS = 8_000;
 const RECENT_LATENCY_LIMIT = 20;
-const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.6.0" };
+const CLIENT_INFO = { name: "yanzhou-studio", title: "Yanzhou Studio", version: "1.7.0" };
 const TRUNCATION_REASONS = new Set(["max_tokens", "max_output_tokens", "length", "output_limit", "token_limit", "max_length"]);
 
 async function fileExists(path) {
@@ -221,32 +221,42 @@ function parseAntigravityUsageOutput(stdout, selectedModel) {
 
   const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : null;
   if (groups && groups.length > 0) {
-    const group =
-      (preferThirdParty
-        ? groups.find((g) => /(?:claude|gpt|third|3p)/i.test(String(g?.name || "")))
-        : groups.find((g) => /gemini/i.test(String(g?.name || "")))) || groups[0];
-    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
-    const pickBucket = (predicate, windowMinutes) => {
-      const hit = buckets.find(predicate);
-      if (!hit || typeof hit.remaining_fraction !== "number" || !Number.isFinite(hit.remaining_fraction)) return null;
-      const { remainingPercent, usedPercent } = clampPct(hit.remaining_fraction);
+    const normalizeGroup = (grp) => {
+      const buckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
+      const pickBucket = (predicate, windowMinutes) => {
+        const hit = buckets.find(predicate);
+        if (!hit || typeof hit.remaining_fraction !== "number" || !Number.isFinite(hit.remaining_fraction)) return null;
+        const { remainingPercent, usedPercent } = clampPct(hit.remaining_fraction);
+        return {
+          usedPercent,
+          remainingPercent,
+          windowMinutes,
+          windowDurationMins: windowMinutes,
+          resetsAt: typeof hit.reset_time === "string" && hit.reset_time.trim() ? hit.reset_time.trim() : null,
+        };
+      };
+      const p = pickBucket((b) => b?.window === "5h" || /5h/i.test(String(b?.id || "")), 300);
+      const s = pickBucket((b) => b?.window === "weekly" || /week/i.test(String(b?.id || "")), 10080);
+      if (!p && !s) return null;
       return {
-        usedPercent,
-        remainingPercent,
-        windowMinutes,
-        windowDurationMins: windowMinutes,
-        resetsAt: typeof hit.reset_time === "string" && hit.reset_time.trim() ? hit.reset_time.trim() : null,
+        name: typeof grp?.name === "string" && grp.name.trim() ? grp.name.trim() : "Antigravity",
+        primary: p,
+        secondary: s,
       };
     };
-    const primary = pickBucket((b) => b?.window === "5h" || /5h/i.test(String(b?.id || "")), 300);
-    const secondary = pickBucket((b) => b?.window === "weekly" || /week/i.test(String(b?.id || "")), 10080);
-    if (primary || secondary) {
+    const pools = groups.map(normalizeGroup).filter(Boolean);
+    const activePool =
+      (preferThirdParty
+        ? pools.find((g) => /(?:claude|gpt|third|3p)/i.test(g.name))
+        : pools.find((g) => /gemini/i.test(g.name))) || pools[0];
+    if (activePool) {
       return {
         supported: true,
         source: "kernel",
-        plan: typeof group?.name === "string" && group.name.trim() ? group.name.trim() : "Antigravity",
-        primary,
-        secondary,
+        plan: activePool.name,
+        primary: activePool.primary,
+        secondary: activePool.secondary,
+        ...(pools.length > 1 ? { pools } : {}),
         updatedAt: Date.now(),
       };
     }
