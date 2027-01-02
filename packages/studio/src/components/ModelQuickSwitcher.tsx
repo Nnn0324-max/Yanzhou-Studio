@@ -18,7 +18,7 @@ import {
   type SwitchableModelOption,
 } from "../store/model-switcher";
 import { SegmentedPill } from "./SegmentedPill";
-import { notify } from "../store/ui-feedback";
+import { notify, useUiFeedbackStore } from "../store/ui-feedback";
 import { tr } from "../lib/app-language";
 import { cn } from "../lib/utils";
 
@@ -99,6 +99,7 @@ export function ModelQuickTrigger({
 
   const shortEngine = formatCompactEngineLabel(activeEngineLabel);
   const shortModel = formatShortModelName(activeModelLabel);
+  const isFreeModel = /-free$/i.test(shortModel) || /free|免费/i.test(activeModelLabel);
   const dockText = shortModel.replace(/-free$/i, "");
   const glassText = `${shortEngine} · ${shortModel}`;
 
@@ -110,7 +111,7 @@ export function ModelQuickTrigger({
         data-testid="model-quick-trigger"
         title={`${activeEngineLabel} · ${activeModelLabel || tr("默认", "Default")}（Ctrl+Shift+M）`}
         className={cn(
-          "inline-flex h-8 max-w-[168px] items-center gap-1.5 rounded-full px-3 text-[13px] text-white/95 transition-colors hover:bg-white/12",
+          "inline-flex h-8 max-w-[196px] items-center gap-1.5 rounded-full px-3 text-[13px] text-white/95 transition-colors hover:bg-white/12",
           className,
         )}
       >
@@ -125,6 +126,14 @@ export function ModelQuickTrigger({
           />
         )}
         <span className="truncate font-medium">{dockText}</span>
+        {isFreeModel && (
+          <span
+            className="shrink-0 rounded-full bg-[#7ce0c6]/22 px-1.5 py-px text-[10px] font-semibold leading-tight text-[#7ce0c6]"
+            title={tr("免费模型", "Free model")}
+          >
+            {tr("免", "Free")}
+          </span>
+        )}
         <ChevronDown size={13} className="shrink-0 text-white/70" aria-hidden="true" />
       </button>
     );
@@ -164,9 +173,11 @@ export function ModelQuickTrigger({
  * - 支持搜索、最近使用置顶、按引擎分组、高级分角色路由
  */
 export function ModelSwitcherModal({
+  anchor = "dock",
   onSelectCallback,
   onNavigateServices,
 }: {
+  readonly anchor?: "dock" | "bottom-left";
   readonly onSelectCallback?: (option: SwitchableModelOption) => void;
   readonly onNavigateServices?: () => void;
 }) {
@@ -185,13 +196,17 @@ export function ModelSwitcherModal({
 
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<"models" | "advanced">("models");
+  const [showAll, setShowAll] = useState(false);
   const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>({});
   const [savingOverrides, setSavingOverrides] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (open) {
+      // 打开模型弹层时先收起残留提示胶囊，避免压在浮层后方
+      useUiFeedbackStore.getState().clear();
       setQuery("");
+      setShowAll(false);
       setDraftOverrides({ ...roleOverrides });
       window.setTimeout(() => searchInputRef.current?.focus(), 20);
     }
@@ -258,6 +273,30 @@ export function ModelSwitcherModal({
     }
     return [...groups.entries()];
   }, [filtered]);
+
+  // 常用快速列表（默认从墨岛/左下角弹出时精简展示最常用 6 个，避免整屏沉重感；搜索或点「展开全部」立即可看全部）
+  const quickPickOptions = useMemo(() => {
+    const picked: SwitchableModelOption[] = [];
+    const seen = new Set<string>();
+    const add = (opt: SwitchableModelOption | undefined) => {
+      if (!opt || seen.has(opt.key)) return;
+      seen.add(opt.key);
+      picked.push(opt);
+    };
+    add(options.find((o) => o.key === activeKey));
+    for (const r of recentOptions) add(r);
+    for (const opt of options) {
+      if (picked.length >= 6) break;
+      if (opt.status === "available" && opt.modelId !== "auto") add(opt);
+    }
+    for (const opt of options) {
+      if (picked.length >= 6) break;
+      add(opt);
+    }
+    return picked.slice(0, 6);
+  }, [activeKey, options, recentOptions]);
+
+  const isExpandedList = showAll || Boolean(query.trim()) || options.length <= 6;
 
   if (!open) return null;
 
@@ -379,7 +418,7 @@ export function ModelSwitcherModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/20 backdrop-blur-[6px] pb-20 px-4"
+      className="fixed inset-0 z-[100]"
       role="dialog"
       aria-modal="true"
       aria-label={tr("切换引擎与模型", "Switch engine and model")}
@@ -387,7 +426,14 @@ export function ModelSwitcherModal({
         if (e.target === e.currentTarget) setOpen(false);
       }}
     >
-      <div className="yz-island-popover yz-unfold-up w-full max-w-[540px] overflow-hidden p-4 space-y-3">
+      <div
+        className={cn(
+          "yz-island-popover yz-unfold-up fixed w-[min(436px,calc(100vw-32px))] overflow-hidden p-3.5 space-y-2.5",
+          anchor === "dock"
+            ? "bottom-[82px] left-1/2 -translate-x-1/2"
+            : "bottom-[72px] left-[136px]",
+        )}
+      >
         {/* Header with Segmented Pill */}
         <div className="flex items-center justify-between gap-2">
           <SegmentedPill
@@ -451,85 +497,103 @@ export function ModelSwitcherModal({
               </div>
             )}
 
-            {/* Scrollable List with Subtle Visible Scrollbar & Bottom Fade Cue */}
+            {/* Scrollable List: 默认展示常用 6 个，点「展开全部」或搜索即看完整分组列表 */}
             <div className="relative">
-              <div className="yz-model-scroll max-h-[48vh] overflow-y-scroll pr-1.5 pb-5 space-y-2">
-              {loading && options.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--sub)]">
-                  <Loader2 size={14} className="animate-spin" />
-                  {tr("正在读取检测结果…", "Loading detected models…")}
-                </div>
-              ) : (
-                <>
-                  {recentOptions.length > 0 && (
-                    <section className="space-y-1">
-                      <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
-                        <Clock size={11} aria-hidden="true" />
-                        {tr("最近使用", "Recent")}
-                      </div>
-                      <div className="space-y-0.5">
-                        {recentOptions.map((opt) => renderRow(opt, "recent", true))}
-                      </div>
-                    </section>
-                  )}
-
-                  {localGroups.length > 0 && (
-                    <section className="space-y-2">
-                      <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
-                        <Sparkles size={11} aria-hidden="true" />
-                        {tr("本地已连接引擎", "Local Engines")}
-                      </div>
-                      {localGroups.map(([engineName, items]) => (
-                        <div key={engineName} className="space-y-0.5">
-                          <div className="px-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--sub)]">
-                            {engineName}
-                          </div>
-                          {items.map((opt) => renderRow(opt, `local-${engineName}`, false))}
-                        </div>
-                      ))}
-                    </section>
-                  )}
-
-                  {apiGroups.length > 0 && (
-                    <section className="space-y-2">
-                      <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
-                        <Wifi size={11} aria-hidden="true" />
-                        {tr("API 服务商", "API Providers")}
-                      </div>
-                      {apiGroups.map(([providerName, items]) => (
-                        <div key={providerName} className="space-y-0.5">
-                          <div className="px-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--sub)]">
-                            {providerName}
-                          </div>
-                          {items.map((opt) => renderRow(opt, `api-${providerName}`, false))}
-                        </div>
-                      ))}
-                    </section>
-                  )}
-
-                  {localGroups.length === 0 && apiGroups.length === 0 && (
-                    <div className="py-8 text-center text-xs text-[var(--sub)]">
-                      {tr("没有匹配的引擎或模型。", "No matching models.")}
+              <div className="yz-model-scroll max-h-[320px] overflow-y-auto pr-1 pb-2 space-y-2">
+                {loading && options.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-8 text-xs text-[var(--sub)]">
+                    <Loader2 size={14} className="animate-spin" />
+                    {tr("正在读取检测结果…", "Loading detected models…")}
+                  </div>
+                ) : !isExpandedList ? (
+                  <section className="space-y-1">
+                    <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
+                      <Sparkles size={11} aria-hidden="true" />
+                      {tr("常用模型", "Quick pick")}
                     </div>
-                  )}
-                </>
-              )}
+                    <div className="space-y-0.5">
+                      {quickPickOptions.map((opt) => renderRow(opt, "quick", true))}
+                    </div>
+                  </section>
+                ) : (
+                  <>
+                    {recentOptions.length > 0 && (
+                      <section className="space-y-1">
+                        <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
+                          <Clock size={11} aria-hidden="true" />
+                          {tr("最近使用", "Recent")}
+                        </div>
+                        <div className="space-y-0.5">
+                          {recentOptions.map((opt) => renderRow(opt, "recent", true))}
+                        </div>
+                      </section>
+                    )}
+
+                    {localGroups.length > 0 && (
+                      <section className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
+                          <Sparkles size={11} aria-hidden="true" />
+                          {tr("本地已连接引擎", "Local Engines")}
+                        </div>
+                        {localGroups.map(([engineName, items]) => (
+                          <div key={engineName} className="space-y-0.5">
+                            <div className="px-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--sub)]">
+                              {engineName}
+                            </div>
+                            {items.map((opt) => renderRow(opt, `local-${engineName}`, false))}
+                          </div>
+                        ))}
+                      </section>
+                    )}
+
+                    {apiGroups.length > 0 && (
+                      <section className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 px-3 text-[11px] font-medium text-[var(--sub)]">
+                          <Wifi size={11} aria-hidden="true" />
+                          {tr("API 服务商", "API Providers")}
+                        </div>
+                        {apiGroups.map(([providerName, items]) => (
+                          <div key={providerName} className="space-y-0.5">
+                            <div className="px-3 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--sub)]">
+                              {providerName}
+                            </div>
+                            {items.map((opt) => renderRow(opt, `api-${providerName}`, false))}
+                          </div>
+                        ))}
+                      </section>
+                    )}
+
+                    {localGroups.length === 0 && apiGroups.length === 0 && (
+                      <div className="py-6 text-center text-xs text-[var(--sub)]">
+                        {tr("没有匹配的引擎或模型。", "No matching models.")}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
-              {filtered.length > 7 && (
+              {isExpandedList && filtered.length > 7 && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--color-surface-overlay)] to-transparent"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-[var(--color-surface-overlay)] to-transparent"
                 />
               )}
             </div>
 
             {/* Footer */}
             <div className="flex items-center justify-between pt-1 px-1 text-[11px] text-[var(--sub)]">
-              <span>
-                {filtered.length > 7
-                  ? tr(`共 ${options.length} 个模型 · 向下滚动查看更多`, `${options.length} models · scroll for more`)
-                  : tr(`共 ${options.length} 个模型 · 均支持实时流式输出`, `${options.length} models · live streaming`)}
-              </span>
+              {!isExpandedList ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAll(true)}
+                  className="font-medium text-[var(--ink)] hover:text-[var(--blue)]"
+                >
+                  {tr(`展开全部 ${options.length} 个模型 ⌄`, `Show all ${options.length} models ⌄`)}
+                </button>
+              ) : (
+                <span>
+                  {tr(`共 ${options.length} 个模型 · 均支持实时流式`, `${options.length} models · streaming`)}
+                </span>
+              )}
               {onNavigateServices && (
                 <button
                   type="button"
@@ -539,7 +603,7 @@ export function ModelSwitcherModal({
                   }}
                   className="font-medium text-[var(--blue)] hover:underline"
                 >
-                  {tr("管理服务商与登录态 →", "Manage providers →")}
+                  {tr("管理服务商 →", "Manage providers →")}
                 </button>
               )}
             </div>

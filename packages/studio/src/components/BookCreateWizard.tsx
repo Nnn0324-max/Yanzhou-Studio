@@ -592,7 +592,7 @@ export function BookCreateWizard({
                   className={cn(
                     "flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums",
                     isCurrent
-                      ? "bg-[var(--ink)] text-[var(--base)]"
+                      ? "yz-active-pill"
                       : isDone
                         ? "bg-[var(--color-status-success-surface)] text-[var(--color-complete)]"
                         : "bg-[var(--soft)] text-[var(--sub)]",
@@ -731,7 +731,7 @@ export function BookCreateWizard({
                         className={cn(
                           "rounded-full px-3 py-1 text-xs transition-colors",
                           draft.title === sug
-                            ? "bg-[var(--ink)] font-medium text-[var(--base)]"
+                            ? "yz-active-pill font-medium"
                             : "bg-[var(--tint)] text-[var(--blue)] hover:brightness-95",
                         )}
                       >
@@ -760,7 +760,7 @@ export function BookCreateWizard({
                         className={cn(
                           "rounded-full px-3.5 py-1.5 text-xs transition-colors",
                           selected
-                            ? "bg-[var(--ink)] font-medium text-[var(--base)]"
+                            ? "yz-active-pill font-medium"
                             : "bg-[var(--soft)] text-[var(--ink)] hover:bg-[var(--tint)]",
                         )}
                       >
@@ -1006,7 +1006,7 @@ export function BookCreateWizard({
                     <div
                       className={cn(
                         "grid min-h-[84px] rounded-[14px] transition-colors",
-                        !state.locked && "bg-[var(--soft)]/45 px-3 py-2.5 group-hover:bg-[var(--soft)]/70 focus-within:bg-[var(--soft)]/80",
+                        !state.locked && "bg-[var(--field-cool-bg)] px-3 py-2.5 group-hover:bg-[var(--field-cool-hover)] focus-within:bg-[var(--field-cool-hover)]",
                       )}
                     >
                       <div aria-hidden="true" className="invisible col-start-1 row-start-1 whitespace-pre-wrap break-words text-[13.5px] leading-6">

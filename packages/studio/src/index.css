@@ -217,6 +217,19 @@
   .yz-island-pill {
     border-radius: var(--radius-pill);
   }
+  /* 统一浅/深双主题的高亮胶囊（深色改用克制的雾石青柔光，不再刺眼惨白） */
+  .yz-active-pill {
+    background-color: var(--active-pill-bg);
+    color: var(--active-pill-fg);
+    box-shadow: inset 0 0 0 1px var(--active-pill-ring), var(--shadow-seg-active);
+  }
+  /* Electron 无边框窗口拖曳与排除区 */
+  .yz-window-drag {
+    -webkit-app-region: drag;
+  }
+  .yz-window-nodrag {
+    -webkit-app-region: no-drag;
+  }
   .yz-island-popover {
     background: var(--color-surface-overlay);
     backdrop-filter: blur(30px) saturate(180%);

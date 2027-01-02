@@ -280,6 +280,7 @@ export function ChapterReader({
   const [genPhaseLabel, setGenPhaseLabel] = useState<string>("");
   const [genError, setGenError] = useState<string | null>(null);
   const [followLatest, setFollowLatest] = useState(true);
+  const [paperScrolled, setPaperScrolled] = useState(false);
   const [showRewriteTrailingBanner, setShowRewriteTrailingBanner] = useState(false);
   const [rewritingTrailing, setRewritingTrailing] = useState(false);
 
@@ -677,11 +678,13 @@ export function ChapterReader({
     [tasks, bookId],
   );
 
-  // Scroll tracking: stop followLatest immediately when user scrolls upward
+  // Scroll tracking: stop followLatest immediately when user scrolls upward; toggle sticky mini chapter title
   const handlePaperScroll = useCallback(() => {
     const el = paperScrollRef.current;
     if (!el) return;
     recordChapterScrollPosition(bookId, chapterNumber, el.scrollTop);
+    const nextScrolled = el.scrollTop > 64;
+    setPaperScrolled((prev) => (prev === nextScrolled ? prev : nextScrolled));
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     if (nearBottom !== followLatestRef.current) {
       setFollowLatest(nearBottom);
@@ -1480,7 +1483,7 @@ export function ChapterReader({
     <div
       data-testid="chapter-workbench"
       className={cn(
-        "flex h-full min-h-0 w-full gap-[14px] overflow-hidden",
+        "flex h-full min-h-0 w-full gap-[14px]",
         focusMode && "yz-water-stage fixed inset-0 z-50 p-[14px]",
       )}
     >
@@ -1520,7 +1523,7 @@ export function ChapterReader({
                   className={cn(
                     "flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-left text-[13.5px] transition-colors",
                     current
-                      ? "bg-[var(--ink)] text-[var(--base)] font-medium shadow-[var(--shadow-seg-active)]"
+                      ? "yz-active-pill font-medium"
                       : "text-[var(--ink)]/85 hover:bg-[var(--soft)]",
                   )}
                 >
@@ -1534,7 +1537,7 @@ export function ChapterReader({
               );
             })}
             {!chapters.some((c) => c.number === chapterNumber) && (
-              <div className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-3.5 py-2 text-[13.5px] font-medium text-[var(--base)] shadow-[var(--shadow-seg-active)]">
+              <div className="yz-active-pill flex items-center gap-2 rounded-full px-3.5 py-2 text-[13.5px] font-medium">
                 <span className="tabular-nums opacity-90">{chapterNumber}</span>
                 <span className="truncate">{chapterTitle.replace(/^第\s*\d+\s*章\s*/, "") || chapterTitle}</span>
               </div>
@@ -1556,8 +1559,8 @@ export function ChapterReader({
       )}
 
       {/* Center Column: Centered Segmented Tabs + Opaque Paper Island + Floating 墨岛 (Ink Dock) */}
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3 overflow-hidden">
-        {/* Top Centered Floating Pill Segmented Tabs: 正文 / 讨论 / 设定 / 分析 + 收起态轻展开胶囊 */}
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col items-center gap-3">
+        {/* Top Centered Floating Pill Segmented Tabs: 正文 / 构思 / 设定 / 分析 + 收起态轻展开胶囊 */}
         {!focusMode && (
           <div className="relative flex w-full items-center justify-center">
             {!dirOpen && (
@@ -1584,7 +1587,7 @@ export function ChapterReader({
               }}
               options={[
                 { id: "prose", label: tr("正文", "Prose") },
-                { id: "chat", label: tr("讨论", "Discuss") },
+                { id: "chat", label: tr("构思", "Plot") },
                 { id: "truth", label: tr("设定", "Lore") },
                 { id: "analytics", label: tr("分析", "Stats") },
               ]}
@@ -1610,16 +1613,28 @@ export function ChapterReader({
         {/* Opaque Xuan-Paper Manuscript Sheet (28px radius, no backdrop-filter for crisp reading) */}
         <div
           className={cn(
-            "flex min-h-0 w-full flex-1 gap-[14px] overflow-hidden",
+            "flex min-h-0 w-full flex-1 gap-[14px]",
             compareDraft ? "max-w-[1160px]" : "max-w-[760px]",
           )}
         >
           <div className="yz-paper-island relative flex flex-1 min-h-0 flex-col overflow-hidden">
-            {/* 固定在稿纸外框最顶缘（0~22px，严格位于 pt-9 留白内），向上滚阅时柔和羽化不裁切标题 */}
-            <div
-              aria-hidden="true"
-              className="yz-paper-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-[22px] rounded-t-[28px]"
-            />
+            {/* 向上滚阅超过标题后吸顶极轻章节名，保证 720p 长文滚动也不迷失章节上下文 */}
+            {paperScrolled ? (
+              <div
+                data-testid="sticky-chapter-header"
+                className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-3 rounded-t-[28px] bg-[var(--paper)]/92 px-8 py-2.5 text-xs backdrop-blur-sm xl:px-14"
+              >
+                <span className="reading-font-serif truncate font-semibold text-[var(--ink)]">{chapterTitle}</span>
+                <span className="shrink-0 tabular-nums text-[var(--sub)]">
+                  {metrics.totalChars.toLocaleString()} {tr("字", "chars")}
+                </span>
+              </div>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="yz-paper-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-[22px] rounded-t-[28px]"
+              />
+            )}
             <article
               ref={paperScrollRef}
               onScroll={handlePaperScroll}
@@ -1908,7 +1923,7 @@ export function ChapterReader({
                 onClick={() => void handleStopGeneration()}
                 data-testid="chapter-stop-btn"
                 title={tr("停止生成并保留已写内容 (Ctrl+.)", "Stop and preserve text (Ctrl+.)")}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#e25750] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#ef665f]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#c45750] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#d1635c]"
               >
                 <Square size={11} aria-hidden="true" />
                 {tr("停止", "Stop")}
@@ -2157,21 +2172,23 @@ export function ChapterReader({
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto gap-3">
               {aiTab === "assist" && (
                 <>
-                  {/* 2x2 Quick Rewrite Pill Chips（未选段时柔和弱化，与底部「生成建议」状态一致；选中段落后立刻高亮可用） */}
+                  {/* 2x2 Quick Rewrite Pill Chips（未选段时真正置灰禁用，与底部「生成建议」严格一致；选中段落后立刻高亮可用） */}
                   <div className="grid grid-cols-2 gap-2">
                     {REWRITE_MODES.map((m) => {
                       const hasTarget = Boolean(selection || activeParagraphId);
+                      const isDisabled = aiBusyMode !== null || isGenerating || !hasTarget;
                       return (
                         <button
                           key={m.id}
                           type="button"
-                          disabled={aiBusyMode !== null || isGenerating}
+                          disabled={isDisabled}
+                          title={!hasTarget ? tr("请先点选或划选左侧任意段落", "Select a paragraph first") : tr(m.label, m.labelEn)}
                           onClick={() => void handleSelectionRewrite(m.id)}
                           className={cn(
-                            "inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium transition-colors disabled:opacity-45",
-                            hasTarget
-                              ? "bg-[var(--tint)] text-[var(--ink)] hover:brightness-95"
-                              : "bg-[var(--soft)] text-[var(--sub)] hover:bg-[var(--tint)] hover:text-[var(--ink)]",
+                            "inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-3 text-[13.5px] font-medium transition-colors",
+                            isDisabled
+                              ? "bg-[var(--soft)] text-[var(--sub)] opacity-55 cursor-not-allowed"
+                              : "bg-[var(--tint)] text-[var(--ink)] hover:brightness-95",
                           )}
                         >
                           {aiBusyMode === m.id && <Loader2 size={12} className="animate-spin" />}

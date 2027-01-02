@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BookMarked,
+  BookOpen,
   BookPlus,
   Boxes,
   Cpu,
+  Download,
   Feather,
   FileInput,
+  FolderOpen,
   Gauge,
+  Info,
   Languages,
   Mail,
   MessageCircle,
   Moon,
   MoreHorizontal,
   PenTool,
+  RefreshCw,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -26,6 +32,7 @@ import {
 import { CREATION_MODES, creationModeLabel, runCreationMode, type WorkbenchNav } from "../constants/workbench-nav";
 import { FEEDBACK_MAILTO } from "./FeedbackLink";
 import { useTaskCenterStore } from "../store/task-center";
+import { getDesktopBridge, type YanzhouDesktopMeta } from "../lib/desktop-bridge";
 import { tr } from "../lib/app-language";
 import { cn } from "../lib/utils";
 
@@ -64,6 +71,13 @@ export function FloatingNavRail({
 }: FloatingNavRailProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const desktopBridge = getDesktopBridge();
+  const [desktopMeta, setDesktopMeta] = useState<YanzhouDesktopMeta | null>(null);
+
+  useEffect(() => {
+    if (!desktopBridge) return;
+    void desktopBridge.getMeta().then(setDesktopMeta).catch(() => undefined);
+  }, [desktopBridge]);
 
   const activeTaskCount = useTaskCenterStore(
     (s) => s.tasks.filter((t) => t.execution.status === "running" || t.execution.status === "processing").length,
@@ -104,7 +118,7 @@ export function FloatingNavRail({
     cn(
       "relative flex size-[58px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] leading-tight transition-colors select-none",
       active
-        ? "bg-[var(--ink)] text-[var(--base)] font-medium shadow-[var(--shadow-seg-active)]"
+        ? "yz-active-pill font-medium"
         : "text-[var(--sub)] hover:bg-[var(--soft)] hover:text-[var(--ink)]",
     );
 
@@ -153,7 +167,7 @@ export function FloatingNavRail({
           type="button"
           onClick={() => nav.toChat()}
           aria-current={isChatActive ? "page" : undefined}
-          title={tr("自由对话与记录", "Chat")}
+          title={tr("全局自由对话（跨作品灵感与记录，区别于单本书内的「构思」）", "Global freeform chat (across all works)")}
           data-action="nav-chat"
           className={railBtnClass(isChatActive)}
         >
@@ -375,6 +389,44 @@ export function FloatingNavRail({
                 <span>{tr("问题反馈", "Feedback")}</span>
               </a>
             </div>
+
+            {/* 原桌面顶部菜单项（仅在无边框 Electron 桌面版显示，不丢失任何桌面功能） */}
+            {desktopBridge && (
+              <div className="space-y-0.5 pt-0.5">
+                <div className="px-3 py-1 text-[11px] font-medium text-[var(--sub)]">{tr("桌面与备份", "Desktop & Backup")}</div>
+                <button type="button" onClick={() => { setMoreOpen(false); void desktopBridge.openWorkspace(); }} className={menuItemClass}>
+                  <FolderOpen size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{tr("打开作品文件夹", "Open library folder")}</span>
+                </button>
+                <button type="button" onClick={() => { setMoreOpen(false); void desktopBridge.backup(); }} className={menuItemClass}>
+                  <Download size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{tr("备份作品", "Backup library")}</span>
+                </button>
+                <button type="button" onClick={() => { setMoreOpen(false); void desktopBridge.restore(); }} className={menuItemClass}>
+                  <RotateCcw size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{tr("从备份恢复", "Restore backup")}</span>
+                </button>
+                <button type="button" onClick={() => { setMoreOpen(false); void desktopBridge.openGuide(); }} className={menuItemClass}>
+                  <BookOpen size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{tr("中文快速上手", "Quick start guide")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void desktopBridge.openUpdater(desktopMeta?.autoUpdate ? "check" : "info");
+                  }}
+                  className={menuItemClass}
+                >
+                  <RefreshCw size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{desktopMeta?.autoUpdate ? tr("检查更新…", "Check for updates…") : tr("版本与升级", "Version & upgrades")}</span>
+                </button>
+                <button type="button" onClick={() => { setMoreOpen(false); void desktopBridge.showAbout(); }} className={menuItemClass}>
+                  <Info size={14} className="text-[var(--sub)]" aria-hidden="true" />
+                  <span>{tr("关于与许可证", "About & license")}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -46,6 +46,8 @@ import { postApi, putApi, useApi } from "./hooks/use-api";
 import { notify } from "./store/ui-feedback";
 import { useTaskCenterStore } from "./store/task-center";
 import { getBookReadingMemory } from "./lib/reading-memory";
+import { getDesktopBridge } from "./lib/desktop-bridge";
+import { Minus, Square, Copy, X as CloseIcon } from "lucide-react";
 
 export type { HashRoute as Route } from "./hooks/use-hash-route";
 
@@ -170,7 +172,7 @@ function BookFloatingTabs({
         ariaLabel={tr("作品视图切换", "Work view tabs")}
         options={[
           { id: "prose", label: tr("正文", "Prose") },
-          { id: "chat", label: tr("讨论", "Discuss") },
+          { id: "chat", label: tr("构思", "Plot") },
           { id: "truth", label: tr("设定", "Lore") },
           { id: "analytics", label: tr("分析", "Stats") },
         ]}
@@ -200,6 +202,14 @@ export function App() {
   const previousActiveKeyRef = useRef<string | null>(null);
 
   const isDark = theme === "dark";
+  const desktopBridge = getDesktopBridge();
+  const [desktopMaximized, setDesktopMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!desktopBridge) return undefined;
+    void desktopBridge.isMaximized().then(setDesktopMaximized).catch(() => undefined);
+    return desktopBridge.onMaximizedChange(setDesktopMaximized);
+  }, [desktopBridge]);
 
   useEffect(() => {
     setAppLanguage(currentLang);
@@ -416,7 +426,7 @@ export function App() {
 
   const renderPage = (resident: ResidentPage, isActive: boolean) => {
     const pageRoute = resident.route;
-    const fill = "flex h-full min-h-0 w-full min-w-0 overflow-hidden";
+    const fill = "flex h-full min-h-0 w-full min-w-0";
     const glassFill = "yz-island flex h-full min-h-0 w-full min-w-0 overflow-hidden";
     const flowPad = "mx-auto w-full max-w-[1200px]";
     const glassFlow = "mx-auto w-full max-w-[1160px] yz-island p-6 sm:p-8";
@@ -598,11 +608,47 @@ export function App() {
 
   return (
     <ErrorBoundary scope="app">
-      {/* 水上浮岛画布：14px 外边距 + 14px 岛距，无顶栏、无底栏、无分区分割线 */}
+      {/* 水上浮岛画布：14px 外边距 + 14px 岛距，无顶栏、无底栏、无分区分割线，中间容器不裁剪投影 */}
       <div
         aria-label="砚舟小说工作台"
         className="yz-water-stage relative flex h-screen w-screen gap-[14px] overflow-hidden p-[14px] text-[var(--ink)] font-sans"
       >
+        {/* Electron 无边框窗口顶部隐形拖曳条 + 右上极轻窗口三键（仅桌面壳内显示） */}
+        {desktopBridge && (
+          <>
+            <div aria-hidden="true" className="yz-window-drag fixed inset-x-0 top-0 z-40 h-[14px]" />
+            <div className="yz-window-nodrag fixed top-[10px] right-[14px] z-50 inline-flex items-center gap-1 rounded-full bg-[var(--glass)] px-1.5 py-1 border border-[var(--edge)] backdrop-blur-md">
+              <button
+                type="button"
+                aria-label={tr("最小化", "Minimize")}
+                title={tr("最小化", "Minimize")}
+                onClick={() => void desktopBridge.minimize()}
+                className="inline-flex size-6 items-center justify-center rounded-full text-[var(--sub)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--ink)]"
+              >
+                <Minus size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={desktopMaximized ? tr("还原窗口", "Restore") : tr("最大化", "Maximize")}
+                title={desktopMaximized ? tr("还原窗口", "Restore") : tr("最大化", "Maximize")}
+                onClick={() => void desktopBridge.toggleMaximize()}
+                className="inline-flex size-6 items-center justify-center rounded-full text-[var(--sub)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--ink)]"
+              >
+                {desktopMaximized ? <Copy size={11} aria-hidden="true" /> : <Square size={11} aria-hidden="true" />}
+              </button>
+              <button
+                type="button"
+                aria-label={tr("关闭窗口", "Close")}
+                title={tr("关闭窗口", "Close")}
+                onClick={() => void desktopBridge.close()}
+                className="inline-flex size-6 items-center justify-center rounded-full text-[var(--sub)] transition-colors hover:bg-[#c45750] hover:text-white"
+              >
+                <CloseIcon size={12} aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
+
         <FloatingNavRail
           nav={nav}
           activePage={activePage}
@@ -617,13 +663,13 @@ export function App() {
           onWritingClick={handleWritingNavClick}
         />
 
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
-          {/* 非章节页的作品视图（对话/设定/分析/目录）在顶部居中展示胶囊分段控件；章节页内部自己将其置于居中主列顶部 */}
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+          {/* 非章节页的作品视图（构思/设定/分析/目录）在顶部居中展示胶囊分段控件；章节页内部自己将其置于居中主列顶部 */}
           {showBookFloatingTabs && contextBookId && (
             <BookFloatingTabs route={route} bookId={contextBookId} />
           )}
 
-          <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+          <main className="relative min-h-0 min-w-0 flex-1">
             {residents.map((resident) => {
               const isActive = resident.key === activeKey;
               const pageRoute = isActive ? route : resident.route;
@@ -644,8 +690,8 @@ export function App() {
                   }}
                   className={
                     isChapterSlot
-                      ? `absolute inset-0 overflow-hidden ${isActive ? "page-enter" : "page-hidden"}`
-                      : `absolute inset-0 overflow-y-auto overflow-x-hidden ${isActive ? "page-enter" : "page-hidden"}`
+                      ? `absolute inset-0 ${isActive ? "page-enter" : "page-hidden"}`
+                      : `absolute -inset-[14px] overflow-y-auto overflow-x-hidden p-[14px] ${isActive ? "page-enter" : "page-hidden"}`
                   }
                 >
                   <ErrorBoundary scope="page" resetKey={resident.key}>
@@ -656,9 +702,9 @@ export function App() {
             })}
           </main>
 
-          {/* 非写作页：左下角唯一模型切换浮岛胶囊（写作页由墨岛独占，保证一屏只有一个） */}
+          {/* 非写作页：左下角唯一模型切换浮岛胶囊，左缘精准对齐书架标题与首张封面 */}
           {!isChapterRoute && (
-            <div className="pointer-events-none fixed bottom-[30px] left-[128px] z-30">
+            <div className="pointer-events-none fixed bottom-[28px] left-[136px] z-30">
               <div className="pointer-events-auto">
                 <ModelQuickTrigger compact />
               </div>
@@ -666,7 +712,7 @@ export function App() {
           )}
         </div>
 
-        <ModelSwitcherModal onNavigateServices={nav.toServices} />
+        <ModelSwitcherModal anchor={isChapterRoute ? "dock" : "bottom-left"} onNavigateServices={nav.toServices} />
         <CommandPalette
           open={paletteOpen}
           onOpenChange={setPaletteOpen}

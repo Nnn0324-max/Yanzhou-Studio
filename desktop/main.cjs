@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, Menu, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } = require("electron");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { existsSync, mkdirSync } = require("node:fs");
 const { createRequire } = require("node:module");
@@ -115,42 +115,68 @@ function guarded(action) {
   return () => { void action().catch((error) => dialog.showErrorBox(edition, error.message)); };
 }
 
-function installMenu() {
-  const versionLabel = updater?.meta ? `${updater.meta.version}（${updater.meta.editionLabel}）` : app.getVersion();
-  const helpSubmenu = [
-    { label: "中文快速上手", click: guarded(async () => { await shell.openPath(guideFile); }) },
-    { label: "故障自检", click: () => window?.loadURL(`${window.webContents.getURL().split("#")[0]}#/doctor`) },
-    { label: "问题反馈...", click: guarded(async () => { await shell.openExternal("mailto:contact@fossradar.com?subject=" + encodeURIComponent("砚舟小说工作台反馈")); }) },
-  ];
-  if (updater?.meta?.autoUpdate) {
-    helpSubmenu.push(
-      { type: "separator" },
-      { label: "检查更新...", click: () => updater.openUpdaterWindow("check") },
-      { label: "设置更新口令...", click: () => updater.openUpdaterWindow("key") },
-    );
-  } else {
-    helpSubmenu.push(
-      { label: "版本与升级", click: () => updater.openUpdaterWindow("info") },
-    );
-  }
-  helpSubmenu.push(
-    { type: "separator" },
-    { label: "关于与许可证", click: () => dialog.showMessageBox(window, { type: "info", message: `${edition} ${versionLabel}`, detail: `本软件按 GNU AGPL-3.0-only 许可分发。\n内置 InkOS 2.0.0 生产内核（提交 ${productionCoreCommit}）和 InkOS 1.8.0 兼容内核（提交 ${sourceCommit}）。\n对应完整源码、构建说明与许可证随发行包提供。安装目录附 LICENSE 和第三方许可证。\n问题反馈：contact@fossradar.com` }) },
-  );
+function getVersionLabel() {
+  return updater?.meta ? `${updater.meta.version}（${updater.meta.editionLabel}）` : app.getVersion();
+}
 
-  Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: "作品", submenu: [
-      { label: "打开作品文件夹", click: guarded(async () => { const error = await shell.openPath(workspace); if (error) throw new Error(error); }) },
-      { label: "备份作品", click: guarded(backup) },
-      { label: "从备份恢复", click: guarded(restore) },
-      { type: "separator" }, { label: "退出", role: "quit" },
-    ] },
-    { label: "编辑", submenu: [
-      { label: "撤销", role: "undo" }, { label: "重做", role: "redo" }, { type: "separator" },
-      { label: "剪切", role: "cut" }, { label: "复制", role: "copy" }, { label: "粘贴", role: "paste" }, { label: "全选", role: "selectAll" },
-    ] },
-    { label: "帮助", submenu: helpSubmenu },
-  ]));
+function showAboutDialog() {
+  const versionLabel = getVersionLabel();
+  return dialog.showMessageBox(window, {
+    type: "info",
+    message: `${edition} ${versionLabel}`,
+    detail: `本软件按 GNU AGPL-3.0-only 许可分发。\n内置 InkOS 2.0.0 生产内核（提交 ${productionCoreCommit}）和 InkOS 1.8.0 兼容内核（提交 ${sourceCommit}）。\n对应完整源码、构建说明与许可证随发行包提供。安装目录附 LICENSE 和第三方许可证。\n问题反馈：contact@fossradar.com`,
+  });
+}
+
+function registerDesktopIpc() {
+  const handlers = {
+    "desktop:window-minimize": () => { window?.minimize(); },
+    "desktop:window-toggle-maximize": () => {
+      if (!window || window.isDestroyed()) return false;
+      if (window.isMaximized()) window.unmaximize();
+      else window.maximize();
+      return window.isMaximized();
+    },
+    "desktop:window-close": () => { window?.close(); },
+    "desktop:window-is-maximized": () => Boolean(window && !window.isDestroyed() && window.isMaximized()),
+    "desktop:get-meta": () => ({
+      edition,
+      versionLabel: getVersionLabel(),
+      autoUpdate: Boolean(updater?.meta?.autoUpdate),
+    }),
+    "desktop:open-workspace": async () => {
+      const error = await shell.openPath(workspace);
+      if (error) throw new Error(error);
+    },
+    "desktop:backup": async () => { await backup(); },
+    "desktop:restore": async () => { await restore(); },
+    "desktop:open-guide": async () => {
+      const error = await shell.openPath(guideFile);
+      if (error) throw new Error(error);
+    },
+    "desktop:open-updater": (_event, mode) => {
+      const safeMode = mode === "check" || mode === "key" || mode === "info" ? mode : (updater?.meta?.autoUpdate ? "check" : "info");
+      updater?.openUpdaterWindow(safeMode);
+    },
+    "desktop:show-about": async () => { await showAboutDialog(); },
+  };
+  for (const [channel, fn] of Object.entries(handlers)) {
+    ipcMain.removeHandler(channel);
+    ipcMain.handle(channel, async (event, ...args) => {
+      try {
+        return await fn(event, ...args);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        dialog.showErrorBox(edition, message);
+        throw error;
+      }
+    });
+  }
+}
+
+function installMenu() {
+  // 无边框浮岛窗口：移除顶部原生黑菜单栏，菜单项已迁入应用左栏「更多」，同时保留通用编辑快捷键支持
+  Menu.setApplicationMenu(null);
 }
 
 async function start() {
@@ -217,9 +243,29 @@ async function start() {
     checkIdle,
   });
   const windowTitle = updater.meta.autoUpdate ? `${edition}（自动更新版）` : edition;
-  window = new BrowserWindow({ title: windowTitle, icon: resourceFile("icon.ico"), width: 1280, height: 850, minWidth: 820, minHeight: 630, show: false,
-    webPreferences: { session: viewSession, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  window = new BrowserWindow({
+    title: windowTitle,
+    icon: resourceFile("icon.ico"),
+    width: 1280,
+    height: 850,
+    minWidth: 820,
+    minHeight: 630,
+    frame: false,
+    autoHideMenuBar: true,
+    backgroundColor: "#e9f0f1",
+    show: false,
+    webPreferences: {
+      preload: join(__dirname, "preload.cjs"),
+      session: viewSession,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
   window.on("ready-to-show", () => window.show());
+  window.on("maximize", () => window?.webContents?.send("desktop:maximized", true));
+  window.on("unmaximize", () => window?.webContents?.send("desktop:maximized", false));
+  registerDesktopIpc();
   window.webContents.on("page-title-updated", (event) => event.preventDefault());
   window.webContents.on("will-navigate", (event, url) => {
     let parsed;

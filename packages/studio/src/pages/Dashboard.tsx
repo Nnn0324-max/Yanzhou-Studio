@@ -111,7 +111,9 @@ function BookMenu({ bookId, bookTitle, chaptersWritten, isWriting, onWriteNext, 
           aria-label={tr(`更多操作：${bookTitle}`, `More actions for ${bookTitle}`)}
           title={tr(`更多操作：${bookTitle}`, `More actions for ${bookTitle}`)}
           data-no-press
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--paper)]/65 text-[var(--ink)] opacity-75 backdrop-blur-sm transition-all hover:bg-[var(--paper)] hover:opacity-100 disabled:opacity-40"
+          className={`inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--paper)]/80 text-[var(--ink)] backdrop-blur-sm transition-opacity hover:bg-[var(--paper)] disabled:opacity-40 ${
+            open ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          }`}
         >
           <MoreVertical size={15} aria-hidden="true" />
         </DropdownMenuTrigger>
@@ -395,7 +397,7 @@ export function Dashboard({
   );
 
   const bookStatusLabel = (status: string): string =>
-    status === "active" ? t("book.statusActive") :
+    status === "active" ? tr("创作中", "Writing") :
     status === "paused" ? t("book.statusPaused") :
     status === "outlining" ? t("book.statusOutlining") :
     status === "completed" ? t("book.statusCompleted") :
