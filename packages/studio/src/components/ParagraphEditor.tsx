@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -24,6 +24,7 @@ interface ParagraphRowProps {
   readonly index: number;
   readonly fontClass: string;
   readonly isActive: boolean;
+  readonly inAiGroup: boolean;
   readonly suggestions: ReadonlyArray<ParagraphSuggestion>;
   readonly onChangeText: (paragraphId: string, nextText: string) => void;
   readonly onFocusParagraph: (paragraphId: string, index: number, caretOffset: number) => void;
@@ -39,16 +40,17 @@ interface ParagraphRowProps {
 
 /**
  * 单段编辑器（React.memo 隔离）：
- * 1. 已完成段直接可编辑；正在生成的末段只读并显示闪烁光标；
- * 2. 内部处理中文 IME compositionStart/compositionEnd，组词期间锁定本地值，绝不被外部流式刷新打断；
- * 3. 使用 CSS Grid 影子层自动撑高，避免 2 万字文档反复触发 scrollHeight 重排；
- * 4. 只有本段 props 变化时才重渲染，流式追加末段时前文所有段零重渲染、光标/选区零抖动。
+ * - 已完成段立刻可编辑，正在生成的末段只读 + 闪烁光标；
+ * - 内部处理中文 IME compositionStart/compositionEnd，组词期间绝不被外部流式刷新打断；
+ * - 使用 CSS Grid 影子层自动撑高，零 scrollHeight 抖动，首行两字缩进（宋体 17px/2.15）；
+ * - 无左侧色条、无嵌套边框，连续 AI 未确认段落由外层合并为一块圆角淡色块。
  */
 const ParagraphRow = memo(function ParagraphRow({
   block,
   index,
   fontClass,
   isActive,
+  inAiGroup,
   suggestions,
   onChangeText,
   onFocusParagraph,
@@ -73,7 +75,6 @@ const ParagraphRow = memo(function ParagraphRow({
     [block.id, registerTextareaRef],
   );
 
-  // 非组词态时与外部状态对齐（例如 Ctrl+Z 撤销或接受建议）
   useEffect(() => {
     if (!composingRef.current && localDraft !== null && localDraft === block.text) {
       setLocalDraft(null);
@@ -111,17 +112,11 @@ const ParagraphRow = memo(function ParagraphRow({
       <div
         data-paragraph-id={block.id}
         data-paragraph-state="streaming"
-        className="group relative rounded-[4px] px-4 py-2 yz-ai-unconfirmed transition-colors"
+        className="group relative py-1"
       >
-        <div className="mb-1 flex items-center justify-between text-[11px] text-ink-accent">
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <Sparkles size={11} className="animate-pulse" aria-hidden="true" />
-            {tr("正在撰写此段…", "Streaming paragraph…")}
-          </span>
-        </div>
         <p
           className={cn(
-            "whitespace-pre-wrap break-words text-[17px] leading-[1.92] text-foreground select-text",
+            "whitespace-pre-wrap break-words indent-[2em] text-[17px] leading-[2.15] text-[var(--ink)] select-text",
             fontClass,
           )}
         >
@@ -137,44 +132,32 @@ const ParagraphRow = memo(function ParagraphRow({
       data-paragraph-id={block.id}
       data-paragraph-state={block.editedByUser ? "user-edited" : block.source}
       className={cn(
-        "group relative rounded-[4px] px-4 py-2 transition-colors",
-        block.source === "ai-unconfirmed" && !block.editedByUser && "yz-ai-unconfirmed",
-        block.editedByUser && "yz-user-edited bg-transparent",
-        isActive && !block.editedByUser && block.source !== "ai-unconfirmed" && "bg-secondary/25",
+        "group relative transition-colors",
+        !inAiGroup && "py-0.5",
+        inAiGroup && "py-0.5",
+        isActive && !inAiGroup && "rounded-[14px]",
       )}
     >
-      {/* 轻量角标：仅在已手动修改或 hover/聚焦时轻显，位于左上微行避免遮压首行文字 */}
-      <div
-        className={cn(
-          "mb-0.5 flex items-center justify-between text-[10px] leading-4 select-none transition-opacity",
-          block.editedByUser
-            ? "opacity-80 group-hover:opacity-100"
-            : isActive
-              ? "opacity-75"
-              : "h-0 overflow-hidden opacity-0 group-hover:h-4 group-hover:opacity-85",
-        )}
-      >
-        {block.editedByUser ? (
-          <span className="inline-flex items-center gap-1 font-medium text-[var(--color-complete)]">
-            <Lock size={9} aria-hidden="true" />
-            {tr("已手动修改", "Edited")}
-          </span>
-        ) : block.source === "ai-unconfirmed" ? (
-          <span className="font-medium text-ink-accent/80">
-            {tr("AI 待定稿", "AI draft")}
-          </span>
-        ) : <span />}
-        <span className="tabular-nums text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100">
-          {tr(`第 ${index + 1} 段 · ${displayValue.trim().length} 字`, `P${index + 1} · ${displayValue.trim().length}`)}
+      {/* 极轻的右上角态标：仅在手改段 hover/聚焦时轻显，保持纸面纯粹无噪 */}
+      {block.editedByUser && (
+        <span
+          title={tr("已手动修改，自动步骤不会覆盖", "Edited by you — protected from overwrite")}
+          className={cn(
+            "pointer-events-none absolute -top-2 right-0 inline-flex items-center gap-1 rounded-full bg-[var(--color-status-success-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--color-complete)] select-none transition-opacity",
+            isActive ? "opacity-90" : "opacity-0 group-hover:opacity-90",
+          )}
+        >
+          <Lock size={9} aria-hidden="true" />
+          {tr("已修改", "Edited")}
         </span>
-      </div>
+      )}
 
-      {/* Grid 影子层自动撑高，零 scrollHeight 抖动，原地无框编辑，完全保留原生 textarea 光标与中文 IME */}
+      {/* Grid 影子层自动撑高，原地无框编辑，保留原生光标与中文 IME */}
       <div className="grid">
         <div
           aria-hidden="true"
           className={cn(
-            "invisible col-start-1 row-start-1 whitespace-pre-wrap break-words py-0.5 text-[17px] leading-[1.92]",
+            "invisible col-start-1 row-start-1 whitespace-pre-wrap break-words indent-[2em] text-[17px] leading-[2.15]",
             fontClass,
           )}
         >
@@ -213,18 +196,15 @@ const ParagraphRow = memo(function ParagraphRow({
           onMouseUp={reportSelection}
           onKeyUp={reportSelection}
           onKeyDown={(e) => {
-            // 中文输入法组词期间绝不拦截任何快捷键
             if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) {
               return;
             }
-            // Ctrl+Z / Ctrl+Shift+Z 走独立用户撤销栈（只撤销用户改动，不撤销 AI 流式追加）
             if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "z") {
               e.preventDefault();
               if (e.shiftKey) onRedoRequest();
               else onUndoRequest();
               return;
             }
-            // Enter 按光标拆分为新段落（Shift+Enter 保留段内换行）
             if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
               e.preventDefault();
               const el = e.currentTarget;
@@ -234,55 +214,54 @@ const ParagraphRow = memo(function ParagraphRow({
               onSplitParagraph(block.id, before, after);
               return;
             }
-            // 空段首按 Backspace 删除空段
             if (e.key === "Backspace" && e.currentTarget.value === "") {
               e.preventDefault();
               onRemoveEmptyParagraph(block.id, index);
             }
           }}
           className={cn(
-            "yz-para-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent py-0.5 text-[17px] leading-[1.92] text-foreground outline-none focus:ring-0",
+            "yz-para-textarea col-start-1 row-start-1 w-full resize-none overflow-hidden border-0 bg-transparent indent-[2em] text-[17px] leading-[2.15] text-[var(--ink)] outline-none focus:ring-0",
             fontClass,
           )}
         />
       </div>
 
-      {/* 逐段审稿 / 修订建议（原文与建议对照，接受或忽略，绝不整章覆盖） */}
+      {/* 逐段审稿 / 修订建议（圆角淡色卡片，接受或忽略，绝不整章覆盖） */}
       {pendingSuggestions.length > 0 && (
-        <div className="mt-2 space-y-2">
+        <div className="mt-3 space-y-2">
           {pendingSuggestions.map((sug) => (
             <div
               key={sug.id}
               data-testid={`paragraph-suggestion-${sug.id}`}
-              className="rounded-[4px] border border-[var(--color-border-default)] bg-[var(--color-surface-overlay)] p-3 text-xs shadow-[var(--shadow-sm)]"
+              className="rounded-[20px] bg-[var(--soft)] p-4 text-xs space-y-3"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border-subtle)] pb-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <AlertCircle
                     size={13}
                     className={sug.severity === "critical" ? "text-danger-text" : "text-[var(--color-status-warning-text)]"}
                     aria-hidden="true"
                   />
-                  <span className="font-semibold text-foreground">{sug.category}</span>
-                  <span className="text-muted-foreground">· {sug.reason}</span>
+                  <span className="font-semibold text-[var(--ink)]">{sug.category}</span>
+                  <span className="text-[var(--sub)]">· {sug.reason}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => onAcceptSuggestion(sug, block.editedByUser)}
                     data-action="accept-suggestion"
-                    className="yz-btn yz-btn-secondary h-6 px-2 text-xs text-[var(--color-complete)]"
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--color-status-success-surface)] px-3 text-xs font-medium text-[var(--color-complete)] transition-colors hover:brightness-95"
                   >
                     <Check size={12} aria-hidden="true" />
                     {block.editedByUser
-                      ? tr("你已改过此段 · 仍采纳", "Edited · Apply anyway")
+                      ? tr("你已改过 · 仍采纳", "Edited · Apply")
                       : tr("接受建议", "Accept")}
                   </button>
                   <button
                     type="button"
                     onClick={() => onIgnoreSuggestion(sug.id)}
                     data-action="ignore-suggestion"
-                    className="yz-btn yz-btn-ghost h-6 px-2 text-xs"
+                    className="inline-flex h-7 items-center gap-1 rounded-full px-3 text-xs text-[var(--sub)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--ink)]"
                   >
                     <X size={12} aria-hidden="true" />
                     {tr("忽略", "Ignore")}
@@ -290,16 +269,16 @@ const ParagraphRow = memo(function ParagraphRow({
                 </div>
               </div>
 
-              <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                <div className="rounded-[4px] bg-[var(--color-status-danger-surface)]/75 p-2">
-                  <div className="mb-1 text-[10px] font-semibold text-danger-text">{tr("原文", "Original")}</div>
-                  <p className={cn("whitespace-pre-wrap break-words text-[14px] leading-6 text-foreground/85", fontClass)}>
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="rounded-[14px] bg-[var(--color-status-danger-surface)] p-3">
+                  <div className="mb-1 text-[11px] font-semibold text-danger-text">{tr("原文", "Original")}</div>
+                  <p className={cn("whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--ink)]/85", fontClass)}>
                     {block.text}
                   </p>
                 </div>
-                <div className="rounded-[4px] bg-[var(--color-status-success-surface)]/80 p-2">
-                  <div className="mb-1 text-[10px] font-semibold text-[var(--color-complete)]">{tr("修改建议", "Suggested")}</div>
-                  <p className={cn("whitespace-pre-wrap break-words text-[14px] leading-6 text-foreground", fontClass)}>
+                <div className="rounded-[14px] bg-[var(--color-status-success-surface)] p-3">
+                  <div className="mb-1 text-[11px] font-semibold text-[var(--color-complete)]">{tr("修改建议", "Suggested")}</div>
+                  <p className={cn("whitespace-pre-wrap break-words text-[14px] leading-6 text-[var(--ink)]", fontClass)}>
                     {sug.suggestedText}
                   </p>
                 </div>
@@ -331,6 +310,36 @@ export interface ParagraphEditorProps {
   readonly registerTextareaRef: (paragraphId: string, el: HTMLTextAreaElement | null) => void;
 }
 
+interface ParagraphRenderGroup {
+  readonly kind: "ai-unconfirmed" | "plain";
+  readonly key: string;
+  readonly items: ReadonlyArray<{ readonly block: ParagraphBlock; readonly index: number }>;
+}
+
+/**
+ * 将连续的 AI 未确认段落（含正在流式生成的末段）合并为同一块圆角淡色块，
+ * 不使用左侧色条，保持稿纸视觉连贯柔和。
+ */
+function groupParagraphBlocks(blocks: ReadonlyArray<ParagraphBlock>): ReadonlyArray<ParagraphRenderGroup> {
+  const groups: ParagraphRenderGroup[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i]!;
+    const isAiTint = (block.source === "ai-unconfirmed" && !block.editedByUser) || block.streaming;
+    const kind: ParagraphRenderGroup["kind"] = isAiTint ? "ai-unconfirmed" : "plain";
+    const last = groups[groups.length - 1];
+    if (last && last.kind === kind && kind === "ai-unconfirmed") {
+      (last.items as Array<{ block: ParagraphBlock; index: number }>).push({ block, index: i });
+    } else {
+      groups.push({
+        kind,
+        key: `${kind}-${block.id}`,
+        items: [{ block, index: i }],
+      });
+    }
+  }
+  return groups;
+}
+
 export function ParagraphEditor({
   blocks,
   fontClass,
@@ -349,31 +358,35 @@ export function ParagraphEditor({
   onRedoRequest,
   registerTextareaRef,
 }: ParagraphEditorProps) {
-  // 按 paragraphId 分组建议，避免传给未关联段落破坏 memo
-  const suggestionsByParagraph = new Map<string, ParagraphSuggestion[]>();
-  for (const s of suggestions) {
-    if (s.status !== "pending") continue;
-    const list = suggestionsByParagraph.get(s.paragraphId);
-    if (list) list.push(s);
-    else suggestionsByParagraph.set(s.paragraphId, [s]);
-  }
-  const emptySuggestions: ReadonlyArray<ParagraphSuggestion> = [];
+  const suggestionsByParagraph = useMemo(() => {
+    const map = new Map<string, ParagraphSuggestion[]>();
+    for (const s of suggestions) {
+      if (s.status !== "pending") continue;
+      const list = map.get(s.paragraphId);
+      if (list) list.push(s);
+      else map.set(s.paragraphId, [s]);
+    }
+    return map;
+  }, [suggestions]);
+  const emptySuggestions: ReadonlyArray<ParagraphSuggestion> = useMemo(() => [], []);
+
+  const groups = useMemo(() => groupParagraphBlocks(blocks), [blocks]);
 
   if (blocks.length === 0) {
     return (
-      <div className="py-10 text-center space-y-3">
-        <p className="text-sm text-muted-foreground">
+      <div className="py-14 text-center space-y-4">
+        <p className="text-[14px] text-[var(--sub)]">
           {isStreaming
             ? tr("AI 正在构思开篇，第一段生成后即可直接编辑…", "AI is composing the opening…")
-            : tr("本章尚无正文。点击上方「写本章 / 续写」，或直接新增段落开始写作。", "No text yet. Generate this chapter or add a paragraph to start writing.")}
+            : tr("本章尚无正文。点击下方墨岛「写本章」，或直接新增段落开写。", "No prose yet. Click Write in the Ink Dock below, or start typing.")}
         </p>
         {!isStreaming && (
           <button
             type="button"
             onClick={onAppendEmptyParagraph}
-            className="yz-btn yz-btn-outline h-8 text-xs"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-[var(--soft)] px-4 text-[13px] font-medium text-[var(--ink)] transition-colors hover:bg-[var(--tint)]"
           >
-            <Plus size={13} aria-hidden="true" />
+            <Plus size={14} aria-hidden="true" />
             {tr("手动开始写第一段", "Write first paragraph")}
           </button>
         )}
@@ -383,34 +396,96 @@ export function ParagraphEditor({
 
   return (
     <div className="space-y-3" data-testid="paragraph-editor">
-      {blocks.map((block, index) => (
-        <ParagraphRow
-          key={block.id}
-          block={block}
-          index={index}
-          fontClass={fontClass}
-          isActive={block.id === activeParagraphId}
-          suggestions={suggestionsByParagraph.get(block.id) ?? emptySuggestions}
-          onChangeText={onChangeParagraph}
-          onFocusParagraph={onFocusParagraph}
-          onSelectText={onSelectText}
-          onSplitParagraph={onSplitParagraph}
-          onRemoveEmptyParagraph={onRemoveEmptyParagraph}
-          onAcceptSuggestion={onAcceptSuggestion}
-          onIgnoreSuggestion={onIgnoreSuggestion}
-          onUndoRequest={onUndoRequest}
-          onRedoRequest={onRedoRequest}
-          registerTextareaRef={registerTextareaRef}
-        />
-      ))}
+      {groups.map((group) => {
+        if (group.kind === "ai-unconfirmed") {
+          const hasStreaming = group.items.some((x) => x.block.streaming);
+          return (
+            <div
+              key={group.key}
+              data-testid="ai-unconfirmed-group"
+              className="yz-ai-group relative space-y-2.5"
+            >
+              <div className="flex items-center justify-between text-[10.5px] select-none pointer-events-none">
+                {hasStreaming ? (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--blue)]">
+                    <Sparkles size={11} className="animate-pulse" aria-hidden="true" />
+                    {tr("AI 正在流式续写…", "Streaming live…")}
+                  </span>
+                ) : (
+                  <span />
+                )}
+                {!hasStreaming && (
+                  <span className="text-[var(--sub)]/75">
+                    {tr("AI 续写 · 点击可改", "AI draft · click to edit")}
+                  </span>
+                )}
+              </div>
+              {group.items.map(({ block, index }) => (
+                <ParagraphRow
+                  key={block.id}
+                  block={block}
+                  index={index}
+                  fontClass={fontClass}
+                  isActive={block.id === activeParagraphId}
+                  inAiGroup
+                  suggestions={suggestionsByParagraph.get(block.id) ?? emptySuggestions}
+                  onChangeText={onChangeParagraph}
+                  onFocusParagraph={onFocusParagraph}
+                  onSelectText={onSelectText}
+                  onSplitParagraph={onSplitParagraph}
+                  onRemoveEmptyParagraph={onRemoveEmptyParagraph}
+                  onAcceptSuggestion={onAcceptSuggestion}
+                  onIgnoreSuggestion={onIgnoreSuggestion}
+                  onUndoRequest={onUndoRequest}
+                  onRedoRequest={onRedoRequest}
+                  registerTextareaRef={registerTextareaRef}
+                />
+              ))}
+            </div>
+          );
+        }
 
-      {!isStreaming && (
-        <div className="pt-2">
+        const item = group.items[0]!;
+        return (
+          <ParagraphRow
+            key={item.block.id}
+            block={item.block}
+            index={item.index}
+            fontClass={fontClass}
+            isActive={item.block.id === activeParagraphId}
+            inAiGroup={false}
+            suggestions={suggestionsByParagraph.get(item.block.id) ?? emptySuggestions}
+            onChangeText={onChangeParagraph}
+            onFocusParagraph={onFocusParagraph}
+            onSelectText={onSelectText}
+            onSplitParagraph={onSplitParagraph}
+            onRemoveEmptyParagraph={onRemoveEmptyParagraph}
+            onAcceptSuggestion={onAcceptSuggestion}
+            onIgnoreSuggestion={onIgnoreSuggestion}
+            onUndoRequest={onUndoRequest}
+            onRedoRequest={onRedoRequest}
+            registerTextareaRef={registerTextareaRef}
+          />
+        );
+      })}
+
+      {isStreaming ? (
+        !blocks.some((b) => b.streaming) && (
+          <div
+            data-testid="writing-insertion-indicator"
+            className="flex items-center gap-2 pt-2 indent-[2em] text-xs text-[var(--sub)] select-none"
+          >
+            <span className="yz-ink-breathe inline-block size-2 rounded-full bg-[var(--blue)]" aria-hidden="true" />
+            <span>{tr("正在落笔，新段将从此处涌出…", "Composing next paragraph here…")}</span>
+          </div>
+        )
+      ) : (
+        <div className="pt-3">
           <button
             type="button"
             onClick={onAppendEmptyParagraph}
             data-action="append-paragraph"
-            className="inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground"
+            className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs text-[var(--sub)] transition-colors hover:bg-[var(--soft)] hover:text-[var(--ink)]"
           >
             <Plus size={13} aria-hidden="true" />
             {tr("新增段落", "Add paragraph")}

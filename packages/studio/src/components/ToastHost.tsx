@@ -3,8 +3,8 @@ import { AlertCircle, CheckCircle2, Info, Loader2, X } from "lucide-react";
 import { useUiFeedbackStore, type ToastItem } from "../store/ui-feedback";
 import { tr } from "../lib/app-language";
 
-const DEFAULT_DURATION_MS = 3500;
-const ERROR_DURATION_MS = 6500;
+const DEFAULT_DURATION_MS = 3200;
+const ERROR_DURATION_MS = 6000;
 
 function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly onDismiss: (id: string) => void }) {
   const duration = toast.durationMs ?? (toast.kind === "progress" ? 0 : toast.kind === "error" ? ERROR_DURATION_MS : DEFAULT_DURATION_MS);
@@ -15,12 +15,12 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
   }, [duration, onDismiss, toast.id]);
 
   const icon = toast.kind === "success"
-    ? <CheckCircle2 size={16} className="text-[var(--color-status-success-text)] shrink-0 mt-0.5" aria-hidden="true" />
+    ? <CheckCircle2 size={15} className="text-[var(--color-complete)] shrink-0" aria-hidden="true" />
     : toast.kind === "error"
-      ? <AlertCircle size={16} className="text-danger-text shrink-0 mt-0.5" aria-hidden="true" />
+      ? <AlertCircle size={15} className="text-danger-text shrink-0" aria-hidden="true" />
       : toast.kind === "progress"
-        ? <Loader2 size={16} className="text-ink-accent shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
-        : <Info size={16} className="text-ink-accent shrink-0 mt-0.5" aria-hidden="true" />;
+        ? <Loader2 size={15} className="text-[var(--blue)] shrink-0 animate-spin" aria-hidden="true" />
+        : <Info size={15} className="text-[var(--blue)] shrink-0" aria-hidden="true" />;
 
   const openAction = () => {
     if (!toast.action) return;
@@ -37,17 +37,21 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
       role={toast.kind === "error" ? "alert" : "status"}
       data-testid="ui-toast"
       data-kind={toast.kind}
-      className="toast-enter pointer-events-auto flex w-full items-start gap-2.5 rounded-lg border border-[var(--color-border-default)] bg-popover px-3 py-2.5 shadow-[var(--shadow-popover)] text-[13px]"
+      className="yz-toast-pill-enter yz-island-popover pointer-events-auto inline-flex max-w-[min(560px,calc(100vw-32px))] items-center gap-2.5 rounded-full px-4 py-2 text-[13px] text-[var(--ink)]"
     >
       {icon}
-      <div className="min-w-0 flex-1">
-        <div className="font-medium text-foreground leading-snug break-words">{toast.title}</div>
-        {toast.detail && <div className="mt-0.5 text-xs text-muted-foreground leading-relaxed break-words line-clamp-3">{toast.detail}</div>}
+      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="font-medium leading-snug">{toast.title}</span>
+        {toast.detail && (
+          <span className="text-xs leading-snug text-[var(--sub)]" title={toast.detail}>
+            {toast.detail}
+          </span>
+        )}
         {toast.action && (
           <button
             type="button"
             onClick={openAction}
-            className="mt-1.5 text-xs font-medium text-ink-accent hover:underline underline-offset-4"
+            className="text-xs font-medium text-[var(--blue)] hover:underline underline-offset-4"
           >
             {toast.action.label}
           </button>
@@ -57,20 +61,21 @@ function ToastCard({ toast, onDismiss }: { readonly toast: ToastItem; readonly o
         type="button"
         aria-label={tr("关闭提示", "Dismiss notification")}
         onClick={() => onDismiss(toast.id)}
-        className="p-1 -m-0.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors shrink-0"
+        className="inline-flex size-5 items-center justify-center rounded-full text-[var(--sub)] hover:bg-[var(--soft)] hover:text-[var(--ink)] transition-colors shrink-0"
       >
-        <X size={14} aria-hidden="true" />
+        <X size={12} aria-hidden="true" />
       </button>
     </div>
   );
 }
 
-/** 全局提示容器：锚定在右下角状态栏上方，绝不遮挡顶栏与右侧 AI 面板标签。 */
+/** 全局提示容器：位于顶部居中分段控件下方且避开稿纸顶边线（top-[74px]），绝不遮挡页签或骑线。 */
 export function ToastHost() {
   const toasts = useUiFeedbackStore((state) => state.toasts);
   const dismiss = useUiFeedbackStore((state) => state.dismiss);
+  if (toasts.length === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-10 right-4 z-[80] flex w-[min(340px,calc(100vw-24px))] flex-col items-stretch gap-2">
+    <div className="pointer-events-none fixed top-[74px] left-1/2 z-[95] -translate-x-1/2 flex flex-col items-center gap-2">
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={dismiss} />
       ))}

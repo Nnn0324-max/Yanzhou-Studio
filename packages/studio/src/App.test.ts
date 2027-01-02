@@ -46,12 +46,13 @@ describe("1.2.0 workbench shell", () => {
   it("keeps the hash router and language selector after removing onboarding", () => {
     expect(appSource).toContain("useHashRoute");
     expect(appSource).toContain("LanguageSelector");
-    expect(appSource).toContain('route.page === "dashboard"');
+    expect(appSource).toContain('case "dashboard"');
   });
 
   it("brands the shell as 砚舟小说工作台 and exposes the feedback entry", () => {
+    const railSource = readFileSync(new URL("./components/FloatingNavRail.tsx", import.meta.url), "utf8");
     expect(appSource).toContain("砚舟小说工作台");
     expect(appSource).not.toContain("InkOS Studio");
-    expect(appSource).toContain("FeedbackHeaderLink");
+    expect(railSource).toContain("FEEDBACK_MAILTO");
   });
 });
