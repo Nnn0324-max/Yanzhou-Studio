@@ -32,6 +32,9 @@ import { BookSidebar, BookSidebarToggle } from "./components/chat/BookSidebar";
 import { LiveStudio } from "./pages/LiveStudio";
 import { ToastHost } from "./components/ToastHost";
 import { CommandPalette } from "./components/CommandPalette";
+import { ModelSwitcherModal } from "./components/ModelQuickSwitcher";
+import { WorkbenchStatusBar } from "./components/WorkbenchStatusBar";
+import { useModelSwitcherStore } from "./store/model-switcher";
 import { InkosLogo } from "./components/InkosLogo";
 import { useSSE, useSSEStatus, type SSEMessage } from "./hooks/use-sse";
 import { useSessionEvents } from "./hooks/use-session-events";
@@ -397,6 +400,26 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        if (!e.repeat) useModelSwitcherStore.getState().toggleOpen();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === ".") {
+        const activeTask = useTaskCenterStore
+          .getState()
+          .tasks.find((task) => ["running", "processing", "cancelling"].includes(task.execution.status));
+        if (activeTask && !e.repeat) {
+          e.preventDefault();
+          void fetch(`/api/v1/tasks/${encodeURIComponent(activeTask.execution.id)}/stop`, { method: "POST" }).catch(() => undefined);
+          notify({
+            kind: "info",
+            title: tr("已请求停止当前任务", "Stop requested"),
+            detail: tr("已生成的内容已保留。", "Generated content preserved."),
+          });
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
         e.preventDefault();
         if (!e.repeat) setPaletteOpen((v) => !v);
@@ -549,7 +572,7 @@ export function App() {
       case "book-settings":
         return <div className={flowPad}><BookDetail bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} sse={sseStatus} active={isActive} /></div>;
       case "chapter":
-        return <div className="mx-auto w-full max-w-[1200px] px-5 py-5 md:px-8 md:py-7 lg:px-10"><ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} active={isActive} /></div>;
+        return <div className={fill}><ChapterReader bookId={pageRoute.bookId} chapterNumber={pageRoute.chapterNumber} nav={nav} theme={theme} t={t} active={isActive} /></div>;
       case "analytics":
         return <div className={flowPad}><Analytics bookId={pageRoute.bookId} nav={nav} theme={theme} t={t} /></div>;
       case "services":
@@ -833,6 +856,9 @@ export function App() {
           </div>
         </div>
 
+        <WorkbenchStatusBar sseConnected={sseStatus.connected} onOpenCreation={() => nav.toCreation()} />
+
+        <ModelSwitcherModal onNavigateServices={nav.toServices} />
         <CommandPalette
           open={paletteOpen}
           onOpenChange={setPaletteOpen}

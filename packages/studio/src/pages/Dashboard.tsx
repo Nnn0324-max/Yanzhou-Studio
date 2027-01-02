@@ -11,6 +11,7 @@ import { ConfirmDialog } from "../components/ConfirmDialog";
 import { FeedbackFooter } from "../components/FeedbackLink";
 import { notify } from "../store/ui-feedback";
 import { useTaskCenterStore } from "../store/task-center";
+import { getBookReadingMemory } from "../lib/reading-memory";
 import {
   PAGE_SIZE,
   DASHBOARD_SSE_REFRESH_DEBOUNCE_MS,
@@ -57,6 +58,7 @@ interface Nav {
   toServices: () => void;
   toBookCreateForm?: () => void;
   toTruth?: (id: string) => void;
+  toChapter?: (bookId: string, chapterNumber: number) => void;
 }
 
 function BookMenu({ bookId, bookTitle, nav, t, onOpenChange }: {
@@ -438,15 +440,13 @@ export function Dashboard({
           <h2 className="text-[18px] font-semibold text-foreground">{t("dash.noBooks")}</h2>
           <p className="mt-2 text-[13px] leading-6 text-muted-foreground">{t("dash.createFirst")}</p>
           <div className="mt-4 flex flex-wrap items-center gap-2">
-            <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-primary">
+            <button type="button" onClick={() => (nav.toBookCreateForm ? nav.toBookCreateForm() : nav.toBookCreate())} className="yz-btn yz-btn-primary">
               <Plus size={15} aria-hidden="true" />
               {t("nav.newBook")}
             </button>
-            {nav.toBookCreateForm && (
-              <button type="button" onClick={() => nav.toBookCreateForm?.()} className="yz-btn yz-btn-outline">
-                {tr("表单创建", "Create via form")}
-              </button>
-            )}
+            <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-outline">
+              {tr("对话创建", "Create via chat")}
+            </button>
           </div>
         </div>
       </div>
@@ -488,7 +488,7 @@ export function Dashboard({
                 type="search"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
-                placeholder={tr("搜索书名或类型…", "Search title or genre…")}
+                placeholder={tr("搜索作品名或题材…", "Search title or genre…")}
                 aria-label={tr("搜索作品", "Search books")}
                 className="yz-input h-8 w-44 pl-8 pr-7 sm:w-52"
               />
@@ -506,18 +506,16 @@ export function Dashboard({
             </div>
             <button
               type="button"
-              onClick={nav.toBookCreate}
+              onClick={() => (nav.toBookCreateForm ? nav.toBookCreateForm() : nav.toBookCreate())}
               className="yz-btn yz-btn-primary h-8"
               data-action="create-book"
             >
               <Plus size={15} aria-hidden="true" />
               {t("nav.newBook")}
             </button>
-            {nav.toBookCreateForm && (
-              <button type="button" onClick={() => nav.toBookCreateForm?.()} className="yz-btn yz-btn-outline h-8">
-                {tr("表单创建", "Form")}
-              </button>
-            )}
+            <button type="button" onClick={nav.toBookCreate} className="yz-btn yz-btn-outline h-8">
+              {tr("对话创建", "Chat")}
+            </button>
           </>
         }
       />
@@ -625,12 +623,12 @@ export function Dashboard({
               </button>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-xl border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] shadow-[var(--shadow-sm)]" data-testid="library-grid">
+            <div className="overflow-hidden rounded-[4px] border border-[var(--color-border-default)] bg-[var(--color-surface-raised)] shadow-[var(--shadow-sm)]" data-testid="library-grid">
               <div
                 aria-hidden="true"
                 className="grid grid-cols-[minmax(0,1fr)_56px_88px_192px] items-center border-b border-[var(--color-border-default)] bg-rail/60 text-xs font-medium text-muted-foreground lg:grid-cols-[minmax(0,1fr)_112px_64px_96px_192px]"
               >
-                <span className="px-4 py-2.5 text-left">{tr("书名", "Title")}</span>
+                <span className="px-4 py-2.5 text-left">{tr("作品名", "Title")}</span>
                 <span className="hidden px-3 py-2.5 text-left lg:block">{tr("题材", "Genre")}</span>
                 <span className="px-2 py-2.5 text-right">{t("dash.chapters")}</span>
                 <span className="px-2 py-2.5 text-left">{t("book.status")}</span>
@@ -640,6 +638,8 @@ export function Dashboard({
                 {visibleBooks.map((book) => {
                   const activeTask = activeTaskByBookId.get(book.id);
                   const isWriting = writingBooks.has(book.id) || activeTaskBookIds.has(book.id) || startingBookIds.includes(book.id);
+                  const readingMem = getBookReadingMemory(book.id);
+                  const resumeChapter = readingMem?.lastChapterNumber ?? (book.chaptersWritten > 0 ? book.chaptersWritten : null);
                   return (
                     <div
                       key={book.id}
@@ -666,6 +666,18 @@ export function Dashboard({
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
                             <span className="lg:hidden">{localizeGenre(book.genre, uiLang)}</span>
+                            {resumeChapter && nav.toChapter && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => nav.toChapter?.(book.id, resumeChapter)}
+                                  className="font-medium text-ink-accent hover:underline underline-offset-2"
+                                >
+                                  {tr(`继续第 ${resumeChapter} 章`, `Continue Ch.${resumeChapter}`)}
+                                </button>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => nav.toBookSettings(book.id)}

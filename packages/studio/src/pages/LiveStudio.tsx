@@ -491,6 +491,7 @@ export function LiveStudio({
         state?: "generating" | "candidate" | "saved";
         delta?: string;
         content?: string;
+        text?: string;
         beforeContent?: string;
         afterContent?: string;
         phase?: string;
@@ -507,7 +508,7 @@ export function LiveStudio({
           chapterNumber: data?.chapterNumber,
           state: data?.state,
           delta: data?.delta,
-          content: data?.content,
+          content: data?.content ?? data?.text,
           beforeContent: data?.beforeContent,
           afterContent: data?.afterContent,
           phase: data?.phase,

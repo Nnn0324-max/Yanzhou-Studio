@@ -1,59 +1,89 @@
-/* Yanzhou Studio design tokens — refined Prussian ink editorial palette */
+/* Yanzhou Studio v1.7.1 design tokens — Celadon & Ink Editorial Workbench */
 :root {
-  --color-action-destructive: oklch(0.500 0.190 27);
-  --color-action-destructive-hover: oklch(0.450 0.190 27);
-  --color-action-primary: #0d6377;
-  --color-action-primary-active: #073e4c;
-  --color-action-primary-hover: #094f60;
-  --color-action-secondary: #eaeff4;
-  --color-action-secondary-hover: #dde5ed;
-  --color-border-default: #d5dee7; /* 面板/表格边框 */
-  --color-border-focus: #0d6377; /* 键盘焦点环（≥3:1） */
-  --color-border-strong: #7d8d9d; /* 输入框等可交互边界（≥3:1） */
-  --color-border-subtle: #e5ebf1; /* 纯装饰性分隔线 */
-  --color-brand-500: #11758c;
-  --color-brand-600: #0d6377;
-  --color-status-danger-surface: oklch(0.955 0.022 27);
-  --color-status-danger-text: oklch(0.470 0.185 27);
-  --color-status-info-surface: #e6f2f5;
-  --color-status-info-text: #0b586a;
-  --color-status-success-surface: oklch(0.948 0.028 160);
-  --color-status-success-text: oklch(0.395 0.095 160);
-  --color-status-warning-surface: oklch(0.955 0.040 82);
-  --color-status-warning-text: oklch(0.400 0.095 72);
-  --color-surface-base: #f5f7fa; /* 工作台主画布底色（温润瓷白） */
-  --color-surface-inverse: #16202a; /* 反色提示块底色 */
-  --color-surface-overlay: #ffffff; /* 下拉、菜单、弹层底色 */
-  --color-surface-raised: #ffffff; /* 主工作面与卡片底色 */
-  --color-surface-selected: #e0eff3; /* 选中行/选中项浅墨青底 */
-  --color-surface-sidebar: #eef2f6; /* 侧栏与工具栏次级冷灰蓝层 */
-  --color-surface-sunken: #eaeff5; /* 代码/日志/输入深井底色 */
-  --color-text-accent: #0b586a;
-  --color-text-disabled: #647486;
-  --color-text-muted: #556474;
-  --color-text-on-action: #ffffff;
-  --color-text-on-destructive: #ffffff;
-  --color-text-on-inverse: #f4f7fa;
-  --color-text-primary: #16202a;
-  --color-text-secondary: #415061;
+  /* Palette anchors */
+  --color-ink: #17272F;
+  --color-canvas: #E6EEEC;
+  --color-paper: #FCFDFB;
+  --color-primary-ink: #1D5C8F;
+  --color-complete: #266F5F;
+  --color-ai-unconfirmed-surface: #E3EEF6;
+  --color-ai-unconfirmed-border: #BDD6E8;
+
+  /* Actions */
+  --color-action-destructive: #B43832;
+  --color-action-destructive-hover: #962C27;
+  --color-action-primary: #1D5C8F;
+  --color-action-primary-active: #123E63;
+  --color-action-primary-hover: #174B76;
+  --color-action-secondary: #DCE7E5;
+  --color-action-secondary-hover: #CFDFDC;
+
+  /* Borders */
+  --color-border-default: #C8D7D5;
+  --color-border-focus: #1D5C8F;
+  --color-border-strong: #8AA1A3;
+  --color-border-subtle: #D8E4E2;
+
+  /* Brand */
+  --color-brand-500: #256DA6;
+  --color-brand-600: #1D5C8F;
+
+  /* Semantic Status */
+  --color-status-danger-surface: #F9EAE9;
+  --color-status-danger-text: #A6332D;
+  --color-status-info-surface: #E3EEF6;
+  --color-status-info-text: #1D5C8F;
+  --color-status-success-surface: #E3F1ED;
+  --color-status-success-text: #266F5F;
+  --color-status-warning-surface: #F7EFE0;
+  --color-status-warning-text: #8A5A12;
+
+  /* Surfaces */
+  --color-surface-base: #E6EEEC;
+  --color-surface-inverse: #17272F;
+  --color-surface-overlay: #FCFDFB;
+  --color-surface-raised: #FCFDFB;
+  --color-surface-selected: #DCEAF4;
+  --color-surface-sidebar: #EDF3F2;
+  --color-surface-sunken: #DDE7E5;
+
+  /* Typography */
+  --color-text-accent: #1D5C8F;
+  --color-text-disabled: #6B7E86;
+  --color-text-muted: #52666F;
+  --color-text-on-action: #FCFDFB;
+  --color-text-on-destructive: #FCFDFB;
+  --color-text-on-inverse: #F2F7F6;
+  --color-text-primary: #17272F;
+  --color-text-secondary: #394D56;
+
+  /* Font Stacks */
   --font-family-mono: "Cascadia Mono", Consolas, "JetBrains Mono", monospace;
-  --font-family-reading: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-family-reading: "SimSun", "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", serif;
   --font-family-sans: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-  --motion-duration-base: 180ms;
-  --motion-duration-fast: 140ms;
-  --motion-duration-press: 100ms;
-  --motion-duration-slow: 240ms;
+
+  /* Motion */
+  --motion-duration-base: 140ms;
+  --motion-duration-fast: 90ms;
+  --motion-duration-press: 80ms;
+  --motion-duration-slow: 200ms;
   --motion-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --radius-lg: 10px; /* 面板、内容分组 */
-  --radius-md: 6px; /* 按钮、输入框、下拉控件 */
-  --radius-sm: 4px; /* 小标签/内嵌标记 */
-  --radius-xl: 14px; /* 浮层、菜单、对话框 */
-  --shadow-card: 0px 1px 3px 0px rgb(15 28 38 / 0.05), 0px 1px 2px -1px rgb(15 28 38 / 0.03);
-  --shadow-composer: 0px 4px 20px -2px rgb(15 28 38 / 0.07), 0px 2px 6px -1px rgb(15 28 38 / 0.04);
-  --shadow-dialog: 0px 16px 40px -4px rgb(15 28 38 / 0.14), 0px 4px 12px -2px rgb(15 28 38 / 0.06);
-  --shadow-popover: 0px 6px 20px -2px rgb(15 28 38 / 0.09), 0px 2px 6px -1px rgb(15 28 38 / 0.05);
+
+  /* Crisp 4px Editorial Radius */
+  --radius-lg: 4px;
+  --radius-md: 4px;
+  --radius-sm: 4px;
+  --radius-xl: 6px;
+
+  /* Elevation */
+  --shadow-card: 0 1px 2px 0 rgb(23 39 47 / 0.05), 0 1px 3px 0 rgb(23 39 47 / 0.03);
+  --shadow-composer: 0 3px 14px -2px rgb(23 39 47 / 0.08), 0 1px 4px -1px rgb(23 39 47 / 0.04);
+  --shadow-dialog: 0 14px 36px -4px rgb(23 39 47 / 0.16), 0 4px 12px -2px rgb(23 39 47 / 0.07);
+  --shadow-popover: 0 6px 18px -2px rgb(23 39 47 / 0.10), 0 2px 6px -1px rgb(23 39 47 / 0.05);
+
+  /* Spacing */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -61,118 +91,136 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
-  --typography-body-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+
+  /* Type scale */
+  --typography-body-family: var(--font-family-sans);
   --typography-body-size: 14px;
   --typography-body-weight: 400;
   --typography-body-lh: 1.55;
   --typography-body-tracking: 0px;
-  --typography-body-sm-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --typography-body-sm-family: var(--font-family-sans);
   --typography-body-sm-size: 13px;
   --typography-body-sm-weight: 400;
   --typography-body-sm-lh: 1.5;
   --typography-body-sm-tracking: 0px;
-  --typography-caption-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --typography-caption-family: var(--font-family-sans);
   --typography-caption-size: 12px;
   --typography-caption-weight: 400;
   --typography-caption-lh: 1.4;
   --typography-caption-tracking: 0px;
-  --typography-prose-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --typography-prose-family: var(--font-family-reading);
   --typography-prose-size: 17px;
   --typography-prose-weight: 400;
-  --typography-prose-lh: 1.85;
-  --typography-prose-tracking: 0px;
-  --typography-section-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-  --typography-section-size: 17px;
+  --typography-prose-lh: 1.9;
+  --typography-prose-tracking: 0.01em;
+  --typography-section-family: var(--font-family-sans);
+  --typography-section-size: 16px;
   --typography-section-weight: 600;
   --typography-section-lh: 1.35;
   --typography-section-tracking: -0.01em;
-  --typography-title-family: "Geist Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
-  --typography-title-size: 24px;
+  --typography-title-family: var(--font-family-sans);
+  --typography-title-size: 22px;
   --typography-title-weight: 600;
   --typography-title-lh: 1.25;
   --typography-title-tracking: -0.015em;
 }
 
 [data-theme="dark"] {
-  --color-action-destructive: oklch(0.520 0.190 26);
-  --color-action-destructive-hover: oklch(0.480 0.190 26);
-  --color-action-primary: #3cc3de;
-  --color-action-primary-active: #7adbf0;
-  --color-action-primary-hover: #5cd0e8;
-  --color-action-secondary: #1f2937;
-  --color-action-secondary-hover: #2a3647;
-  --color-border-default: #283444; /* 面板/表格边框 */
-  --color-border-focus: #3cc3de; /* 键盘焦点环（≥3:1） */
-  --color-border-strong: #5e6e82; /* 输入框等可交互边界（≥3:1） */
-  --color-border-subtle: #1e2835; /* 纯装饰性分隔线 */
-  --color-status-danger-surface: oklch(0.265 0.055 27);
-  --color-status-danger-text: oklch(0.840 0.120 27);
-  --color-status-info-surface: #142f3c;
-  --color-status-info-text: #7bd8ea;
-  --color-status-success-surface: oklch(0.255 0.042 160);
-  --color-status-success-text: oklch(0.835 0.095 160);
-  --color-status-warning-surface: oklch(0.265 0.045 75);
-  --color-status-warning-text: oklch(0.855 0.105 80);
-  --color-surface-base: #0d1219; /* 工作台主画布底色（深邃玄青） */
-  --color-surface-inverse: #e8eef5; /* 反色提示块底色 */
-  --color-surface-overlay: #1a2330; /* 下拉、菜单、弹层底色 */
-  --color-surface-raised: #141b25; /* 主工作面与卡片底色 */
-  --color-surface-selected: #173240; /* 选中行/选中项深墨青底 */
-  --color-surface-sidebar: #101620; /* 侧栏与工具栏次级层 */
-  --color-surface-sunken: #0a0f15; /* 代码/日志/输入深井底色 */
-  --color-text-accent: #5ad1e8;
-  --color-text-disabled: #7d8d9f;
-  --color-text-muted: #9aa8b8;
-  --color-text-on-action: #07161e;
-  --color-text-on-destructive: #f8fafc;
-  --color-text-on-inverse: #0d1219;
-  --color-text-primary: #eef3f8;
-  --color-text-secondary: #c3cfdc;
-  --shadow-card: 0px 1px 3px 0px rgb(0 0 0 / 0.32), 0px 1px 2px -1px rgb(0 0 0 / 0.24);
-  --shadow-composer: 0px 6px 24px -2px rgb(0 0 0 / 0.42), 0px 2px 8px -1px rgb(0 0 0 / 0.30);
-  --shadow-dialog: 0px 16px 40px -4px rgb(0 0 0 / 0.55), 0px 4px 12px -2px rgb(0 0 0 / 0.36);
-  --shadow-popover: 0px 6px 20px -2px rgb(0 0 0 / 0.40), 0px 2px 6px -1px rgb(0 0 0 / 0.28);
+  --color-ink: #E6EFF1;
+  --color-canvas: #0E171B;
+  --color-paper: #152127;
+  --color-primary-ink: #5AA3DB;
+  --color-complete: #4FB59E;
+  --color-ai-unconfirmed-surface: #182C3C;
+  --color-ai-unconfirmed-border: #284963;
+
+  --color-action-destructive: #D45852;
+  --color-action-destructive-hover: #E06B65;
+  --color-action-primary: #4B96D0;
+  --color-action-primary-active: #74B4E4;
+  --color-action-primary-hover: #5DA5DC;
+  --color-action-secondary: #1D2D34;
+  --color-action-secondary-hover: #253841;
+  --color-border-default: #263842;
+  --color-border-focus: #5AA3DB;
+  --color-border-strong: #4F6875;
+  --color-border-subtle: #1D2C34;
+  --color-status-danger-surface: #331B1C;
+  --color-status-danger-text: #F08A84;
+  --color-status-info-surface: #172C3D;
+  --color-status-info-text: #7EC0EE;
+  --color-status-success-surface: #152E29;
+  --color-status-success-text: #5DC4AD;
+  --color-status-warning-surface: #2F2617;
+  --color-status-warning-text: #E5B969;
+  --color-surface-base: #0E171B;
+  --color-surface-inverse: #E6EFF1;
+  --color-surface-overlay: #1A2830;
+  --color-surface-raised: #152127;
+  --color-surface-selected: #1A3346;
+  --color-surface-sidebar: #111C21;
+  --color-surface-sunken: #0B1317;
+  --color-text-accent: #6EB4E6;
+  --color-text-disabled: #758A94;
+  --color-text-muted: #93A7B0;
+  --color-text-on-action: #09151E;
+  --color-text-on-destructive: #FCFDFB;
+  --color-text-on-inverse: #0E171B;
+  --color-text-primary: #E6EFF1;
+  --color-text-secondary: #B9CBD2;
+  --shadow-card: 0 1px 3px 0 rgb(0 0 0 / 0.35), 0 1px 2px -1px rgb(0 0 0 / 0.25);
+  --shadow-composer: 0 6px 24px -2px rgb(0 0 0 / 0.45), 0 2px 8px -1px rgb(0 0 0 / 0.32);
+  --shadow-dialog: 0 16px 40px -4px rgb(0 0 0 / 0.58), 0 4px 12px -2px rgb(0 0 0 / 0.38);
+  --shadow-popover: 0 6px 20px -2px rgb(0 0 0 / 0.44), 0 2px 6px -1px rgb(0 0 0 / 0.30);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --color-action-destructive: oklch(0.520 0.190 26);
-    --color-action-destructive-hover: oklch(0.480 0.190 26);
-    --color-action-primary: #3cc3de;
-    --color-action-primary-active: #7adbf0;
-    --color-action-primary-hover: #5cd0e8;
-    --color-action-secondary: #1f2937;
-    --color-action-secondary-hover: #2a3647;
-    --color-border-default: #283444; /* 面板/表格边框 */
-    --color-border-focus: #3cc3de; /* 键盘焦点环（≥3:1） */
-    --color-border-strong: #5e6e82; /* 输入框等可交互边界（≥3:1） */
-    --color-border-subtle: #1e2835; /* 纯装饰性分隔线 */
-    --color-status-danger-surface: oklch(0.265 0.055 27);
-    --color-status-danger-text: oklch(0.840 0.120 27);
-    --color-status-info-surface: #142f3c;
-    --color-status-info-text: #7bd8ea;
-    --color-status-success-surface: oklch(0.255 0.042 160);
-    --color-status-success-text: oklch(0.835 0.095 160);
-    --color-status-warning-surface: oklch(0.265 0.045 75);
-    --color-status-warning-text: oklch(0.855 0.105 80);
-    --color-surface-base: #0d1219; /* 工作台主画布底色（深邃玄青） */
-    --color-surface-inverse: #e8eef5; /* 反色提示块底色 */
-    --color-surface-overlay: #1a2330; /* 下拉、菜单、弹层底色 */
-    --color-surface-raised: #141b25; /* 主工作面与卡片底色 */
-    --color-surface-selected: #173240; /* 选中行/选中项深墨青底 */
-    --color-surface-sidebar: #101620; /* 侧栏与工具栏次级层 */
-    --color-surface-sunken: #0a0f15; /* 代码/日志/输入深井底色 */
-    --color-text-accent: #5ad1e8;
-    --color-text-disabled: #7d8d9f;
-    --color-text-muted: #9aa8b8;
-    --color-text-on-action: #07161e;
-    --color-text-on-destructive: #f8fafc;
-    --color-text-on-inverse: #0d1219;
-    --color-text-primary: #eef3f8;
-    --color-text-secondary: #c3cfdc;
-    --shadow-card: 0px 1px 3px 0px rgb(0 0 0 / 0.32), 0px 1px 2px -1px rgb(0 0 0 / 0.24);
-    --shadow-composer: 0px 6px 24px -2px rgb(0 0 0 / 0.42), 0px 2px 8px -1px rgb(0 0 0 / 0.30);
-    --shadow-dialog: 0px 16px 40px -4px rgb(0 0 0 / 0.55), 0px 4px 12px -2px rgb(0 0 0 / 0.36);
-    --shadow-popover: 0px 6px 20px -2px rgb(0 0 0 / 0.40), 0px 2px 6px -1px rgb(0 0 0 / 0.28);
+    --color-ink: #E6EFF1;
+    --color-canvas: #0E171B;
+    --color-paper: #152127;
+    --color-primary-ink: #5AA3DB;
+    --color-complete: #4FB59E;
+    --color-ai-unconfirmed-surface: #182C3C;
+    --color-ai-unconfirmed-border: #284963;
+
+    --color-action-destructive: #D45852;
+    --color-action-destructive-hover: #E06B65;
+    --color-action-primary: #4B96D0;
+    --color-action-primary-active: #74B4E4;
+    --color-action-primary-hover: #5DA5DC;
+    --color-action-secondary: #1D2D34;
+    --color-action-secondary-hover: #253841;
+    --color-border-default: #263842;
+    --color-border-focus: #5AA3DB;
+    --color-border-strong: #4F6875;
+    --color-border-subtle: #1D2C34;
+    --color-status-danger-surface: #331B1C;
+    --color-status-danger-text: #F08A84;
+    --color-status-info-surface: #172C3D;
+    --color-status-info-text: #7EC0EE;
+    --color-status-success-surface: #152E29;
+    --color-status-success-text: #5DC4AD;
+    --color-status-warning-surface: #2F2617;
+    --color-status-warning-text: #E5B969;
+    --color-surface-base: #0E171B;
+    --color-surface-inverse: #E6EFF1;
+    --color-surface-overlay: #1A2830;
+    --color-surface-raised: #152127;
+    --color-surface-selected: #1A3346;
+    --color-surface-sidebar: #111C21;
+    --color-surface-sunken: #0B1317;
+    --color-text-accent: #6EB4E6;
+    --color-text-disabled: #758A94;
+    --color-text-muted: #93A7B0;
+    --color-text-on-action: #09151E;
+    --color-text-on-destructive: #FCFDFB;
+    --color-text-on-inverse: #0E171B;
+    --color-text-primary: #E6EFF1;
+    --color-text-secondary: #B9CBD2;
+    --shadow-card: 0 1px 3px 0 rgb(0 0 0 / 0.35), 0 1px 2px -1px rgb(0 0 0 / 0.25);
+    --shadow-composer: 0 6px 24px -2px rgb(0 0 0 / 0.45), 0 2px 8px -1px rgb(0 0 0 / 0.32);
+    --shadow-dialog: 0 16px 40px -4px rgb(0 0 0 / 0.58), 0 4px 12px -2px rgb(0 0 0 / 0.38);
+    --shadow-popover: 0 6px 20px -2px rgb(0 0 0 / 0.44), 0 2px 6px -1px rgb(0 0 0 / 0.30);
   }
 }

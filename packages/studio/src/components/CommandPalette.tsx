@@ -1,5 +1,6 @@
 import { useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { BookOpen, Moon, Sparkles, Sun, Waves } from "lucide-react";
+import { BookOpen, Cpu, Moon, Sparkles, Sun, Waves } from "lucide-react";
+import { useModelSwitcherStore } from "../store/model-switcher";
 import {
   Command,
   CommandDialog,
@@ -97,6 +98,13 @@ function CommandPaletteBody({
         <CommandEmpty>{tr("没有匹配的命令或作品", "No matching command or book")}</CommandEmpty>
 
         <CommandGroup heading={tr("操作", "Actions")}>
+          <CommandItem
+            value="model switch 切换引擎 切换模型 engine opencode codex dsh"
+            onSelect={() => { close(); useModelSwitcherStore.getState().setOpen(true); }}
+          >
+            <Cpu />
+            <span>{tr("切换引擎与模型 (Ctrl+Shift+M)", "Switch engine & model (Ctrl+Shift+M)")}</span>
+          </CommandItem>
           <CommandItem
             value={`theme ${isDark ? "浅色" : "深色"} theme ${tr("切换主题", "Toggle theme")}`}
             onSelect={() => { onToggleTheme(); close(); }}

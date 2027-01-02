@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import { Shimmer } from "../components/ai-elements/shimmer";
 import { ModelStatusBar, formatKernelDisplay, type ModelStatusPayload } from "../components/ModelStatusBar";
+import { ModelQuickTrigger } from "../components/ModelQuickSwitcher";
 import { useReasoningEffortStore, REASONING_EFFORT_LABELS } from "../hooks/use-reasoning-effort";
 import { notify } from "../store/ui-feedback";
 import {
@@ -1434,6 +1435,8 @@ export function ChatPage({ activeBookId, mode = activeBookId ? "book" : "book-cr
                 </button>
 
                 <span className="mx-0.5 h-3.5 w-px bg-[var(--color-border-subtle)]" aria-hidden="true" />
+
+                <ModelQuickTrigger compact />
 
                 {modelPickerStatus === "loading" ? (
                   <span className="text-xs text-muted-foreground">{isZh ? "加载模型..." : "Loading models..."}</span>

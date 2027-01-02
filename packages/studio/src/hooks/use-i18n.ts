@@ -4,8 +4,8 @@ type Lang = "zh" | "en";
 
 const strings = {
   // Header
-  "nav.books": { zh: "书籍", en: "Books" },
-  "nav.newBook": { zh: "新建书籍", en: "New Book" },
+  "nav.books": { zh: "作品", en: "Books" },
+  "nav.newBook": { zh: "新建作品", en: "New Book" },
   "nav.createSection": { zh: "开始创作", en: "Start Creating" },
   "nav.myBooks": { zh: "我的创作", en: "My Works" },
   "nav.createNovel": { zh: "长篇小说", en: "Long Novel" },
@@ -27,9 +27,9 @@ const strings = {
   "nav.disconnected": { zh: "未连接", en: "Disconnected" },
 
   // Dashboard
-  "dash.title": { zh: "书籍列表", en: "Books" },
-  "dash.noBooks": { zh: "还没有书", en: "No books yet" },
-  "dash.createFirst": { zh: "创建第一本书开始写作", en: "Create your first book to get started" },
+  "dash.title": { zh: "作品列表", en: "Books" },
+  "dash.noBooks": { zh: "还没有作品", en: "No books yet" },
+  "dash.createFirst": { zh: "创建第一部作品开始写作", en: "Create your first book to get started" },
   "dash.writeNext": { zh: "写下一章", en: "Write Next" },
   "dash.writing": { zh: "写作中...", en: "Writing..." },
   "dash.stats": { zh: "统计", en: "Stats" },
@@ -79,15 +79,15 @@ const strings = {
   "reader.restoreComplete": { zh: "版本已恢复。", en: "Version restored." },
 
   // Book Create
-  "create.title": { zh: "创建书籍", en: "Create Book" },
-  "create.bookTitle": { zh: "书名", en: "Title" },
+  "create.title": { zh: "创建作品", en: "Create Book" },
+  "create.bookTitle": { zh: "作品名", en: "Title" },
   "create.language": { zh: "语言", en: "Language" },
   "create.genre": { zh: "题材", en: "Genre" },
   "create.wordsPerChapter": { zh: "每章字数", en: "Words / Chapter" },
   "create.targetChapters": { zh: "目标章数", en: "Target Chapters" },
   "create.creating": { zh: "创建中...", en: "Creating..." },
-  "create.submit": { zh: "创建书籍", en: "Create Book" },
-  "create.titleRequired": { zh: "请输入书名", en: "Title is required" },
+  "create.submit": { zh: "创建作品", en: "Create Book" },
+  "create.titleRequired": { zh: "请输入作品名", en: "Title is required" },
   "create.genreRequired": { zh: "请选择题材", en: "Genre is required" },
   "create.placeholder": { zh: "请输入书名...", en: "Book title..." },
 
@@ -99,8 +99,8 @@ const strings = {
   "analytics.statusDist": { zh: "状态分布", en: "Status Distribution" },
 
   // Breadcrumb
-  "bread.books": { zh: "书籍", en: "Books" },
-  "bread.newBook": { zh: "新建书籍", en: "New Book" },
+  "bread.books": { zh: "作品", en: "Books" },
+  "bread.newBook": { zh: "新建作品", en: "New Book" },
   "bread.config": { zh: "配置", en: "Config" },
   "bread.home": { zh: "首页", en: "Home" },
   "bread.chapter": { zh: "第{n}章", en: "Chapter {n}" },
@@ -155,9 +155,9 @@ const strings = {
   "translation.noReport": { zh: "暂无审校报告。运行翻译后会生成。", en: "No review report yet. Run translation to generate one." },
 
   // Book Detail extras
-  "book.deleteBook": { zh: "删除书籍", en: "Delete Book" },
-  "book.confirmDelete": { zh: "确认删除此书及所有章节？", en: "Delete this book and all chapters?" },
-  "book.settings": { zh: "书籍设置", en: "Book Settings" },
+  "book.deleteBook": { zh: "删除作品", en: "Delete Book" },
+  "book.confirmDelete": { zh: "确认删除此作品及所有章节？", en: "Delete this book and all chapters?" },
+  "book.settings": { zh: "作品设置", en: "Book Settings" },
   "book.status": { zh: "状态", en: "Status" },
   "book.drafting": { zh: "草稿中...", en: "Drafting..." },
   "book.pipelineWriting": { zh: "后台正在写作，本页会在完成后自动刷新。", en: "Background writing is running. This page will refresh automatically when it finishes." },

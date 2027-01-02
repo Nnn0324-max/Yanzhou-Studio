@@ -8,6 +8,7 @@ import type { Theme } from "../hooks/use-theme";
 import type { TFunction } from "../hooks/use-i18n";
 import { useColors } from "../hooks/use-colors";
 import { notify } from "../store/ui-feedback";
+import { BookCreateWizard } from "../components/BookCreateWizard";
 import {
   clearBookCreateSessionId,
   getBookCreateSessionId,
@@ -53,6 +54,8 @@ interface Nav {
   toDashboard: () => void;
   toBook: (id: string) => void;
   toBookCreate?: () => void;
+  toChapter?: (bookId: string, chapterNumber: number) => void;
+  toImport?: (tab?: "chapters" | "canon" | "fanfic" | "spinoff" | "imitation") => void;
 }
 
 export interface BookCreatePayload {
@@ -975,6 +978,18 @@ function currentLocationHash(): string {
 }
 
 export function BookCreate({
+  nav,
+  active = true,
+}: {
+  nav: Nav;
+  theme: Theme;
+  t: TFunction;
+  active?: boolean;
+}) {
+  return <BookCreateWizard nav={nav} active={active} />;
+}
+
+export function LegacyBookCreate({
   nav,
   theme,
   t,
